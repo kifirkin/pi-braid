@@ -55,8 +55,14 @@ import {
   MAX_SNIPPETS_PER_SESSION,
 } from "./search.js";
 import { rankSearchResults } from "./rank.js";
-import { corpusIndexFreshness, loadCorpusIndex } from "./corpus-index.js";
-import { askCorpusIndex, formatAskResult, MAX_ASK_HITS } from "./ask.js";
+import { ASK_STALE_REFUSAL_FILES, corpusIndexFreshness, loadCorpusIndex } from "./corpus-index.js";
+import {
+  askCorpusIndex,
+  builtRange,
+  formatAskResult,
+  formatStaleRefusal,
+  MAX_ASK_HITS,
+} from "./ask.js";
 import { loadSessionMessages, serializeSession, QUERY_SYSTEM_PROMPT } from "./query.js";
 import { collectSessionStats } from "./stats.js";
 import { summarizeSession, buildAnalysisInput, ANALYZE_SYSTEM_PROMPT } from "./analyze.js";
@@ -94,7 +100,8 @@ const sessionSchema = Type.Object({
     Type.String({
       description:
         "Search terms, space-separated; a file matching any term is returned and files carrying the whole phrase rank first. action=search. " +
-        "For action=ask, the question in words: it is scored against the corpus index of user turns and the top turns are cited.",
+        "For action=ask, the question in words: it is scored against the corpus index of user turns and the top turns are cited. " +
+        "An answer whose index is behind leads with that drift, and past the bound it refuses and names the rebuild command instead of ranking a corpus it does not have.",
     }),
   ),
   // query-only
@@ -173,6 +180,21 @@ function callingSessionFile(ctx: unknown): string | null {
   if (typeof fromManager === "string" && fromManager) return fromManager;
   const fromEnv = process.env.PI_SESSION_FILE;
   return typeof fromEnv === "string" && fromEnv ? fromEnv : null;
+}
+
+/**
+ * The one command that rebuilds a corpus index, with both paths pinned.
+ *
+ * Pinned rather than left to the child's environment: a rebuild that reads a
+ * different session tree, or writes a different store, answers nothing about
+ * the index the caller was refused on. `--sessions` is the directory the drift
+ * was measured over, so the two cannot disagree about the population.
+ */
+function indexRebuildCommand(sessionsDir: string, indexDir: string): string {
+  return (
+    `node packages/core/scripts/build-corpus-index.mjs ` +
+    `--sessions "${sessionsDir}" --index "${indexDir}"`
+  );
 }
 
 /**
@@ -393,6 +415,7 @@ export default function sessionRecallExtension(pi: ExtensionAPI) {
                 ? null
                 : (params.project ?? (_ctx?.cwd ? labelFromCwd(_ctx.cwd) : null));
             const loaded = await loadCorpusIndex(projectFilter ? { project: projectFilter } : {});
+            const sessionsDir = getSessionsDir(_ctx);
             if (!loaded.ok) {
               const hint = projectFilter ? ` Pass project=all to query every project's shard.` : "";
               return {
@@ -402,7 +425,7 @@ export default function sessionRecallExtension(pi: ExtensionAPI) {
                     text:
                       `The corpus index cannot answer: ${loaded.reason}.${hint} ` +
                       `Index directory: \`${loaded.dir}\`. Build it with ` +
-                      `\`node packages/core/scripts/build-corpus-index.mjs\` (one pass over the ` +
+                      `\`${indexRebuildCommand(sessionsDir, loaded.dir)}\` (one pass over the ` +
                       `session files), then ask again.`,
                   },
                 ],
@@ -416,8 +439,37 @@ export default function sessionRecallExtension(pi: ExtensionAPI) {
               };
             }
             // The answer states its own freshness: a shard is derived data, so
-            // the drift is measured and printed rather than assumed away.
-            const freshness = await corpusIndexFreshness(loaded.shards, getSessionsDir(_ctx));
+            // the drift is measured rather than assumed away, and past the bound
+            // it is a refusal rather than a footnote under the hits.
+            const freshness = await corpusIndexFreshness(loaded.shards, sessionsDir, {
+              project: projectFilter,
+            });
+            if (freshness.drift > ASK_STALE_REFUSAL_FILES) {
+              const rebuildCommand = indexRebuildCommand(sessionsDir, loaded.dir);
+              return {
+                content: [
+                  {
+                    type: "text" as const,
+                    text: formatStaleRefusal({
+                      query: params.query,
+                      freshness,
+                      built: builtRange(loaded.shards),
+                      staleRefusalFiles: ASK_STALE_REFUSAL_FILES,
+                      rebuildCommand,
+                    }),
+                  },
+                ],
+                details: {
+                  error: true,
+                  action: "ask",
+                  query: params.query,
+                  indexDir: loaded.dir,
+                  freshness,
+                  staleRefusalFiles: ASK_STALE_REFUSAL_FILES,
+                  rebuildCommand,
+                },
+              };
+            }
             const result = askCorpusIndex(loaded.shards, params.query, {
               project: projectFilter,
               since: params.since ?? null,

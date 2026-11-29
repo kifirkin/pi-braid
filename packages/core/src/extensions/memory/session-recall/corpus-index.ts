@@ -390,9 +390,9 @@ export async function loadCorpusIndex(
  * How far the index has drifted from the session files.
  *
  * A shard is derived data, so an answer built from it is only as new as the
- * last build. The check is one walk plus one stat per session file: cheap next
- * to the answer, and it lets the result carry its own freshness instead of
- * presenting a stale population as current.
+ * last build. The check is one walk plus one stat per file in the population:
+ * cheap next to the answer, and it lets the result carry its own freshness
+ * instead of presenting a stale population as current.
  */
 export interface CorpusFreshness {
   /** Session files the index covers. */
@@ -403,19 +403,72 @@ export interface CorpusFreshness {
   added: number;
   /** Indexed files that are gone from disk. */
   removed: number;
+  /** `changed + added`: the files the index does not reflect. */
+  drift: number;
   /** Newest source mtime seen among changed and added files, ISO-8601. */
   newest_change: string | null;
 }
 
+/**
+ * Session files the index may be behind before `ask` refuses to answer from it.
+ *
+ * Counted in session files because that is the unit a shard's manifest records.
+ * What it bounds is the refresh rhythm: the corpus this index was measured over
+ * gained about 130 session files a day (3,946 files over the 30 days before a
+ * rebuild, against 4,221 indexed), so 100 sits under one refresh cycle - an
+ * index that missed a day refuses instead of ranking a corpus it does not have,
+ * while the filings of a working hour (the caller's own session is always newer
+ * than the build) still answer with the drift named first.
+ *
+ * What would move this number is a measurement, not taste: recall@k over
+ * questions whose answering turn is newer than the build, scored against drift.
+ */
+export let ASK_STALE_REFUSAL_FILES = 100;
+
+/**
+ * Move the drift bound, returning the value now in force.
+ *
+ * The refusal compares against `ASK_STALE_REFUSAL_FILES` itself, so setting it
+ * here moves the refusal everywhere; a bound copied into the comparison would
+ * be one no single edit could flip, and a test that sets it here proves the
+ * comparison reads it here.
+ */
+export function setAskStaleRefusalFiles(files: number): number {
+  if (!Number.isFinite(files) || files < 0) {
+    throw new Error(`session ask: the drift bound is a file count, got ${String(files)}`);
+  }
+  ASK_STALE_REFUSAL_FILES = files;
+  return ASK_STALE_REFUSAL_FILES;
+}
+
+/**
+ * How far the index has drifted from the session files it claims.
+ *
+ * The population is the corpus the loaded shards cover, which is the question
+ * `buildCorpusIndex` answers when it writes them: `project` narrows the walk to
+ * the files that would land in that project's shard, and without it every
+ * session file on disk counts, because an answer that reads every shard claims
+ * every project. Counting the whole tree for a one-project load reported every
+ * other project's sessions as drift, so a shard built seconds earlier read as
+ * thousands of files stale.
+ */
 export async function corpusIndexFreshness(
   shards: LoadedShard[],
   sessionsDir: string,
+  opts: { project?: string | null } = {},
 ): Promise<CorpusFreshness> {
   const indexed = new Map<string, CorpusShardFile>();
   for (const shard of shards) {
     for (const file of shard.manifest.files) indexed.set(file.path, file);
   }
-  const onDisk = (await walkJsonlFiles(sessionsDir)).filter((p) => !ARCHIVE_SEGMENT.test(p));
+  // The same exact label the load filtered on and the build grouped by: a
+  // substring match would fold a project and its sibling whose label starts
+  // the same way into one population, and report one's sessions as the other's
+  // drift.
+  const scope = opts.project ?? null;
+  const onDisk = (await walkJsonlFiles(sessionsDir)).filter(
+    (path) => !ARCHIVE_SEGMENT.test(path) && (scope === null || projectFromPath(path) === scope),
+  );
   let changed = 0;
   let added = 0;
   let newest = 0;
@@ -450,6 +503,7 @@ export async function corpusIndexFreshness(
     changed,
     added,
     removed,
+    drift: changed + added,
     newest_change: newest > 0 ? new Date(newest).toISOString() : null,
   };
 }

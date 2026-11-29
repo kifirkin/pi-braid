@@ -27,6 +27,11 @@
  *  (f) WITHHELD SELF - the calling session id is never returned to it, and the
  *      line-level search reports the line a hit sits on so a snippet can be
  *      cited.
+ *  (h) FRESHNESS - an answer whose index is behind says how far behind, first;
+ *      past the bound it refuses instead of ranking a corpus it does not have.
+ *      The drift counts the population the loaded shards cover, so a fresh
+ *      one-project index reports zero while the same walk unscoped sees the
+ *      other project, and the bound is one binding a single edit can move.
  *
  * Fixtures are synthetic and live in a tmpdir; the tests read the built module,
  * so they also pin the module boundary the tool imports.
@@ -35,9 +40,11 @@
  */
 
 import { strict as assert } from "node:assert";
+import { spawnSync } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile, appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const corpus = await import("../../../dist/extensions/memory/session-recall/corpus-index.js");
 const ask = await import("../../../dist/extensions/memory/session-recall/ask.js");
@@ -112,6 +119,7 @@ const fresh = (overrides = {}) => ({
   changed: 0,
   added: 0,
   removed: 0,
+  drift: 0,
   newest_change: null,
   ...overrides,
 });
@@ -491,6 +499,185 @@ try {
     assert.match(other.content[0].text, /:\d+/, "a rendered passage names its line");
     assert.equal(other.details.selfSessionExcluded, true);
   });
+
+  // ── (h) the freshness contract ────────────────────────────────────────────
+  // Its own root, shaped the way pi lays one out - a session root holding one
+  // directory per project, the braid tree beside it - because the drift is
+  // measured against the session root the tool derives, not against a path the
+  // test can hand it. These cases add session files and rebuild the store, so
+  // they keep their own fixtures.
+  const H_AGENT = join(ROOT, "h", "agent");
+  const H_SESSIONS = join(H_AGENT, "sessions");
+  const H_ALPHA_DIR = join(H_SESSIONS, "--repo-alpha--");
+  const H_BETA_DIR = join(H_SESSIONS, "--repo-beta--");
+  const H_BRAID = join(H_AGENT, "braid");
+  const H_INDEX = join(H_BRAID, "corpus-index");
+  const REPO_ROOT = fileURLToPath(new URL("../../../../..", import.meta.url));
+  const H_ISO = new Date(Date.UTC(2026, 1, 2, 3, 4, 5)).toISOString();
+  const hId = (n) => `01a20000-0000-7000-8000-${String(n).padStart(12, "0")}`;
+  const hSession = async (dir, n, cwd, text) => {
+    const id = hId(n);
+    await writeFile(
+      join(dir, `${H_ISO.replace(/[:.]/g, "-")}_${id}.jsonl`),
+      `${JSON.stringify({ type: "session", version: 3, id, timestamp: H_ISO, cwd })}\n` +
+        `${USER(text, H_ISO)}\n`,
+      "utf-8",
+    );
+  };
+
+  await mkdir(H_ALPHA_DIR, { recursive: true });
+  await mkdir(H_BETA_DIR, { recursive: true });
+  await hSession(H_ALPHA_DIR, 1, "/tmp/fixture-alpha", "keep the ledger append only");
+  await hSession(H_BETA_DIR, 2, "/tmp/fixture-beta", "beta one");
+  await hSession(H_BETA_DIR, 3, "/tmp/fixture-beta", "beta two");
+  await hSession(H_BETA_DIR, 4, "/tmp/fixture-beta", "beta three");
+  const hBuilt = await buildCorpusIndex({ sessionsDir: H_SESSIONS, indexDir: H_INDEX });
+
+  const priorAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.BRAID_HOME = H_BRAID;
+  process.env.PI_CODING_AGENT_DIR = H_AGENT;
+  const hTools = [];
+  const hFactory = (await import("../../../dist/extensions/memory/session-recall/index.js"))
+    .default;
+  hFactory({ on: () => {}, registerTool: (tool) => hTools.push(tool) });
+  const hTool = hTools.find((t) => t.name === "session");
+  // The session manager names a project directory under the default session
+  // root, which is how pi's own reports it: the tool then walks the root, so a
+  // one-project answer is measured over a tree holding two projects.
+  const hCtx = {
+    cwd: "/tmp/fixture-alpha",
+    sessionManager: {
+      getSessionDir: () => H_ALPHA_DIR,
+      getSessionFile: () => join(H_ALPHA_DIR, "caller-in-flight.jsonl"),
+    },
+  };
+  const hAsk = (query) =>
+    hTool.execute("call-h-ask", { action: "ask", query }, undefined, () => {}, hCtx);
+  const hText = (answer) => answer.content.map((part) => part.text).join("\n");
+  const hFirstLine = (answer) => hText(answer).split("\n")[0];
+  let hRefusalText = "";
+
+  await test("(h) B0 a fresh index reports zero drift for the project it answers", async () => {
+    assert.equal(hBuilt.projects, 2, "the fixture holds two projects");
+    const alpha = await loadCorpusIndex({ indexDir: H_INDEX, project: "tmp/fixture-alpha" });
+    assert.equal(alpha.ok, true);
+    const scoped = await corpusIndexFreshness(alpha.shards, H_SESSIONS, {
+      project: "tmp/fixture-alpha",
+    });
+    const whole = await corpusIndexFreshness(alpha.shards, H_SESSIONS);
+    console.log(`      B0 scoped: ${JSON.stringify(scoped)}`);
+    console.log(`      B0 unscoped (the population that reported the false drift): ${JSON.stringify(whole)}`);
+    assert.equal(scoped.drift, 0, `the alpha shard covers every alpha file: ${JSON.stringify(scoped)}`);
+    assert.equal(scoped.added, 0);
+    assert.equal(whole.added, 3, "the other project's files are drift only for a claim over them");
+    const answer = await hAsk("ledger append");
+    console.log(`      B0 first line: ${hFirstLine(answer)}`);
+    assert.equal(answer.details.error, undefined);
+    assert.equal(answer.details.answered, true, hText(answer));
+    assert.equal(answer.details.freshness.drift, 0, "a build moments old has no drift for this project");
+    assert.match(hText(answer), /current \(0 session files newer than the build\)/, hText(answer));
+  });
+
+  await test("(h) B1 one session file newer than the build is answered, drift first", async () => {
+    await hSession(H_ALPHA_DIR, 5, "/tmp/fixture-alpha", "ledger append, typed after the build");
+    const answer = await hAsk("ledger append");
+    const first = hFirstLine(answer);
+    console.log(`      B1 first line: ${first}`);
+    assert.equal(answer.details.error, undefined, "one drifted file is inside the bound");
+    assert.equal(answer.details.freshness.drift, 1);
+    assert.ok(answer.details.hits.length >= 1, "the hits are still returned");
+    assert.match(first, /^\*\*Index drift:\*\*/, "the drift is the first thing the reader meets");
+    assert.match(first, /built \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/, "it names the build time");
+    assert.match(first, /1 session file newer than it/, first);
+    assert.match(first, /newest \d{4}-\d{2}-\d{2}T/, "it names the newest uncovered change");
+  });
+
+  await test("(h) B3 the bound is live: moving it moves the refusal", async () => {
+    await hSession(H_ALPHA_DIR, 6, "/tmp/fixture-alpha", "ledger append, a second time");
+    const shipped = corpus.ASK_STALE_REFUSAL_FILES;
+    const insideBound = await hAsk("ledger append");
+    assert.equal(
+      insideBound.details.error,
+      undefined,
+      `two files are inside the shipped bound of ${shipped}`,
+    );
+    assert.equal(insideBound.details.freshness.drift, 2);
+    assert.equal(corpus.setAskStaleRefusalFiles(1), 1);
+    try {
+      const refused = await hAsk("ledger append");
+      console.log(`      B3 first line at a bound of 1: ${hFirstLine(refused)}`);
+      assert.equal(refused.details.error, true, "a drift of two is past a bound of one");
+      assert.equal(refused.details.freshness.drift, 2);
+      assert.equal(refused.details.staleRefusalFiles, 1, "the refusal reports the bound it used");
+      assert.ok(!refused.details.hits, "no rows accompany the refusal");
+    } finally {
+      assert.equal(corpus.setAskStaleRefusalFiles(shipped), shipped, "the bound is put back");
+    }
+    assert.equal(corpus.ASK_STALE_REFUSAL_FILES, shipped, "the module reads the restored value");
+    const again = await hAsk("ledger append");
+    assert.equal(again.details.error, undefined, "the same corpus answers at the restored bound");
+  });
+
+  await test("(h) B2 drift past the bound is refused, with the count and the command", async () => {
+    const bound = corpus.ASK_STALE_REFUSAL_FILES;
+    for (let i = 0; i < bound; i++) {
+      await hSession(H_ALPHA_DIR, 1000 + i, "/tmp/fixture-alpha", `seeded turn ${i}`);
+    }
+    const answer = await hAsk("ledger append");
+    const text = hText(answer);
+    const drift = answer.details.freshness.drift;
+    console.log(`      B2 drift ${drift} against a bound of ${bound}`);
+    console.log(`      B2 first line: ${hFirstLine(answer)}`);
+    console.log(
+      `      B2 command: ${text.split("\n").find((line) => line.startsWith("node "))}`,
+    );
+    assert.equal(answer.details.error, true);
+    assert.equal(answer.details.action, "ask");
+    assert.ok(
+      !answer.details.hits || answer.details.hits.length === 0,
+      "no hits a reader could mistake for a reading of the current corpus",
+    );
+    assert.equal(drift, bound + 2, "the two files B1 and B3 added, plus the seeded ones");
+    assert.match(text, new RegExp(`${drift} session files on disk are newer`), text);
+    assert.match(text, /build-corpus-index/, "the refusal names the rebuild script");
+    assert.ok(!text.includes("ranked by BM25"), "a refusal carries no ranked block");
+    hRefusalText = text;
+  });
+
+  await test("(h) B4 the named command rebuilds the store and the next ask answers", async () => {
+    const command = hRefusalText.split("\n").find((line) => line.startsWith("node "));
+    assert.ok(command, "the refusal prints the command on its own line");
+    const run = spawnSync("sh", ["-c", command], {
+      cwd: REPO_ROOT,
+      encoding: "utf-8",
+      env: { ...process.env },
+    });
+    console.log(`      B4 exit ${run.status}: ${command}`);
+    assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+    const answer = await hAsk("ledger append");
+    console.log(`      B4 first line after the rebuild: ${hFirstLine(answer)}`);
+    assert.equal(answer.details.error, undefined, hText(answer));
+    assert.equal(answer.details.freshness.drift, 0, "the rebuild covers every session file");
+    assert.match(hText(answer), /current \(0 session files newer than the build\)/, hText(answer));
+    assert.ok(answer.details.hits.length >= 1, "the hits come back with the fresh store");
+  });
+
+  await test("(h) an index whose only difference is a deleted file does not claim to be current", async () => {
+    const rebuilt = await loadCorpusIndex({ indexDir: H_INDEX, project: "tmp/fixture-alpha" });
+    assert.equal(rebuilt.ok, true);
+    const result = askCorpusIndex(rebuilt.shards, "ledger append", {
+      limit: 1,
+      freshness: fresh({ removed: 2, drift: 0 }),
+    });
+    const line = formatAskResult(result)
+      .split("\n")
+      .find((entry) => entry.startsWith("Index:"));
+    console.log(`      removed-only Index line: ${line}`);
+    assert.match(line, /current, but 2 indexed session files gone from disk/, line);
+  });
+
+  if (priorAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = priorAgentDir;
 } finally {
   await rm(ROOT, { recursive: true, force: true });
 }
