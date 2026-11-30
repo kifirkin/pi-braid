@@ -53,6 +53,32 @@ record; the tag scheme above applies unchanged.
 
 ---
 
+## Core 0.53.1: three signals that described their own state wrongly (2026-11-30)
+
+`run`, `filter`, `sink` and `feed` flagged any exit code but 0 as a tool error, so a failing test
+suite read to the agent as a broken tool: the same signal a timeout or a refused argument produces,
+and a reason to reach back for the shell. A program that returned a status is a result whatever that
+status is; the error flag now stays for the tool not delivering one, a spawn error, a timeout, an
+abort or a signal the program did not choose. The rule lived in four copies and now lives once, in
+`run-tool/run.ts`, which the four import.
+
+`session ask` printed the index's staleness under the hits, so a ranking built over a month-old
+corpus read as an answer about this week. The drift was also counted over every session file on disk
+while the loaded shard covered one project: a one-project index built seconds earlier reported 3,138
+of 4,221 files as drift, which is the whole of the other 499 projects. Drift now walks the population
+the loaded shards claim, and the verb refuses above one exported bound (`ASK_STALE_REFUSAL_FILES`,
+100 session files) with the drift, the build time and a rebuild command. At or below it the first
+line of the answer names the build time, how many files are newer and the newest of them.
+
+`scratchpad` resolved a reference by exact id or exact text, so a reader who quoted a fragment of a
+long row was told the row did not exist while it sat in the list. Resolution is one shared rule in
+`utils.ts`: exact id, then exact normalized text, then a unique substring. An ambiguous fragment
+changes nothing and lists every candidate by id with the first sixty characters of its text; a
+fragment that matches nothing keeps the wording each action already used. `mark_done`'s own
+comparison and `remove_constraint`'s id-or-description match fold into the same resolver.
+
+Three fixes and no new tool, flag, setting or default: the bump is a patch.
+
 ## Core 0.53.0: three argv tools close the pipe, the redirect and the hand-off (2026-11-26)
 
 A census of 121,097 bash calls over 60 days found three shapes no tool held: filtering a producer's
