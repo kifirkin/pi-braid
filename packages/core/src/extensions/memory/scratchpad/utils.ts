@@ -111,21 +111,101 @@ export function generateConstraintId(): string {
   return nextId("con");
 }
 
+/** How much of a candidate's text an ambiguity refusal prints, per row. */
+const AMBIGUOUS_PREVIEW_CHARS = 60;
+
 /**
- * Find an item in a list by id (preferred) or by text match (fallback).
- * Returns the item and its index, or { item: null, index: -1 } if not found.
+ * Case-folded text with runs of whitespace collapsed, so a fragment copied
+ * with different wrapping compares equal to the row it was cut from.
  */
-export function findByIdOrText<T extends { id: string; text: string }>(
+function normalizeMatchText(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/** The tier of the resolution order that identified a row. */
+export type MatchTier = "id" | "text" | "substring";
+
+export type RowLookup<T> =
+  | { status: "found"; item: T; index: number; matchedBy: MatchTier }
+  | { status: "ambiguous"; candidates: T[] }
+  | { status: "missing" };
+
+/**
+ * Resolve a row from a reference a caller quoted. Tiers, in order: exact id,
+ * exact normalized text, unique substring. The first tier that matches decides:
+ * one row is that row, and more than one refuses with the candidate list,
+ * because a resolution that guesses edits or deletes the wrong row.
+ *
+ * `textOf` names the field holding the row's text: notes, decisions,
+ * hypotheses and plan steps carry `text`, constraints carry `description`.
+ */
+export function findByIdOrText<T extends { id: string }>(
   list: T[],
   idOrText: string,
-): { item: T | null; index: number } {
-  // Exact id match takes precedence over the text fallback.
-  const idxById = list.findIndex((it) => it.id === idOrText);
-  if (idxById >= 0) return { item: list[idxById]!, index: idxById };
-  // Fall back to text match
-  const idxByText = list.findIndex((it) => it.text === idOrText);
-  if (idxByText >= 0) return { item: list[idxByText]!, index: idxByText };
-  return { item: null, index: -1 };
+  textOf: (item: T) => string,
+): RowLookup<T> {
+  // A reference with no content identifies nothing; every tier would match
+  // rows by accident (an empty fragment is a substring of every text).
+  const query = normalizeMatchText(idOrText);
+  if (!query) return { status: "missing" };
+
+  const byId = collectMatches(list, (item) => item.id === idOrText);
+  if (byId.length > 0) return decideMatch(byId, "id");
+
+  const byText = collectMatches(list, (item) => normalizeMatchText(textOf(item)) === query);
+  if (byText.length > 0) return decideMatch(byText, "text");
+
+  const bySubstring = collectMatches(list, (item) =>
+    normalizeMatchText(textOf(item)).includes(query),
+  );
+  if (bySubstring.length > 0) return decideMatch(bySubstring, "substring");
+
+  return { status: "missing" };
+}
+
+function collectMatches<T>(
+  list: T[],
+  matches: (item: T) => boolean,
+): Array<{ item: T; index: number }> {
+  const hits: Array<{ item: T; index: number }> = [];
+  list.forEach((item, index) => {
+    if (matches(item)) hits.push({ item, index });
+  });
+  return hits;
+}
+
+function decideMatch<T>(
+  hits: Array<{ item: T; index: number }>,
+  matchedBy: MatchTier,
+): RowLookup<T> {
+  if (hits.length === 1) {
+    const hit = hits[0]!;
+    return { status: "found", item: hit.item, index: hit.index, matchedBy };
+  }
+  return { status: "ambiguous", candidates: hits.map((hit) => hit.item) };
+}
+
+/**
+ * The refusal an ambiguous reference earns: every candidate by id with the
+ * first AMBIGUOUS_PREVIEW_CHARS characters of its text, so the caller can name
+ * one instead of the tool taking the first match it saw.
+ */
+export function ambiguousReference<T extends { id: string }>(
+  kind: string,
+  query: string,
+  candidates: T[],
+  textOf: (item: T) => string,
+): string {
+  const listed = candidates.map((item) => `  ${item.id}: ${previewText(textOf(item))}`).join("\n");
+  return (
+    `Ambiguous ${kind} reference: "${previewText(query)}" matches ${candidates.length} entries. ` +
+    `Nothing changed.\n${listed}\nPass one of these ids to name a single ${kind}.`
+  );
+}
+
+/** One line of a row's text, cut to the preview length. */
+function previewText(text: string): string {
+  return text.replace(/\s+/g, " ").trim().slice(0, AMBIGUOUS_PREVIEW_CHARS);
 }
 
 export const VALID_LEARNING_CATEGORIES = [

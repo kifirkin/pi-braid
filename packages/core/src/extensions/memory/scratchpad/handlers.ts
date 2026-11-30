@@ -34,6 +34,7 @@ import type {
 } from "./types.js";
 import { formatScratchpad, formatContinueDigest } from "./format.js";
 import {
+  ambiguousReference,
   capPush,
   generateConstraintId,
   generateLearningId,
@@ -133,9 +134,16 @@ export async function handleMarkDone(
   text: string,
   idOrText: string | undefined,
 ): Promise<HandlerResult> {
-  // Accept either text match (legacy) or id (preferred).
+  // Accept either text match (legacy) or id (preferred), resolved by the
+  // shared resolver so a quoted fragment closes the step it was cut from.
   const target = idOrText ?? text;
-  const step = pad.plan.find((s) => s.id === target || s.text === target);
+  const lookup = findByIdOrText(pad.plan, target, (s) => s.text);
+  if (lookup.status === "ambiguous") {
+    return {
+      resultText: ambiguousReference("plan step", target, lookup.candidates, (s) => s.text),
+    };
+  }
+  const step = lookup.status === "found" ? lookup.item : null;
   const now = Date.now();
   if (step) {
     step.doneTurn = pad.session.turn;
@@ -185,14 +193,19 @@ export async function handleRemovePlan(
   if (!target) {
     return { resultText: "remove_plan requires 'id' or 'text'." };
   }
-  const { item, index } = findByIdOrText(pad.plan, target);
-  if (!item) {
+  const lookup = findByIdOrText(pad.plan, target, (s) => s.text);
+  if (lookup.status === "ambiguous") {
+    return {
+      resultText: ambiguousReference("plan step", target, lookup.candidates, (s) => s.text),
+    };
+  }
+  if (lookup.status === "missing") {
     return { resultText: `Plan step not found: ${target}` };
   }
-  pad.plan.splice(index, 1);
+  pad.plan.splice(lookup.index, 1);
   const saveError = await mutateAndSave(pad);
   return {
-    resultText: `Plan step removed: ${item.text} (id: ${item.id})`,
+    resultText: `Plan step removed: ${lookup.item.text} (id: ${lookup.item.id})`,
     saveError: saveError ?? undefined,
   };
 }
@@ -299,14 +312,19 @@ export async function handleRemoveNote(
   if (!target) {
     return { resultText: "remove_note requires 'id' or 'text'." };
   }
-  const { item, index } = findByIdOrText(pad.notes, target);
-  if (!item) {
+  const lookup = findByIdOrText(pad.notes, target, (n) => n.text);
+  if (lookup.status === "ambiguous") {
+    return {
+      resultText: ambiguousReference("note", target, lookup.candidates, (n) => n.text),
+    };
+  }
+  if (lookup.status === "missing") {
     return { resultText: `Note not found: ${target}` };
   }
-  pad.notes.splice(index, 1);
+  pad.notes.splice(lookup.index, 1);
   const saveError = await mutateAndSave(pad);
   return {
-    resultText: `Note removed: ${item.text} (id: ${item.id})`,
+    resultText: `Note removed: ${lookup.item.text} (id: ${lookup.item.id})`,
     saveError: saveError ?? undefined,
   };
 }
@@ -318,14 +336,19 @@ export async function handleRemoveDecision(
   if (!target) {
     return { resultText: "remove_decision requires 'id' or 'text'." };
   }
-  const { item, index } = findByIdOrText(pad.decisions, target);
-  if (!item) {
+  const lookup = findByIdOrText(pad.decisions, target, (d) => d.text);
+  if (lookup.status === "ambiguous") {
+    return {
+      resultText: ambiguousReference("decision", target, lookup.candidates, (d) => d.text),
+    };
+  }
+  if (lookup.status === "missing") {
     return { resultText: `Decision not found: ${target}` };
   }
-  pad.decisions.splice(index, 1);
+  pad.decisions.splice(lookup.index, 1);
   const saveError = await mutateAndSave(pad);
   return {
-    resultText: `Decision removed: ${item.text} (id: ${item.id})`,
+    resultText: `Decision removed: ${lookup.item.text} (id: ${lookup.item.id})`,
     saveError: saveError ?? undefined,
   };
 }
@@ -337,14 +360,19 @@ export async function handleRemoveHypothesis(
   if (!target) {
     return { resultText: "remove_hypothesis requires 'id' or 'text'." };
   }
-  const { item, index } = findByIdOrText(pad.hypotheses, target);
-  if (!item) {
+  const lookup = findByIdOrText(pad.hypotheses, target, (h) => h.text);
+  if (lookup.status === "ambiguous") {
+    return {
+      resultText: ambiguousReference("hypothesis", target, lookup.candidates, (h) => h.text),
+    };
+  }
+  if (lookup.status === "missing") {
     return { resultText: `Hypothesis not found: ${target}` };
   }
-  pad.hypotheses.splice(index, 1);
+  pad.hypotheses.splice(lookup.index, 1);
   const saveError = await mutateAndSave(pad);
   return {
-    resultText: `Hypothesis removed: ${item.text} (id: ${item.id})`,
+    resultText: `Hypothesis removed: ${lookup.item.text} (id: ${lookup.item.id})`,
     saveError: saveError ?? undefined,
   };
 }
@@ -428,15 +456,20 @@ export async function handleRemoveConstraint(
   pad: TaskScratchpad,
   constraintId: string,
 ): Promise<HandlerResult> {
-  // Constraints carry `description`, not `text`, so match the id first and
-  // fall back to an exact description match (the schema's documented text
-  // fallback for remove_*).
-  const idx = pad.constraints.findIndex(
-    (c) => c.id === constraintId || c.description === constraintId,
-  );
-  if (idx >= 0) {
-    const removed = pad.constraints[idx];
-    pad.constraints.splice(idx, 1);
+  // Constraints carry `description`, not `text`, so the shared resolver reads
+  // the description as the row's text (the schema's documented text fallback
+  // for remove_*).
+  const lookup = findByIdOrText(pad.constraints, constraintId, (c) => c.description);
+  if (lookup.status === "ambiguous") {
+    return {
+      resultText: ambiguousReference("constraint", constraintId, lookup.candidates, (c) => {
+        return c.description;
+      }),
+    };
+  }
+  if (lookup.status === "found") {
+    const removed = lookup.item;
+    pad.constraints.splice(lookup.index, 1);
     const saveError = await mutateAndSave(pad);
     return {
       resultText: `Constraint removed: ${removed.id}`,
