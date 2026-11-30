@@ -39,6 +39,7 @@ import {
   discardCapture,
   executeArgv,
   findRefusal,
+  isToolFailure,
   offloadText,
 } from "../run-tool/run.js";
 import type { RunCapture, RunRequest, RunStream, StreamDetails } from "../run-tool/run.js";
@@ -183,16 +184,6 @@ function renderStream(label: "stdout" | "stderr", stream: RunStream): string {
   return sections.join("\n");
 }
 
-/** Whether the call is an error for the model: a refusal, a timeout, or a non-zero exit. */
-function isFailure(capture: RunCapture): boolean {
-  return (
-    capture.spawnError !== undefined ||
-    capture.timedOut ||
-    capture.aborted ||
-    capture.exitCode !== 0
-  );
-}
-
 export function createFilterTool(): ToolDefinition<typeof filterParameters, FilterToolDetails> {
   return {
     name: "filter",
@@ -332,7 +323,7 @@ export function createFilterTool(): ToolDefinition<typeof filterParameters, Filt
           stderr: describeStream(stderr),
           ...(capture.spawnError === undefined ? {} : { spawn_error: capture.spawnError }),
         } satisfies FilterToolDetails,
-        isError: isFailure(capture),
+        isError: isToolFailure(capture),
       };
     },
   };

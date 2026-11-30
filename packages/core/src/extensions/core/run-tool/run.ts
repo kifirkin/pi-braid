@@ -532,6 +532,27 @@ export async function executeArgv(
   };
 }
 
+/**
+ * Whether this capture is a tool failure, and so the result's error flag.
+ *
+ * A program that ran and returned a status is a result, whatever that status
+ * is: a failing test suite is a common reason to reach for these tools, and the
+ * caller reads it from the exit line and the streams. A tool failure is the
+ * tool not delivering a status of its own - it never started (spawn error), it
+ * never finished (timeout, abort), or something outside it ended the process (a
+ * signal). The rule lives here because the four faces of it drifted while it was
+ * copied: `run`, `filter`, `sink` and `feed` all read a `RunCapture`, and this is
+ * the only place that decides what it means.
+ */
+export function isToolFailure(capture: RunCapture): boolean {
+  return (
+    capture.spawnError !== undefined ||
+    capture.timedOut ||
+    capture.aborted ||
+    capture.signal !== null
+  );
+}
+
 /** Remove the capture directory after the caller has offloaded what it needs. */
 export function discardCapture(capture: RunCapture): void {
   if (capture.captureDir) {

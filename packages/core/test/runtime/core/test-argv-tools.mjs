@@ -191,14 +191,14 @@ describe("filter: the bash form, byte for byte", () => {
     assert.equal(stdoutSection(textOf(result)), `${shellBytes.toString("utf8")}\n`);
   });
 
-  it("a producer that fails is an error result carrying its exit code", async () => {
+  it("a producer that fails is a result carrying its exit code", async () => {
     const { ctx } = workspace("filter-failing-producer");
     const result = await call(
       "filter",
       { argv: nodeProgram("process.stdout.write('half a line\\n')", "process.exit(3)"), timeout_ms: 10_000, through: "head", lines: 5 },
       ctx,
     );
-    assert.equal(result.isError, true);
+    assert.equal(result.isError, false);
     assert.equal(result.details.exit_code, 3);
     assert.equal(stdoutSection(textOf(result)), "half a line\n");
   });
@@ -573,6 +573,109 @@ describe("argument refusals before a program starts", () => {
     );
     assert.equal(result.isError, true);
     assert.match(textOf(result), /is a directory; a stream cannot be written to a directory/);
+  });
+});
+
+// ── the error flag: one rule, every tool in the family ──────────────────────
+
+describe("the error flag is the family's, not each tool's", () => {
+  it("a program that exits non-zero is a result, whatever its code", async () => {
+    const { ctx } = workspace("family-result");
+    const cases = [
+      {
+        tool: "filter",
+        label: "filter",
+        code: 5,
+        params: {
+          argv: nodeProgram("process.stdout.write('kept\\n')", "process.exit(5)"),
+          through: "head",
+          lines: 3,
+          timeout_ms: 10_000,
+        },
+        exit: (details) => details.exit_code,
+      },
+      {
+        tool: "sink",
+        label: "sink",
+        code: 5,
+        params: {
+          argv: nodeProgram("process.exit(5)"),
+          stdout_to: "sink-exit.txt",
+          timeout_ms: 10_000,
+        },
+        exit: (details) => details.exit_code,
+      },
+      {
+        tool: "feed",
+        label: "feed, the consumer",
+        code: 5,
+        params: {
+          from: ["printf", "x"],
+          to: nodeProgram("process.exit(5)"),
+          timeout_ms: 10_000,
+        },
+        exit: (details) => details.to.exit_code,
+      },
+      {
+        tool: "feed",
+        label: "feed, a failing producer beside a consumer that succeeded",
+        code: 7,
+        params: {
+          from: nodeProgram("process.exit(7)"),
+          to: ["cat"],
+          timeout_ms: 10_000,
+        },
+        exit: (details) => details.from.exit_code,
+      },
+    ];
+    for (const one of cases) {
+      const result = await call(one.tool, one.params, ctx);
+      assert.equal(one.exit(result.details), one.code, one.label);
+      assert.equal(result.isError, false, `${one.label}: ${textOf(result)}`);
+    }
+  });
+
+  it("a tool that could not return a status keeps the error flag", async () => {
+    const { ctx } = workspace("family-failure");
+    const cases = [
+      {
+        tool: "filter",
+        label: "filter: a missing binary",
+        params: { argv: ["definitely-not-a-program-xyz"], through: "head", timeout_ms: 10_000 },
+        message: /could not start definitely-not-a-program-xyz/,
+      },
+      {
+        tool: "sink",
+        label: "sink: a missing binary",
+        params: {
+          argv: ["definitely-not-a-program-xyz"],
+          stdout_to: "never-written.txt",
+          timeout_ms: 10_000,
+        },
+        message: /could not start definitely-not-a-program-xyz/,
+      },
+      {
+        tool: "feed",
+        label: "feed: a missing consumer",
+        params: { from: ["printf", "x"], to: ["definitely-not-a-program-xyz"], timeout_ms: 10_000 },
+        message: /to: could not start definitely-not-a-program-xyz/,
+      },
+      {
+        tool: "feed",
+        label: "feed: a consumer that outlives its timeout",
+        params: {
+          from: ["printf", "x"],
+          to: nodeProgram("setTimeout(() => undefined, 60000)"),
+          timeout_ms: 300,
+        },
+        message: /to: timed out after \d+ms: killed/,
+      },
+    ];
+    for (const one of cases) {
+      const result = await call(one.tool, one.params, ctx);
+      assert.equal(result.isError, true, one.label);
+      assert.match(textOf(result), one.message, one.label);
+    }
   });
 });
 

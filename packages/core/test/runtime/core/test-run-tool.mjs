@@ -108,15 +108,67 @@ describe("run: execution", () => {
     assert.match(text, /stderr:\nerr/);
   });
 
-  it("passes a non-zero exit code through and marks the result an error", async () => {
+  it("passes a non-zero exit code through as a result, with no error flag", async () => {
     const { ctx } = workspace("exit");
+    for (const [argv, code] of [
+      [["false"], 1],
+      [nodeCode("process.exit(3)"), 3],
+    ]) {
+      const result = await call({ argv, timeout_ms: 10_000 }, ctx);
+      const flags = JSON.stringify({
+        argv,
+        isError: result.isError,
+        exit_code: result.details.exit_code,
+      });
+      assert.equal(result.isError, false, flags);
+      assert.equal(result.details.exit_code, code, flags);
+      assert.match(textOf(result), new RegExp(`^exit ${code} · \\d+ms`), flags);
+    }
+  });
+
+  it("keeps both streams of a failing program, capped, with the exit line first", async () => {
+    const { ctx } = workspace("exit-streams");
     const result = await call(
-      { argv: nodeCode("process.exit(3)"), timeout_ms: 10_000 },
+      {
+        argv: nodeCode(
+          'process.stdout.write("out-head\\n" + "x".repeat(5000) + "\\nout-tail\\n")\n' +
+            'process.stderr.write("err-head\\n" + "y".repeat(5000) + "\\nerr-tail\\n")\n' +
+            "process.exit(1)",
+        ),
+        max_output_bytes: 1024,
+        timeout_ms: 10_000,
+      },
+      ctx,
+    );
+    assert.equal(result.isError, false);
+    assert.equal(result.details.exit_code, 1);
+    const text = textOf(result);
+    assert.match(text, /^exit 1 · \d+ms/);
+    assert.match(text, /stdout:\nout-head\n/);
+    assert.ok(text.includes("out-tail\n"), text);
+    assert.match(text, /stderr:\nerr-head\n/);
+    assert.ok(text.includes("err-tail\n"), text);
+    for (const stream of ["stdout", "stderr"]) {
+      const details = result.details[stream];
+      assert.equal(details.truncated, true, stream);
+      assert.ok(details.full_text_path, `${stream}: the full text path is named`);
+      const full = readFileSync(details.full_text_path, "utf8");
+      const edge = stream === "stdout" ? "out" : "err";
+      assert.ok(full.startsWith(`${edge}-head\n`), `${stream}: the file keeps the head`);
+      assert.ok(full.endsWith(`${edge}-tail\n`), `${stream}: the file keeps the tail`);
+    }
+  });
+
+  it("keeps the error flag for a program killed by a signal it did not choose", async () => {
+    const { ctx } = workspace("signalled");
+    const result = await call(
+      { argv: nodeCode('process.kill(process.pid, "SIGKILL")'), timeout_ms: 10_000 },
       ctx,
     );
     assert.equal(result.isError, true);
-    assert.equal(result.details.exit_code, 3);
-    assert.match(textOf(result), /^exit 3 · \d+ms/);
+    assert.equal(result.details.exit_code, null);
+    assert.equal(result.details.signal, "SIGKILL");
+    assert.match(textOf(result), /killed by SIGKILL after \d+ms/);
   });
 
   it("writes the caller's stdin and closes it", async () => {
@@ -254,6 +306,38 @@ describe("run: execution", () => {
     assert.equal(readFileSync(path, "utf8").length, 200_000);
     assert.equal(result.details.stderr.truncated, false);
     assert.equal(result.details.stderr.full_text_path, undefined);
+  });
+});
+
+describe("run: the error flag, read once for every argv tool", () => {
+  it("names the failure when the tool could not return a status", async () => {
+    const { ctx } = workspace("tool-failure");
+    const cases = [
+      {
+        label: "a refused argv",
+        params: { argv: ["sh", "-c", "echo hi"], timeout_ms: 10_000 },
+        message: /refused: .*command string/,
+        detail: (details) => assert.equal(details.refused, "shell-string"),
+      },
+      {
+        label: "a binary that is not installed",
+        params: { argv: ["definitely-not-a-program-xyz"], timeout_ms: 10_000 },
+        message: /could not start definitely-not-a-program-xyz: ENOENT/,
+        detail: (details) => assert.match(String(details.spawn_error), /ENOENT/),
+      },
+      {
+        label: "a timeout",
+        params: { argv: nodeCode("setTimeout(() => undefined, 60000)"), timeout_ms: 300 },
+        message: /timed out after 300ms: killed/,
+        detail: (details) => assert.equal(details.timed_out, true),
+      },
+    ];
+    for (const one of cases) {
+      const result = await call(one.params, ctx);
+      assert.equal(result.isError, true, one.label);
+      assert.match(textOf(result), one.message, one.label);
+      one.detail(result.details);
+    }
   });
 });
 

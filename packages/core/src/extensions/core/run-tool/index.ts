@@ -40,6 +40,7 @@ import {
   discardCapture,
   executeArgv,
   findRefusal,
+  isToolFailure,
   offloadText,
 } from "./run.js";
 import type { RunCapture, RunRequest, RunStream, StreamDetails } from "./run.js";
@@ -129,7 +130,11 @@ function renderStream(label: "stdout" | "stderr", stream: RunStream): string {
   return sections.join("\n");
 }
 
-/** The one-line outcome, so a failure is readable before the output. */
+/**
+ * The one-line outcome, so a failure is readable before the output: an `exit N`
+ * line for a program that returned a status, an error line naming what could
+ * not happen for a tool that failed. `isToolFailure` decides the error flag.
+ */
 function statusLine(params: RunParameters, capture: RunCapture): string {
   if (capture.spawnError !== undefined) {
     return `could not start ${params.argv[0]}: ${capture.spawnError}`;
@@ -146,16 +151,6 @@ function statusLine(params: RunParameters, capture: RunCapture): string {
   const code = capture.exitCode ?? "none";
   const cwd = params.cwd === undefined ? "" : ` · cwd ${capture.cwd}`;
   return `exit ${code} · ${capture.durationMs}ms${cwd}`;
-}
-
-/** Whether the call is an error for the model: a refusal, a timeout, or a non-zero exit. */
-function isFailure(capture: RunCapture): boolean {
-  return (
-    capture.spawnError !== undefined ||
-    capture.timedOut ||
-    capture.aborted ||
-    capture.exitCode !== 0
-  );
 }
 
 export function createRunTool(): ToolDefinition<typeof runParameters, RunToolDetails> {
@@ -255,7 +250,7 @@ export function createRunTool(): ToolDefinition<typeof runParameters, RunToolDet
           stderr: describeStream(stderr),
           ...(capture.spawnError === undefined ? {} : { spawn_error: capture.spawnError }),
         } satisfies RunToolDetails,
-        isError: isFailure(capture),
+        isError: isToolFailure(capture),
       };
     },
   };

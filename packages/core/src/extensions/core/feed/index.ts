@@ -37,6 +37,7 @@ import {
   describeStream,
   discardCapture,
   executeArgv,
+  isToolFailure,
   offloadText,
 } from "../run-tool/run.js";
 import type { RunCapture, RunStream, StreamDetails } from "../run-tool/run.js";
@@ -160,16 +161,6 @@ function renderStream(label: string, stream: RunStream): string {
     );
   }
   return sections.join("\n");
-}
-
-/** Whether the call is an error for the model: a refusal, a timeout, or a non-zero exit. */
-function isFailure(capture: RunCapture): boolean {
-  return (
-    capture.spawnError !== undefined ||
-    capture.timedOut ||
-    capture.aborted ||
-    capture.exitCode !== 0
-  );
 }
 
 /** The cap applied to one captured stream, with its offload when it overran. */
@@ -332,7 +323,7 @@ export function createFeedTool(): ToolDefinition<typeof feedParameters, FeedTool
           from_stderr: describeStream(producerStderr),
           ...(consumer?.spawnError === undefined ? {} : { spawn_error: consumer.spawnError }),
         } satisfies FeedToolDetails,
-        isError: input.refusal !== undefined || (consumer !== undefined && isFailure(consumer)),
+        isError: input.refusal !== undefined || (consumer !== undefined && isToolFailure(consumer)),
       };
     },
   };
