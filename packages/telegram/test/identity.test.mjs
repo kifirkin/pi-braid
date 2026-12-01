@@ -7,6 +7,11 @@
  *
  *   - two different processes produce two different lines, and one process
  *     produces the same line twice (that stability is what makes it a label);
+ *   - the role has two observations and the marker is the stronger: a marker
+ *     present at all decides the field, and only an absent one lets the poller
+ *     lock speak — when that lock parses and names this process's pid;
+ *   - a lock that is absent, unreadable, malformed or names another pid leaves
+ *     the field exactly as an absent marker left it, and throws nothing;
  *   - a field the process cannot observe degrades honestly (`unknown role`,
  *     `unknown project`, `session unknown`) instead of being invented, and a
  *     role marker this build does not know is reported with its raw value;
@@ -22,12 +27,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  IDENTITY_LOCK_FILE_ENV,
   IDENTITY_ROLE_ENV,
   attachIdentity,
   currentIdentityLine,
@@ -92,9 +98,11 @@ test("two processes produce two different lines; one process produces the same l
 });
 
 test("unknown fields degrade honestly — nothing is invented", () => {
-  // No role marker at all (the deployment without one).
+  // No role marker at all (the deployment without one), and no lock either:
+  // both observations are absent, which is the only shape that answers
+  // `unknown role` on its own (the lock fixtures below supply the second).
   assert.equal(
-    renderIdentityLine({ env: baseEnv, cwd: PROJECT, pid: 7 }),
+    renderIdentityLine({ env: baseEnv, cwd: PROJECT, pid: 7, lockPath: null }),
     "[braid · unknown role · demo-project · session 9f3c1b22 · pid 7]",
   );
 
@@ -135,17 +143,17 @@ test("unknown fields degrade honestly — nothing is invented", () => {
 
   // A working directory that names nothing (the root, or no cwd at all).
   assert.equal(
-    renderIdentityLine({ env: baseEnv, cwd: "/", pid: 7 }),
+    renderIdentityLine({ env: baseEnv, cwd: "/", pid: 7, lockPath: null }),
     "[braid · unknown role · unknown project · session 9f3c1b22 · pid 7]",
   );
   assert.equal(
-    renderIdentityLine({ env: baseEnv, cwd: "", pid: 7 }),
+    renderIdentityLine({ env: baseEnv, cwd: "", pid: 7, lockPath: null }),
     "[braid · unknown role · unknown project · session 9f3c1b22 · pid 7]",
   );
 
   // An impossible pid is unknown too, rather than printed as 0/-1.
   assert.equal(
-    renderIdentityLine({ env: baseEnv, cwd: PROJECT, pid: 0 }),
+    renderIdentityLine({ env: baseEnv, cwd: PROJECT, pid: 0, lockPath: null }),
     "[braid · unknown role · demo-project · session 9f3c1b22 · pid unknown]",
   );
 });
@@ -173,7 +181,7 @@ test("a process with no PI_SESSION_ID still names the session its context holds"
     // owner saw, reproduced as an assertion about what a label built from
     // `process.env` alone would print.
     assert.equal(
-      renderIdentityLine({ env: {}, cwd: PROJECT, pid: 7 }),
+      renderIdentityLine({ env: {}, cwd: PROJECT, pid: 7, lockPath: null }),
       "[braid · unknown role · demo-project · session unknown · pid 7]",
       "env-only rendering has no session to name",
     );
@@ -181,7 +189,13 @@ test("a process with no PI_SESSION_ID still names the session its context holds"
     // The context can, and it wins over a stale environment value.
     const SESSION = "9f3c1b22-aaaa-bbbb-cccc-0123456789ab";
     assert.equal(
-      renderIdentityLine({ env: {}, cwd: PROJECT, pid: 7, sessionId: SESSION }),
+      renderIdentityLine({
+        env: {},
+        cwd: PROJECT,
+        pid: 7,
+        sessionId: SESSION,
+        lockPath: null,
+      }),
       "[braid · unknown role · demo-project · session 9f3c1b22 · pid 7]",
     );
     assert.equal(
@@ -388,6 +402,9 @@ test("the module runs as a script — the label a worker can read about itself",
       env: {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
+        // A braid home of this fixture's own: the child must not read the
+        // machine's real poller lock to answer for a pid it does not own.
+        BRAID_HOME: join(root, "braid-home"),
         ...env,
       },
     });
@@ -437,12 +454,272 @@ test("the script runs when its path reaches it through a symlink", () => {
   const out = spawnSync(process.execPath, [link, "--pid", "4242"], {
     cwd: project,
     encoding: "utf8",
-    env: { PATH: process.env.PATH, HOME: process.env.HOME },
+    env: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      BRAID_HOME: join(root, "braid-home"),
+    },
   });
   assert.equal(out.status, 0, out.stderr);
   assert.equal(
     out.stdout.trim().endsWith("· pid 4242]"),
     true,
     `ran through the symlink: ${out.stdout.trim()}`,
+  );
+});
+
+// ── The role's second observation: the poller lock ──────────────────────────
+//
+// The seat is started with no role marker, so the only thing on the machine
+// that says which pid holds the channel is the poller lock — and it records
+// the role that pid claimed. These fixtures pin the precedence between the two
+// observations and the refusal contract around the file: anything the lock
+// cannot say leaves the field exactly as an absent marker left it.
+
+const LOCK_NAME = "telegram-poller.lock";
+
+/** A braid home holding one lock file with `content` verbatim. */
+function braidHomeWith(content) {
+  const home = mkdtempSync(join(tmpdir(), "identity-braid-"));
+  writeFileSync(join(home, LOCK_NAME), content);
+  return home;
+}
+
+/** A lock record as the poller writes it. */
+function lockRecord(pid, role) {
+  const record = { pid, startedAt: Date.now(), heartbeatAt: Date.now() };
+  if (role !== undefined) record.role = role;
+  return JSON.stringify(record);
+}
+
+test("an empty environment with a lock naming this pid says seat", () => {
+  const home = braidHomeWith(lockRecord(process.pid, "seat"));
+  assert.equal(
+    renderIdentityLine({ env: { BRAID_HOME: home }, cwd: PROJECT }),
+    `[braid · seat · demo-project · session unknown · pid ${process.pid}]`,
+  );
+});
+
+test("a worker marker still wins over a lock that names this pid", () => {
+  const home = braidHomeWith(lockRecord(process.pid, "seat"));
+  assert.equal(
+    renderIdentityLine({
+      env: { BRAID_HOME: home, BRAID_SESSION_ROLE: "worker" },
+      cwd: PROJECT,
+    }),
+    `[braid · worker · demo-project · session unknown · pid ${process.pid}]`,
+  );
+});
+
+test("a marker this build does not know is reported, not upgraded by the lock", () => {
+  const home = braidHomeWith(lockRecord(process.pid, "seat"));
+  assert.equal(
+    renderIdentityLine({
+      env: { BRAID_HOME: home, BRAID_SESSION_ROLE: "oracle" },
+      cwd: PROJECT,
+    }),
+    `[braid · unknown role (oracle) · demo-project · session unknown · pid ${process.pid}]`,
+  );
+});
+
+test("a lock naming another pid changes nothing", () => {
+  const OTHER_PID = 4243;
+  const home = braidHomeWith(lockRecord(OTHER_PID, "seat"));
+  assert.equal(
+    renderIdentityLine({ env: { BRAID_HOME: home }, cwd: PROJECT }),
+    `[braid · unknown role · demo-project · session unknown · pid ${process.pid}]`,
+  );
+
+  // The pid the header prints is the pid the lock is compared against, so a
+  // fixture asking about another process reads that process's record.
+  assert.equal(
+    renderIdentityLine({
+      env: { BRAID_HOME: home },
+      cwd: PROJECT,
+      pid: OTHER_PID,
+    }),
+    "[braid · seat · demo-project · session unknown · pid 4243]",
+  );
+});
+
+test("a broken lock changes nothing, and throws nothing", () => {
+  const truncated = braidHomeWith('{"pid":4242,"startedAt":1735');
+  const nullRecord = braidHomeWith("null");
+  const emptyFile = braidHomeWith("");
+  const arrayRecord = braidHomeWith("[4242]");
+  const stringPid = braidHomeWith('{"pid":"4242","role":"seat"}');
+  const dirHome = mkdtempSync(join(tmpdir(), "identity-braid-"));
+  mkdirSync(join(dirHome, LOCK_NAME));
+
+  const cases = [
+    ["truncated json", { BRAID_HOME: truncated }],
+    ["null", { BRAID_HOME: nullRecord }],
+    ["directory where the file should be", { BRAID_HOME: dirHome }],
+    ["empty file", { BRAID_HOME: emptyFile }],
+    ["array", { BRAID_HOME: arrayRecord }],
+    ["pid as a string", { BRAID_HOME: stringPid }],
+    [
+      "a braid home with no lock file in it",
+      { BRAID_HOME: mkdtempSync(join(tmpdir(), "identity-braid-")) },
+    ],
+    [
+      "a braid home that resolves no absolute root",
+      { BRAID_HOME: "relative/braid-home" },
+    ],
+    ["no lock to read at all", {}, { lockPath: null }],
+  ];
+  for (const [what, env, extra] of cases) {
+    let line;
+    assert.doesNotThrow(() => {
+      line = renderIdentityLine({ env, cwd: PROJECT, pid: 4242, ...extra });
+    }, `${what} must not escape the header builder`);
+    assert.equal(
+      line,
+      "[braid · unknown role · demo-project · session unknown · pid 4242]",
+      what,
+    );
+  }
+});
+
+test("the lock's path is the poller's own resolution: its override, else the braid home", () => {
+  const home = braidHomeWith(lockRecord(4242, "seat"));
+  const elsewhere = braidHomeWith(lockRecord(4242, "worker"));
+
+  assert.equal(
+    renderIdentityLine({ env: { BRAID_HOME: home }, cwd: PROJECT, pid: 4242 }),
+    "[braid · seat · demo-project · session unknown · pid 4242]",
+    "the braid home's own lock file",
+  );
+  assert.equal(
+    renderIdentityLine({
+      env: {
+        BRAID_HOME: home,
+        BRAID_TG_POLLER_LOCK_FILE: join(elsewhere, LOCK_NAME),
+      },
+      cwd: PROJECT,
+      pid: 4242,
+    }),
+    "[braid · worker · demo-project · session unknown · pid 4242]",
+    "the explicit override wins, as it does in the poller",
+  );
+  assert.equal(
+    renderIdentityLine({
+      env: {
+        BRAID_HOME: home,
+        TELEGRAM_POLLER_LOCK_FILE: join(elsewhere, LOCK_NAME),
+      },
+      cwd: PROJECT,
+      pid: 4242,
+    }),
+    "[braid · worker · demo-project · session unknown · pid 4242]",
+    "the legacy alias the extension resolves for the same key",
+  );
+  assert.equal(
+    renderIdentityLine({
+      env: { BRAID_HOME: "relative/braid-home" },
+      cwd: PROJECT,
+      pid: 4242,
+    }),
+    "[braid · unknown role · demo-project · session unknown · pid 4242]",
+    "a relative braid home resolves no root, so no lock is read",
+  );
+});
+
+test("the script names the seat from the braid home's lock", () => {
+  const home = braidHomeWith(lockRecord(4242, "seat"));
+  const root = mkdtempSync(join(tmpdir(), "identity-cli-lock-"));
+  const project = join(root, "demo-project");
+  mkdirSync(project);
+  const script = fileURLToPath(
+    new URL("../src/lib/identity.ts", import.meta.url),
+  );
+  const run = (env) =>
+    spawnSync(process.execPath, [script, "--pid", "4242"], {
+      cwd: project,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env },
+    });
+
+  const held = run({ BRAID_HOME: home });
+  assert.equal(held.status, 0, held.stderr);
+  assert.equal(
+    held.stdout.trim(),
+    "[braid · seat · demo-project · session unknown · pid 4242]",
+  );
+
+  const unheld = run({ BRAID_HOME: join(root, "empty-braid-home") });
+  assert.equal(unheld.status, 0, unheld.stderr);
+  assert.equal(
+    unheld.stdout.trim(),
+    "[braid · unknown role · demo-project · session unknown · pid 4242]",
+  );
+});
+
+test("the label this process attaches reads the lock when no marker is set", () => {
+  const home = braidHomeWith(lockRecord(process.pid, "seat"));
+  const saved = {
+    role: process.env.BRAID_SESSION_ROLE,
+    home: process.env.BRAID_HOME,
+    lock: process.env.BRAID_TG_POLLER_LOCK_FILE,
+    alias: process.env.TELEGRAM_POLLER_LOCK_FILE,
+  };
+  delete process.env.BRAID_SESSION_ROLE;
+  delete process.env.BRAID_HOME;
+  delete process.env.TELEGRAM_POLLER_LOCK_FILE;
+  process.env.BRAID_TG_POLLER_LOCK_FILE = join(home, LOCK_NAME);
+  try {
+    resetIdentityCache();
+    const line = currentIdentityLine();
+    assert.match(line, /^\[braid · seat · /, `attached label: ${line}`);
+    assert.equal(line.includes("unknown role"), false);
+    assert.equal(currentIdentityLine(), line, "and it stays one line");
+  } finally {
+    for (const [key, value] of [
+      ["BRAID_SESSION_ROLE", saved.role],
+      ["BRAID_HOME", saved.home],
+      ["BRAID_TG_POLLER_LOCK_FILE", saved.lock],
+      ["TELEGRAM_POLLER_LOCK_FILE", saved.alias],
+    ]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    resetIdentityCache();
+  }
+});
+
+test("the lock-file env name matches the module that owns the path", async () => {
+  const { ENV_POLLER_LOCK_FILE } = await import("../dist/index.js");
+  assert.equal(IDENTITY_LOCK_FILE_ENV, ENV_POLLER_LOCK_FILE);
+});
+
+test("CONTROL: with no lock, the same empty environment still says unknown role", () => {
+  // Reddens a builder that defaults an absent marker to seat: the lock is what
+  // makes the field `seat`, and nothing else may.
+  const empty = mkdtempSync(join(tmpdir(), "identity-braid-"));
+  const expected =
+    "[braid · unknown role · demo-project · session unknown · pid 4242]";
+  assert.equal(
+    renderIdentityLine({ env: { BRAID_HOME: empty }, cwd: PROJECT, pid: 4242 }),
+    expected,
+  );
+  assert.equal(
+    renderIdentityLine({ env: {}, cwd: PROJECT, pid: 4242, lockPath: null }),
+    expected,
+  );
+});
+
+test("CONTROL: a matching pid is not a role — the lock's own word is what is read", () => {
+  // Reddens a lookup that answers `seat` for any lock naming this pid: the
+  // record must carry a role word, and a word this build does not have stays
+  // raw rather than being upgraded.
+  const bare = braidHomeWith(lockRecord(4242));
+  assert.equal(
+    renderIdentityLine({ env: { BRAID_HOME: bare }, cwd: PROJECT, pid: 4242 }),
+    "[braid · unknown role · demo-project · session unknown · pid 4242]",
+  );
+  const odd = braidHomeWith(lockRecord(4242, "oracle"));
+  assert.equal(
+    renderIdentityLine({ env: { BRAID_HOME: odd }, cwd: PROJECT, pid: 4242 }),
+    "[braid · unknown role (oracle) · demo-project · session unknown · pid 4242]",
   );
 });

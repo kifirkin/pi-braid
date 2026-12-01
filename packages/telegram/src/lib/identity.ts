@@ -18,8 +18,19 @@
  *
  * Rules the line obeys:
  *
- *  - Role, project and pid come from the process itself (env, cwd, pid). The
- *    session does not: pi DELETES `PI_SESSION_ID` (and `PI_SESSION_FILE`) from
+ *  - The role has two observations, strongest first. The marker the
+ *    orchestrator exports into the environment is the first; the machine-wide
+ *    poller lock, which records the pid holding the channel and the role that
+ *    pid claimed, is the second. A seat is started plainly, with no marker, so
+ *    the marker alone left the one process the owner talks to unnamed while a
+ *    file beside it knew. When the lock parses and names this pid, its own
+ *    role word is the field's value; a missing, unreadable, truncated or
+ *    foreign lock observes nothing, changes nothing, and throws nothing. The
+ *    marker still wins where it exists: a worker's pane exports it, and a
+ *    worker never holds the lock.
+ *  - Project and pid come from the process itself (cwd, pid); the role comes
+ *    from the two observations above. The session does not: pi DELETES
+ *    `PI_SESSION_ID` (and `PI_SESSION_FILE`) from
  *    the environment it hands an extension and re-injects them only into bash
  *    children (pi-core tools/bash.ts, `resolveSpawnContext`), so a label read
  *    from `process.env` said `session unknown` on every message while the
@@ -49,8 +60,9 @@
  * would attach (see `identityCli`).
  */
 
-import { realpathSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ParseMode } from "./telegram-client.js";
 
@@ -61,6 +73,20 @@ import type { ParseMode } from "./telegram-client.js";
  * note above. `identity.test.mjs` pins the two constants equal.
  */
 export const IDENTITY_ROLE_ENV = "BRAID_SESSION_ROLE";
+/**
+ * Poller-lock path override, and the legacy alias the extension resolves for
+ * it (`index.ts`: `ENV_POLLER_LOCK_FILE`, and its `TELEGRAM_*` alias). Owned
+ * there, read here for the same reason the role marker is: this module cannot
+ * import the package. `identity.test.mjs` pins the canonical name against the
+ * extension's constant.
+ */
+export const IDENTITY_LOCK_FILE_ENV = "BRAID_TG_POLLER_LOCK_FILE";
+const IDENTITY_LOCK_FILE_ENV_ALIAS = "TELEGRAM_POLLER_LOCK_FILE";
+/** Braid home override, which every default state path resolves through. */
+const ENV_BRAID_HOME = "BRAID_HOME";
+/** The lock's file name inside the braid home (`poller-lock.ts`). */
+const POLLER_LOCK_FILE_NAME = "telegram-poller.lock";
+
 /** pi's session id (a uuid) — the short discriminator's source. */
 export const IDENTITY_SESSION_ID_ENV = "PI_SESSION_ID";
 /** Fallback discriminator when the id is absent: the session file's own name. */
@@ -92,6 +118,13 @@ export interface IdentityInput {
    * Preferred over the environment, which an extension never sees.
    */
   sessionId?: string;
+  /**
+   * The poller lock to read when the environment carries no role marker
+   * (defaults to the path the poller itself resolves: its override, else
+   * beside the braid home). `null` reads no lock at all, which is how a fixture
+   * pins the environment-only answer.
+   */
+  lockPath?: string | null;
 }
 
 /**
@@ -108,13 +141,82 @@ function clipField(value: string): string {
 }
 
 /**
- * The role field. `seat` and `worker` are the values the orchestrator exports;
- * anything else is reported as unknown WITHOUT dropping what the environment
- * actually said, because "oracle" is information and "seat" would be a lie.
+ * The braid home, resolved as `state-paths.ts` resolves it: `BRAID_HOME` when
+ * set and absolute, else `~/.pi/agent/braid`. Null when no absolute root can be
+ * derived, so nothing is ever read beside the working directory.
  */
-function roleField(env: Record<string, string | undefined>): string {
-  const raw = env[IDENTITY_ROLE_ENV]?.trim();
-  if (!raw) return "unknown role";
+function braidHome(env: Record<string, string | undefined>): string | null {
+  const override = env[ENV_BRAID_HOME];
+  if (override && override.trim()) {
+    return isAbsolute(override) ? resolve(override) : null;
+  }
+  let home: string;
+  try {
+    home = homedir();
+  } catch {
+    return null;
+  }
+  if (!home || !isAbsolute(home)) return null;
+  return join(home, ".pi", "agent", "braid");
+}
+
+/**
+ * The poller lock's path, resolved the way the poller resolves it: the explicit
+ * override when set, else the braid home beside the rest of telegram's state.
+ * Null means there is no lock to read — never a guess beside the cwd.
+ */
+function pollerLockPath(
+  env: Record<string, string | undefined>,
+): string | null {
+  const override =
+    env[IDENTITY_LOCK_FILE_ENV]?.trim() ||
+    env[IDENTITY_LOCK_FILE_ENV_ALIAS]?.trim();
+  if (override) return override;
+  const home = braidHome(env);
+  return home === null ? null : join(home, POLLER_LOCK_FILE_NAME);
+}
+
+/**
+ * The role a lock on disk names for `pid`, or undefined. Only a lock that
+ * parses AND names this process observes anything: a missing file, an
+ * unreadable one, a truncated write and a foreign holder are the same answer,
+ * and none of them throws — this runs on the way out of every message.
+ */
+function lockRoleForPid(path: string | null, pid: number): string | undefined {
+  if (path === null) return undefined;
+  let record: unknown;
+  try {
+    record = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return undefined;
+  }
+  if (typeof record !== "object" || record === null) return undefined;
+  const holder = record as { pid?: unknown; role?: unknown };
+  if (typeof holder.pid !== "number" || holder.pid !== pid) return undefined;
+  const role = typeof holder.role === "string" ? holder.role.trim() : "";
+  return role || undefined;
+}
+
+/**
+ * The role field, from the two observations the process has, strongest first:
+ * the environment marker, then the poller lock (`lockRoleForPid`). `seat` and
+ * `worker` are the values this vocabulary has; anything else is reported as
+ * unknown WITHOUT dropping what was observed, because "oracle" is information
+ * and "seat" would be a lie.
+ */
+function roleField(
+  env: Record<string, string | undefined>,
+  pid: number | undefined,
+  lockPath: string | null,
+): string {
+  const marker = env[IDENTITY_ROLE_ENV]?.trim();
+  if (marker) return roleWord(marker);
+  const held = pid === undefined ? undefined : lockRoleForPid(lockPath, pid);
+  return held === undefined ? "unknown role" : roleWord(held);
+}
+
+/** One observed role word, rendered in the field's vocabulary. */
+function roleWord(raw: string): string {
   const normalized = raw.toLowerCase();
   if (normalized === "seat" || normalized === "worker") return normalized;
   return `unknown role (${clipField(raw)})`;
@@ -157,16 +259,21 @@ function shortSession(raw: string): string {
   return head.slice(0, SESSION_KEY_CHARS) || "unknown";
 }
 
-/** Render the label for one observed process. Pure: no clock, no IO. */
+/**
+ * Render the label for one observed process. No clock; at most one file read,
+ * and only when the environment carries no role marker.
+ */
 export function renderIdentityLine(input: IdentityInput = {}): string {
   const env = input.env ?? process.env;
   const cwd = input.cwd ?? process.cwd();
   const rawPid = input.pid ?? process.pid;
-  const pid =
-    Number.isInteger(rawPid) && rawPid > 0 ? String(rawPid) : "unknown";
+  const known = Number.isInteger(rawPid) && rawPid > 0;
+  const pid = known ? String(rawPid) : "unknown";
+  const lockPath =
+    input.lockPath === undefined ? pollerLockPath(env) : input.lockPath;
   return (
     LINE_OPEN +
-    roleField(env) +
+    roleField(env, known ? rawPid : undefined, lockPath) +
     " · " +
     projectField(cwd) +
     " · session " +
