@@ -53,6 +53,23 @@ record; the tag scheme above applies unchanged.
 
 ---
 
+## Core 0.53.2: the seat named itself from the one file that already knew (2026-12-02)
+
+Every message this process sends over Telegram opened with `unknown role`, and had since the field was
+added. The header read one observation, the `BRAID_SESSION_ROLE` marker, and a seat is never launched
+with one: the owner's own conversation therefore carried `unknown role (oracle)` on every line while a
+file on the same machine named that very pid as the holder of the channel.
+
+The role now has two observations, strongest first. The marker still decides wherever it exists,
+including its current shape for a value this build does not know; only an absent marker lets the
+poller lock speak, and only when its record parses and names this process's pid. A missing,
+unreadable, truncated, malformed or foreign lock observes nothing and leaves the field exactly as an
+absent marker left it, and the read throws nothing: the line is attached to every outbound message and
+must not be able to fail a send. The lock's path arrives from the caller, which resolves it the way
+the poller does, so a fixture supplies its own and `poller-lock.ts` keeps sole ownership of writing it.
+
+One fix, no new tool, flag, setting or default: the bump is a patch.
+
 ## Core 0.53.1: three signals that described their own state wrongly (2026-11-30)
 
 `run`, `filter`, `sink` and `feed` flagged any exit code but 0 as a tool error, so a failing test
