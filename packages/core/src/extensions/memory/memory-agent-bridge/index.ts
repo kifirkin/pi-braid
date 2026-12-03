@@ -141,23 +141,9 @@ export default function cognitiveMemoryExtension(pi: ExtensionAPI) {
 
   // explore_paths tool - parallel hypothesis investigation
   const explorePathsTool = createExplorePathsTool();
-  pi.registerTool({
-    name: explorePathsTool.name,
-    label: explorePathsTool.label,
-    promptSnippet: explorePathsTool.promptSnippet,
-    description: explorePathsTool.description,
-    parameters: explorePathsTool.parameters,
-    execute: explorePathsTool.execute,
-  });
+  pi.registerTool({ ...explorePathsTool });
 
   // conflict_qa tool - view and resolve knowledge conflicts
   const conflictQATool = createConflictQATool();
-  pi.registerTool({
-    name: conflictQATool.name,
-    label: conflictQATool.label,
-    promptSnippet: conflictQATool.promptSnippet,
-    description: conflictQATool.description,
-    parameters: conflictQATool.parameters,
-    execute: conflictQATool.execute,
-  });
+  pi.registerTool({ ...conflictQATool });
 }

@@ -52,6 +52,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { createLogger } from "../lib/core/logger.js";
 import { initModels } from "../lib/ai/models-init.js";
 import { recordToolRegistration } from "../lib/state/tool-provenance.js";
+import { publishModuleResolution } from "../lib/state/global-state.js";
 import { getModuleOverridesFilePath } from "../lib/config/braid-paths.js";
 
 import {
@@ -420,6 +421,9 @@ export interface LoadReport {
 export async function loadModules(pi: ExtensionAPI, envOverride?: string): Promise<LoadReport> {
   const state = getLoaderState();
   const { enabled, source } = resolveEnabledExtensions(envOverride);
+  // Publish before any factory runs: a tool definition asks for its `exposure`
+  // while it registers, and it has to see the same answer this load used.
+  publishModuleResolution(enabled);
 
   // Initialize the pi-ai Models instance before loading extensions.
   // Auxiliary LLM calls do not read it: llm-call.ts dispatches through the

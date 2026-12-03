@@ -33,6 +33,69 @@ const customModelKeysSlot = defineSlot<Map<string, CustomModelKeyValue>>({
 export const CUSTOM_MODEL_KEYS_KEY = customModelKeysSlot.key;
 
 /**
+ * The module ids the loader resolved for this process.
+ *
+ * Read through `config/codemode-switch.ts` by whatever needs the same answer
+ * the loader used (a tool's `exposure`, contrib's `/tools` restore). A
+ * process-global because the loader and a consumer can be two module
+ * instances: braid runs from its source tree while `pi-braid/lib` resolves to
+ * the compiled dist. Absent means "no loader resolved this process", which
+ * reads as off rather than as a guess.
+ */
+const moduleResolutionSlot = defineSlot<Set<string>>({
+  key: "__braid_module_resolution",
+  version: 1,
+  owner: "packages/core/src/loader/loader.ts",
+  parse: (value) =>
+    value instanceof Set && [...value].every((id) => typeof id === "string" && id.length > 0)
+      ? (value as Set<string>)
+      : { refuse: `expected a Set of module ids, found ${describeValue(value)}` },
+});
+
+/** Publish the loader's resolution. Called once per load, before any factory runs. */
+export function publishModuleResolution(ids: readonly string[]): void {
+  moduleResolutionSlot.set(new Set(ids));
+}
+
+/** The published resolution, or undefined when no loader has resolved this process. */
+export function getPublishedModuleResolution(): ReadonlySet<string> | undefined {
+  return moduleResolutionSlot.tryGet();
+}
+
+/**
+ * Refusals a domain registers for its own tool, keyed by tool name.
+ *
+ * The codemode guard is generic: it names capabilities (shells, outbound
+ * families, repository writes) and asks this map for everything else, so an
+ * action vocabulary stays beside the actions it describes. Read through
+ * `config/script-call-policy.ts`.
+ */
+type ScriptCallRefusalFn = (input: Record<string, unknown> | undefined) => string | undefined;
+
+const scriptCallPoliciesSlot = defineSlot<ReadonlyMap<string, ScriptCallRefusalFn>>({
+  key: "__braid_script_call_policies",
+  version: 1,
+  owner: "packages/core/src/lib/config/script-call-policy.ts",
+  parse: (value) =>
+    value instanceof Map &&
+    [...value].every(([tool, refusal]) => typeof tool === "string" && typeof refusal === "function")
+      ? (value as ReadonlyMap<string, ScriptCallRefusalFn>)
+      : {
+          refuse: `expected a Map of tool name to refusal function, found ${describeValue(value)}`,
+        },
+});
+
+/** The registered per-tool refusals; empty when no domain has registered one. */
+export function getScriptCallPolicies(): ReadonlyMap<string, ScriptCallRefusalFn> {
+  return scriptCallPoliciesSlot.tryGet() ?? new Map();
+}
+
+/** Replace the registry (copy-on-write; the caller builds the new map). */
+export function setScriptCallPolicies(policies: ReadonlyMap<string, ScriptCallRefusalFn>): void {
+  scriptCallPoliciesSlot.set(policies);
+}
+
+/**
  * A custom model key value: one model pattern, or an ordered list of them tried
  * in order (the resolver walks the list and the provider layer decides per
  * entry).

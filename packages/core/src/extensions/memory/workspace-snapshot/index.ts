@@ -17,6 +17,7 @@
 
 import { Type } from "typebox";
 import { StringEnum } from "@earendil-works/pi-ai";
+import { codemodeExposure } from "../../../lib/config/codemode-switch.js";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -58,6 +59,10 @@ export default function workspaceSnapshotExtension(pi: ExtensionAPI): void {
       "Time Travel for your workspace: capture snapshots (files + session + context) to return to any editing point; " +
       "restore applies only changed files.",
     parameters: workspaceSnapshotSchema,
+    // A capture/restore is rarely a turn's next move but is easy to chain in a
+    // script, so the codemode rung owns it: declared as before while that
+    // module is off, script-only while it is on.
+    exposure: codemodeExposure(),
     execute: async (
       _toolCallId: string,
       params: Record<string, unknown>,

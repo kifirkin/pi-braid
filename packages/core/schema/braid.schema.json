@@ -427,7 +427,7 @@
         "modules": {
           "description": "Per-extension-ref enable/disable overlay (manifest defaults when unset).",
           "type": "object",
-          "x-source": "packages/core/src/loader/loader.ts:197"
+          "x-source": "packages/core/src/loader/loader.ts:198"
         },
         "orchestrator": {
           "properties": {

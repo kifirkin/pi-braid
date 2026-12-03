@@ -44,3 +44,9 @@ export {
   type SettingsReadOutcome,
   type SettingsWriteOutcome,
 } from "./config/per-tool-settings.js";
+export {
+  CODEMODE_MODULE,
+  codemodeExposure,
+  codemodeSwitchOn,
+  type CodemodeExposure,
+} from "./config/codemode-switch.js";

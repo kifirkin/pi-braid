@@ -24,6 +24,8 @@ import coreFilterToolFn from "./core/filter/index.js";
 import coreSinkToolFn from "./core/sink/index.js";
 import coreFeedToolFn from "./core/feed/index.js";
 import corePromptBuilderFn from "./core/prompt-builder/index.js";
+import { codemodeSwitchExtension as coreCodemodeFn } from "./core/codemode/index.js";
+import { codemodeGuardExtension as coreCodemodeGuardFn } from "./core/codemode-guard/index.js";
 
 // cognitive (reasoning tools + detectors: think, verify, topic-drift, MARS reflection, ...)
 import metacognitionFn from "./cognitive/metacognition/index.js";
@@ -287,6 +289,20 @@ export const MANIFEST: ManifestEntry[] = [
     fn: contextManagementFn,
     alwaysOn: true,
     desc: "Tool profile switching via pi.setActiveTools() — a curated active set (about a dozen tools) by default",
+  },
+
+  {
+    id: "codemode-guard",
+    fn: coreCodemodeGuardFn,
+    alwaysOn: true,
+    desc: "Keeps a codemode script out of shells, the owner channel, pane control, tunnel clients, git writes and orchestrate close/merge, whoever activated the sandbox",
+  },
+
+  {
+    id: "codemode",
+    fn: coreCodemodeFn,
+    disabledByDefault: true,
+    desc: "Activates pi's codemode tool; with it on, braid's cold tools carry exposure \"codemode\" (script-callable, not declared)",
   },
 
   // Error Tracking (opt-in)

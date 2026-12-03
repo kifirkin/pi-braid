@@ -10,6 +10,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { textResult } from "../../../lib/utils/extension-utils.js";
+import { codemodeExposure } from "../../../lib/config/codemode-switch.js";
 import {
   getPendingQAs as getPendingConflictQAs,
   resolveQA as resolveConflictQA,
@@ -23,6 +24,8 @@ interface ConflictQAToolDesc {
   promptSnippet: string;
   description: string;
   parameters: ReturnType<typeof Type.Object>;
+  /** How the model reaches the tool; see `ToolDefinition.exposure`. */
+  exposure?: "direct" | "model-only" | "codemode" | "deferred" | "hidden";
   execute: (
     toolCallId: string,
     params: any,
@@ -47,6 +50,9 @@ export function createConflictQATool(): ConflictQAToolDesc {
         Type.String({ description: "Topic to search for relevant conflicts (search action)" }),
       ),
     }),
+    // Listing and resolving conflicts is a script's job (list, then pivot on
+    // the classification); the model turn rarely needs it declared.
+    exposure: codemodeExposure(),
     execute: async (
       _toolCallId: string,
       params: { action: string; qa_id?: string; verdict?: string; topic?: string },

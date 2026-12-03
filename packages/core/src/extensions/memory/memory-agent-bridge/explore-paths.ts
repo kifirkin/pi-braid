@@ -11,6 +11,7 @@ import * as url from "node:url";
 import { Type } from "typebox";
 import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { addEvidence } from "../../../lib/store/evidence-pool.js";
+import { codemodeExposure } from "../../../lib/config/codemode-switch.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -167,6 +168,10 @@ export function createExplorePathsTool(): ToolDefinition<any, any, any> {
         }),
       ),
     }),
+    // Evidence gathering a script can batch and filter; a model turn rarely
+    // spends a call on it alone. `codemodeExposure()` returns "direct" while
+    // the codemode module is off, so the flag follows the switch.
+    exposure: codemodeExposure(),
 
     execute: async (
       _toolCallId: string,

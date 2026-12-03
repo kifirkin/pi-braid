@@ -24,6 +24,7 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { createLogger } from "../logger.js";
+import { codemodeExposure } from "pi-braid/lib";
 import { readToggleVerdict } from "../module-toggle.js";
 import {
   DEFAULT_WIDTHS,
@@ -308,6 +309,10 @@ export default function designExtension(pi: ExtensionAPI): void {
       "overflow at each width. Returns markdown plus the structured audit in details, " +
       "and writes one full-page PNG per width to screenshot_dir.",
     parameters: auditParams,
+    // A design pass is a run of these three in one go, and the declarations
+    // are read once inside codemode's catalog instead of in every request -
+    // while braid's codemode module is on. Off, the flag is pi's default.
+    exposure: codemodeExposure(),
     execute: async (
       _toolCallId: string,
       params: DesignAuditInput,
@@ -352,6 +357,7 @@ export default function designExtension(pi: ExtensionAPI): void {
       "open. check=true re-renders the recorded board and fails on any number that " +
       "moved.",
     parameters: boardParams,
+    exposure: codemodeExposure(),
     execute: async (
       _toolCallId: string,
       params: DesignBoardInput,
@@ -398,6 +404,7 @@ export default function designExtension(pi: ExtensionAPI): void {
       "an image is larger than the request limit. Writes one full-page PNG per width to " +
       "screenshot_dir and keeps the structured report in details.",
     parameters: judgeParams,
+    exposure: codemodeExposure(),
     execute: async (
       _toolCallId: string,
       params: VisualJudgeInput,

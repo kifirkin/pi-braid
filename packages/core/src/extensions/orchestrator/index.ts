@@ -35,6 +35,8 @@ import type {
 import { execFileSync } from "node:child_process";
 import { basename, dirname } from "node:path";
 import { Type } from "typebox";
+import { ORCHESTRATE_TOOL, orchestrateScriptRefusal } from "./script-policy.js";
+import { registerScriptCallPolicy } from "../../lib/config/script-call-policy.js";
 import { createLogger } from "../../lib/core/logger.js";
 import { TURN_END } from "../../lib/core/event-names.js";
 import { readSettingsFileOutcome } from "../../lib/config/per-tool-settings.js";
@@ -1087,7 +1089,7 @@ function renderStatusLayers(): string {
 }
 
 const orchestrateTool: ToolDefinition<any, any, any> = {
-  name: "orchestrate",
+  name: ORCHESTRATE_TOOL,
   label: "Orchestrate",
   promptSnippet: "Coordinate parallel agent workers (spawn/check/merge, locks)",
   description:
@@ -1897,6 +1899,9 @@ Register the worker (orchestrate action=register-worker) for a structured verdic
 // Extension Factory
 
 export default function orchestratorExtension(pi: ExtensionAPI): void {
+  // A script may not end or land another agent's work; the words for that live
+  // in `script-policy.ts`, and the codemode guard reads the registration.
+  registerScriptCallPolicy(ORCHESTRATE_TOOL, (input) => orchestrateScriptRefusal(input?.action));
   pi.registerTool(orchestrateTool);
   log.info("[orchestrator] registered orchestrate tool");
 

@@ -1,6 +1,7 @@
 import { createLogger } from "../logger.js";
 import { readToggleVerdict } from "../module-toggle.js";
 import {
+  codemodeSwitchOn,
   registerSessionStartHandler,
   SessionPhase,
   readGlobalEnabledTools,
@@ -19,10 +20,16 @@ const log = createLogger("assistant");
  * `tool_search` inactive. The saved list has to name it: this restore replaces
  * the active set after the context-management guard activated the tool at
  * session start, and a list without it turns every deferred tool dark for the
- * rest of the session. Preference stays the operator's - the union is in the
- * apply, not in what `/tools` writes back.
+ * rest of the session. `codemode` holds the same position one rung over: it is
+ * registered inactive too, and the tools braid marks `exposure: "codemode"`
+ * are reachable only through it. Preference stays the operator's - the union is
+ * in the apply, not in what `/tools` writes back.
  */
-const ALWAYS_ACTIVE = ["tool_search"];
+function alwaysActive(): string[] {
+  // Read per apply, not at module load: this module is imported before braid's
+  // loader resolves the module set, so a module-scope answer would be "off".
+  return ["tool_search", ...(codemodeSwitchOn() ? ["codemode"] : [])];
+}
 /**
  * Assistant Extension - Tool management.
  *
@@ -102,7 +109,7 @@ export default function assistantExtension(pi: ExtensionAPI) {
     // ALWAYS_ACTIVE rides on top of it, so a restore can never drop the tool
     // braid's deferred tools are found with. pi ignores names the registry
     // does not hold, so an install without that extension is unaffected.
-    pi.setActiveTools(Array.from(new Set([...toolEnabled, ...ALWAYS_ACTIVE])));
+    pi.setActiveTools(Array.from(new Set([...toolEnabled, ...alwaysActive()])));
   };
 
   const restoreToolState = async (ctx: ExtensionContext) => {
