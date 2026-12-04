@@ -98,3 +98,27 @@ describe("recordPromptParts", () => {
 });
 
 console.log("test-prompt-parts: assertions passed");
+
+describe("composeSections reporter seam", () => {
+  it("reports exactly the kept sections: empties and dedup drops are not reported", async () => {
+    const sec = await import(join(here, "..", "..", "..", "dist", "extensions", "core", "prompt-builder", "section.js"));
+    const seen = [];
+    const sections = [
+      { name: "a", render: () => "alpha" },
+      { name: "empty", render: () => "   " },
+      { name: "b", render: () => "bravo" },
+      { name: "dupe", render: () => "alpha" },
+    ];
+    const out = await sec.composeSections(sections, "\n\n", new Set(), (name, chars) => seen.push([name, chars]));
+    assert.equal(out, "alpha\n\nbravo");
+    assert.deepEqual(seen, [["a", 5], ["b", 5]]);
+  });
+
+  it("composeSectionMap reports the same way", async () => {
+    const sec = await import(join(here, "..", "..", "..", "dist", "extensions", "core", "prompt-builder", "section.js"));
+    const seen = [];
+    const map = await sec.composeSectionMap([{ name: "ctx", render: () => "1234" }], new Set(), (n, c) => seen.push([n, c]));
+    assert.deepEqual(map, { ctx: "1234" });
+    assert.deepEqual(seen, [["ctx", 4]]);
+  });
+});
