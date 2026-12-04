@@ -90,6 +90,8 @@ function parseSession(entry) {
     file: entry.path.split("/").pop(),
     bytes: entry.bytes,
     systemSections: null,
+    promptPartRows: 0,
+    promptParts: null,
     injection: new Map(), // source -> { records, chars }
     rendered: { count: 0, chars: 0 }, // custom_message as it entered context
     assistant: { turns: 0, dur: [], input: [], cacheRead: [], output: [], cost: 0, errors: 0, byModel: new Map() },
@@ -103,6 +105,13 @@ function parseSession(entry) {
     try {
       e = JSON.parse(line);
     } catch {
+      continue;
+    }
+    if (e.type === "custom" && e.customType === "braid_prompt_parts") {
+      // The attribution ledger the prompt builder writes when its part vector
+      // changes. Last row wins: it describes the prompt the session ended with.
+      s.promptPartRows += 1;
+      s.promptParts = e.data ?? null;
       continue;
     }
     if (e.type === "custom" && e.customType === "braid_injection") {
@@ -207,6 +216,30 @@ function report(sessions) {
   push("  - by source (records, chars):");
   for (const [src, a] of [...sourceAgg.entries()].sort((x, y) => y[1].records - x[1].records).slice(0, 15))
     push(`    - ${src}: ${a.records} records, ${a.chars} chars, ${a.sessions.size} session(s)`);
+
+  // Attribution: the builder's own ledger says which named section spends the
+  // prefix. Sessions that predate the ledger have no rows and are counted as
+  // such rather than folded into a zero.
+  push();
+  push("## prefix attribution (braid_prompt_parts ledger)");
+  const withParts = live.filter((s) => s.promptParts?.parts?.length);
+  if (withParts.length === 0) {
+    push("- no ledger rows in this window: every session here predates the builder's part attribution");
+  } else {
+    const byName = new Map();
+    for (const s of withParts) for (const p of s.promptParts.parts) {
+      const a = byName.get(p.name) ?? { chars: [], group: p.group };
+      a.chars.push(p.chars);
+      byName.set(p.name, a);
+    }
+    push(`- ${withParts.length} of ${live.length} session(s) carry the ledger; ${sum(withParts.map((s) => s.promptPartRows))} row(s) total`);
+    const totalMedian = median(withParts.map((s) => s.promptParts.stableChars + s.promptParts.volatileChars));
+    push(`- prompt chars median ${totalMedian} (stable ${median(withParts.map((s) => s.promptParts.stableChars))} + volatile ${median(withParts.map((s) => s.promptParts.volatileChars))})`);
+    for (const [name, a] of [...byName.entries()].sort((x, y) => median(y[1].chars) - median(x[1].chars)).slice(0, 14)) {
+      const m = median(a.chars);
+      push(`  - ${name} (${a.group}): ${m} chars median${totalMedian ? ` = ${((m / totalMedian) * 100).toFixed(1)}% of prompt` : ""}`);
+    }
+  }
 
   // Turns and routes.
   push();

@@ -29,6 +29,14 @@ export interface PromptSection {
 }
 
 /**
+ * Kept-part reporter: the name and rendered length of every section that made
+ * it into the composed prompt. The prompt builder uses it to attribute the
+ * prefix by section; composition itself does not care what the caller does
+ * with the numbers.
+ */
+export type SectionPartReporter = (name: string, chars: number) => void;
+
+/**
  * Compose an ordered list of sections with a section separator.
  * Empty sections (after trim) are dropped. Default separator is the
  * canonical double newline used by the rest of the prompt-builder.
@@ -42,6 +50,7 @@ export async function composeSections(
   sections: readonly PromptSection[],
   separator = "\n\n",
   dedupSet?: Set<string>,
+  onPart?: SectionPartReporter,
 ): Promise<string> {
   const parts: string[] = [];
   for (const s of sections) {
@@ -52,6 +61,7 @@ export async function composeSections(
       dedupSet.add(text);
     }
     parts.push(text);
+    onPart?.(s.name, text.length);
   }
   return parts.join(separator);
 }
@@ -69,6 +79,7 @@ export async function composeSections(
 export async function composeSectionMap(
   sections: readonly PromptSection[],
   dedupSet?: Set<string>,
+  onPart?: SectionPartReporter,
 ): Promise<Record<string, string>> {
   const map: Record<string, string> = {};
   for (const s of sections) {
@@ -79,6 +90,7 @@ export async function composeSectionMap(
       dedupSet.add(text);
     }
     map[s.name] = text;
+    onPart?.(s.name, text.length);
   }
   return map;
 }

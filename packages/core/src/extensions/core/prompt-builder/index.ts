@@ -16,6 +16,7 @@ import { getContextUsage } from "../../../lib/detection/context-tiers.js";
 import { readTelegramPollerLiveness } from "../../../lib/state/telegram-poller-liveness.js";
 import type { PromptSection } from "./section.js";
 import { linesSection, simpleSection, composeSections, composeSectionMap } from "./section.js";
+import { recordPromptParts, type PromptPart } from "./prompt-parts.js";
 import { piReferenceSection } from "./pi-reference-section.js";
 import { customSectionsFrom } from "./custom-sections.js";
 import { publishPromptSections } from "./section-publish.js";
@@ -591,11 +592,18 @@ export default function promptBuilderExtension(pi: ExtensionAPI) {
     }
 
     const dedupSet = new Set<string>();
-    const stablePrompt = await composeSections(stableSections, "\n\n", dedupSet);
+    // Attribution ledger: every kept section reports its rendered length so the
+    // prefix can be read by section instead of as one opaque `preamble`.
+    const parts: PromptPart[] = [];
+    const stablePrompt = await composeSections(stableSections, "\n\n", dedupSet, (name, chars) =>
+      parts.push({ name, chars, group: "stable" }),
+    );
     const volatileSections = await composeSectionMap(
       [simpleSection("context", contextBlock), simpleSection("instance", compactInstanceLine)],
       dedupSet,
+      (name, chars) => parts.push({ name, chars, group: "volatile" }),
     );
+    recordPromptParts(pi, parts, stablePrompt.length);
     // Persist through pi's section seam so the session file (and /export)
     // carries the actual prompt text, section by section, and the provider
     // cache only loses the sections that changed.
