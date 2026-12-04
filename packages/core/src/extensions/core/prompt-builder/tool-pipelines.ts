@@ -44,9 +44,9 @@ export interface ToolPipeline {
 export const TOOL_PIPELINES: Record<string, ToolPipeline> = {
   research: {
     label: "Research",
-    guard: ["memory", "fetch_content", "read"],
+    guard: ["memory", "fetch_content", "read", "session"],
     lines: [
-      "recall first (memory recall_search) so you build on known context, then gather external sources with fetch_content, read them fully, and synthesize → written conclusion with sources cited.",
+      "recall first — memory recall_search for distilled facts, the session tool's search/ask for what was said or decided earlier — then gather external sources with fetch_content, read them fully, and synthesize → written conclusion with sources cited.",
     ],
   },
   debugging: {
