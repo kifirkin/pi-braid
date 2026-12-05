@@ -50,8 +50,13 @@ export function partsSignature(parts: readonly PromptPart[]): string {
 }
 
 /** Build the payload. Kept pure so a test can assert the arithmetic. */
-export function promptPartsPayload(parts: readonly PromptPart[], stableChars: number): PromptPartsPayload {
-  const volatileChars = parts.filter((p) => p.group === "volatile").reduce((sum, p) => sum + p.chars, 0);
+export function promptPartsPayload(
+  parts: readonly PromptPart[],
+  stableChars: number,
+): PromptPartsPayload {
+  const volatileChars = parts
+    .filter((p) => p.group === "volatile")
+    .reduce((sum, p) => sum + p.chars, 0);
   return {
     parts: parts.map((p) => ({ ...p })),
     stableChars,
@@ -70,7 +75,11 @@ export function promptPartsPayload(parts: readonly PromptPart[], stableChars: nu
  */
 let lastSignature: string | null = null;
 
-export function recordPromptParts(pi: Pick<ExtensionAPI, "appendEntry">, parts: readonly PromptPart[], stableChars: number): boolean {
+export function recordPromptParts(
+  pi: Pick<ExtensionAPI, "appendEntry">,
+  parts: readonly PromptPart[],
+  stableChars: number,
+): boolean {
   const signature = partsSignature(parts);
   if (signature === lastSignature) return false;
   try {
