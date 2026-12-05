@@ -10,7 +10,7 @@ import { createLogger } from "../../../lib/core/logger.js";
 import { eventBus } from "../../../lib/events/event-bus.js";
 import type { MemoryStoresState, Episode } from "./types.js";
 import { nextId } from "../../../lib/utils/id.js";
-import { PROCESS_VOCABULARY } from "../../core/skills-tool/process-vocabulary.js";
+import { subjectWordExclusions } from "../../../lib/memory/subject-word-sets.js";
 import { queueEpisodeAppend } from "./episodes-disk.js";
 
 const log = createLogger("three-memory-stores:episodes");
@@ -256,12 +256,15 @@ export const RECALL_SUBJECT_TERM_LIMIT = 6;
  * subject the turn is about. A subject term drawn from this list matches every
  * episode and decides nothing.
  *
- * The dispatch protocol's own vocabulary is consulted from its home
- * (`skills-tool/process-vocabulary.ts`) instead of being repeated here: that
- * list is matcher input the placement check exempts, and a second copy of it in
- * this module would be the drift the check exists to catch.
+ * Vocabularies owned by another domain are not repeated here: an owner
+ * contributes its words to the shared registry
+ * (`lib/memory/subject-word-sets.ts`) when it starts, and this module asks the
+ * registry for the union at the point of use. One list, no copy to drift from
+ * it, and no import of the owning extension. Registration is optional, so a
+ * process whose contributors never started has none of their words and treats
+ * them as eligible terms.
  */
-const SUBJECT_TERM_FILLER: ReadonlySet<string> = new Set([
+export const SUBJECT_TERM_FILLER: ReadonlySet<string> = new Set([
   "brief",
   "briefs",
   "report",
@@ -371,6 +374,7 @@ export function subjectTermsFromPrompt(
   limit: number = RECALL_SUBJECT_TERM_LIMIT,
 ): string[] {
   const seen = new Set<string>();
+  const excluded = subjectWordExclusions();
   const candidates: Array<{ term: string; order: number }> = [];
   const words = withoutPathDirectoryNames(prompt)
     .toLowerCase()
@@ -379,7 +383,7 @@ export function subjectTermsFromPrompt(
   for (let i = 0; i < words.length; i++) {
     const word = words[i].replace(/^-+|-+$/g, "");
     if (word.length < 4) continue;
-    if (SUBJECT_TERM_FILLER.has(word) || PROCESS_VOCABULARY.has(word)) continue;
+    if (SUBJECT_TERM_FILLER.has(word) || excluded.has(word)) continue;
     if (word.includes("-") && word.length < 5) continue;
     if (seen.has(word)) continue;
     seen.add(word);
