@@ -1,10 +1,10 @@
 {
   "version": 1,
   "packages": {
-    "@earendil-works/pi-coding-agent": "1.6.0",
-    "@earendil-works/pi-ai": "1.6.0",
-    "@earendil-works/pi-agent-core": "1.6.0",
-    "@earendil-works/pi-tui": "1.6.0"
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-agent-core": "1.8.0",
+    "@earendil-works/pi-tui": "1.8.0"
   },
   "surfaces": {
     "extension-api": {
@@ -89,6 +89,7 @@
               "sendUserMessage(content: string | (TextContent | ImageContent)[], options?: { deliverAs?: \"steer\" | \"followUp\"; expandPromptTemplates?: boolean; }): void"
             ],
             "appendEntry": ["appendEntry<T = unknown>(customType: string, data?: T): void"],
+            "appendUsage": ["appendUsage(record: UsageRecord): void"],
             "setSessionName": ["setSessionName(name: string): void"],
             "getSessionName": ["getSessionName(): string | undefined"],
             "setLabel": ["setLabel(entryId: string, label: string | undefined): void"],
@@ -649,10 +650,8 @@
             ],
             "getWebSocketConnectTimeoutMs": ["getWebSocketConnectTimeoutMs(): number | undefined"],
             "getHideThinkingBlock": ["getHideThinkingBlock(): boolean"],
-            "getShowCacheMissNotices": ["getShowCacheMissNotices(): boolean"],
             "getExternalEditorCommand": ["getExternalEditorCommand(): string"],
             "setHideThinkingBlock": ["setHideThinkingBlock(hide: boolean): void"],
-            "setShowCacheMissNotices": ["setShowCacheMissNotices(show: boolean): void"],
             "getShellPath": ["getShellPath(): string | undefined"],
             "setShellPath": ["setShellPath(path: string | undefined): void"],
             "getQuietStartup": ["getQuietStartup(): QuietStartup"],
@@ -667,8 +666,6 @@
             "setNpmCommand": ["setNpmCommand(command: string[] | undefined): void"],
             "getCollapseChangelog": ["getCollapseChangelog(): boolean"],
             "setCollapseChangelog": ["setCollapseChangelog(collapse: boolean): void"],
-            "getEnableInstallTelemetry": ["getEnableInstallTelemetry(): boolean"],
-            "setEnableInstallTelemetry": ["setEnableInstallTelemetry(enabled: boolean): void"],
             "getEnableAnalytics": ["getEnableAnalytics(): boolean"],
             "getTrackingId": ["getTrackingId(): string | undefined"],
             "setEnableAnalytics": ["setEnableAnalytics(enabled: boolean): void"],
@@ -749,7 +746,9 @@
               "setMermaidRenderingMode(mode: MermaidRenderingMode): void"
             ],
             "getWarnings": ["getWarnings(): WarningSettings"],
-            "setWarnings": ["setWarnings(warnings: WarningSettings): void"]
+            "setWarnings": ["setWarnings(warnings: WarningSettings): void"],
+            "getNotices": ["getNotices(): Required<NoticeSettings>"],
+            "setNotice": ["setNotice(key: keyof NoticeSettings, shown: boolean): void"]
           }
         }
       }
@@ -1031,7 +1030,8 @@
           "signature": "export interface BashToolDetails {",
           "members": {
             "truncation": ["truncation?: TruncationResult"],
-            "fullOutputPath": ["fullOutputPath?: string"]
+            "fullOutputPath": ["fullOutputPath?: string"],
+            "fullOutputError": ["fullOutputError?: string"]
           }
         }
       }
@@ -1271,7 +1271,7 @@
               "samplingParamsByThinkingLevel?: SamplingParamsByThinkingLevel"
             ],
             "compat": [
-              "compat?: TApi extends \"openai-completions\" ? OpenAICompletionsCompat : TApi extends \"openai-responses\" | \"azure-openai-responses\" | \"openai-codex-responses\" ? OpenAIResponsesCompat : TApi extends \"anthropic-messages\" ? AnthropicMessagesCompat : TApi extends \"bedrock-converse-stream\" ? BedrockCompat : TApi extends \"mistral-conversations\" ? MistralConversationsCompat : never"
+              "compat?: TApi extends \"openai-completions\" ? OpenAICompletionsCompat : TApi extends \"openai-responses\" | \"azure-openai-responses\" | \"openai-codex-responses\" ? OpenAIResponsesCompat : TApi extends \"anthropic-messages\" ? AnthropicMessagesCompat : TApi extends \"bedrock-converse-stream\" ? BedrockCompat : TApi extends \"mistral-conversations\" ? MistralConversationsCompat : TApi extends \"google-generative-ai\" | \"google-vertex\" ? GoogleCompat : never"
             ]
           }
         },
@@ -1326,6 +1326,7 @@
             "cacheWrite": ["cacheWrite: number"],
             "cacheWrite1h": ["cacheWrite1h?: number"],
             "reasoning": ["reasoning?: number"],
+            "imageOutput": ["imageOutput?: number"],
             "totalTokens": ["totalTokens: number"],
             "cost": [
               "cost: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number; totalFromProvider?: boolean; }"
