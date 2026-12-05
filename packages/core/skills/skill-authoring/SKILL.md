@@ -92,11 +92,13 @@ The contract is shared code, so its frontmatter half applies to any skill tree, 
 
 ## Step 6: prove it fires, and prove it does not over-fire
 
-Pick at least three prompts the skill must serve and at least two near-misses that share its vocabulary and must not fire; a should-not-fire prompt that is obviously unrelated tests nothing. Write the prompts down before you tune the phrases: a probe set assembled after you know what the phrases match measures nothing. Run them through the shipped matcher rather than reasoning about them:
+Pick at least three prompts the skill must serve and at least two near-misses that share its vocabulary and must not fire; a should-not-fire prompt that is obviously unrelated tests nothing. Write the prompts down before you tune the phrases: a probe set assembled after you know what the phrases match measures nothing. Run them through the shipped matcher rather than reasoning about them. The matcher is `matchSkill` in `skills-tool/auto-inject.ts`, and it is reachable through the built tree, so run `npm run build -w packages/core` first or read a stale `dist`:
 
 ```bash
-node -e 'import("./packages/core/src/extensions/core/skills-tool/applicability.ts").then(a=>console.log(a.skillApplicability({name:"<name>",triggers:["<phrase>"]}, process.argv[1])))' "<prompt text>"
+node -e 'import("./packages/core/dist/extensions/core/skills-tool/auto-inject.js").then(async a=>{const t=await import("./packages/core/dist/extensions/core/skills-tool/skill-triggers.js");const f=process.argv[1];const s={name:"<name>",description:"",filePath:f,triggers:t.readSkillTriggers(f)};const p=process.argv[2];const r=a.matchSkill(s,a.extractKeywords(p),p);console.log(JSON.stringify({score:r.score,identity:r.identity}))})' packages/core/skills/<name>/SKILL.md "<prompt text>"
 ```
+
+A phrase hit alone returns `identity: true` and exemption from the qualification bar; a keyword-only match returns a smaller score with `identity: false`. Run the near-misses the same way and require zero. The score orders skills against each other, so a phrase that collides with another skill's phrase can fire and still lose the ranking; when two skills share a prompt, that is a phrase-list problem in both files rather than a scoring bug.
 
 Then measure it in production, where the interesting number is not the suggestion count but the conversion. The adoption counters give three buckets: a skill the whisper suggests and nobody opens is `needs-refresh` and the fix is usually the description, not the body; a skill with no suggestion and no load in the window is a `prune` candidate; a skill with loads is `active`. A shipped skill with no read evidence is `UNVALIDATED`, never `KEEP`, and one session with zero loads is not a trend.
 
