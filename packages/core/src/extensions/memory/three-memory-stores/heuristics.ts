@@ -14,7 +14,11 @@
 import * as fs from "node:fs/promises";
 import path from "node:path";
 import { createLogger } from "../../../lib/core/logger.js";
-import { memoryDir } from "../../../lib/config/braid-paths.js";
+import { heuristicsFilePath } from "../../../lib/config/braid-paths.js";
+
+// The store path lives beside the other two in braid-paths; re-exported here so the
+// procedural store's public surface keeps naming it.
+export { heuristicsFilePath };
 import { fileMutationQueue } from "../../../lib/utils/file-mutation-queue.js";
 import { withStoreLock } from "../../../lib/memory/store-lock.js";
 import type { MemoryStoresState, HeuristicRule } from "./types.js";
@@ -31,11 +35,6 @@ interface HeuristicStoreFile {
 
 /** Same safety cap the in-memory store uses. */
 const HEURISTIC_STORE_CAP = 500;
-
-/** The procedural store's file, resolved through the live braid root. */
-export function heuristicsFilePath(): string {
-  return path.join(memoryDir(), "heuristics.json");
-}
 
 /** Lock guarding read-merge-write on the procedural store. */
 export function heuristicsLockFilePath(): string {

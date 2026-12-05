@@ -205,6 +205,11 @@ export function episodesFilePath(): string {
   return path.join(memoryDir(), "episodes.jsonl");
 }
 
+/** Three-memory-stores procedural rules (learned, priority-tagged), resolved on every call. */
+export function heuristicsFilePath(): string {
+  return path.join(memoryDir(), "heuristics.json");
+}
+
 /** Memory write gate: append-only per-decision log (measurement hook). */
 export const WRITE_LOG_FILE = path.join(MEMORY_DIR, "write-log.jsonl");
 

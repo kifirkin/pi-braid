@@ -8,7 +8,9 @@
  * 2. Directive + 3 pointer lines (no XML tags, no <store ...> self-closing).
  * 3. Episodes + semantic lines: store name + path, plain-text form.
  * (No entry counts — counts go stale at print time.)
- * 4. Heuristics pointer is a session-scoped line (no path).
+ * 4. Heuristics pointer is a `- heuristics at PATH` line, like the other two:
+ *    the procedural store is a file, and a line calling it session-scoped
+ *    told every session its learned rules could not outlive the process.
  * 5. No angle brackets anywhere in the output (plain text only).
  * 6. No bloat: no <recent>, <outcomes>, <by_type>, <episode>, <description>.
  * 7. Cache: second call returns identical output without re-statting.
@@ -75,12 +77,16 @@ describe("memory-section", () => {
     assert.ok(!/entries/.test(out), "no entry counts in the pointer block");
   });
 
-  it("renders heuristics as a session-scoped plain-text line (no path)", async () => {
+  it("renders heuristics as a plain-text `- heuristics at PATH` line", async () => {
     const out = await reconstructMemorySection(ctx);
     assert.match(
       out,
-      /^- heuristics: session-scoped \(no on-disk file\)$/m,
-      "heuristics must be a plain-text session-scoped line with no path",
+      /^- heuristics at \S+$/m,
+      "heuristics store must be a plain-text `- heuristics at PATH` line",
+    );
+    assert.ok(
+      !/session-scoped/.test(out),
+      "no store may be described as session-scoped: all three are files",
     );
   });
 
