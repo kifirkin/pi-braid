@@ -365,6 +365,15 @@ export class CognitiveMemory {
       currentSessionId?: string;
       /** Number of times a memory was accessed before - higher = more useful. */
       accessBoost?: number;
+      /**
+       * Minimum share of the query's own weight an entry must match, for a
+       * caller whose read has to be justified rather than exhaustive. The
+       * injection path passes MEMORY_RECALL_MIN_COVERAGE; a tool caller asking
+       * for ranked results leaves it unset, because "the store has nothing on
+       * this" and "the best entry is weak" are different answers and only the
+       * caller knows which question it asked.
+       */
+      minCoverage?: number;
     },
   ): Promise<Array<{ memory: CognitiveMemoryEntry; relevance: number }>> {
     const lowerQuery = query.toLowerCase();
@@ -392,7 +401,13 @@ export class CognitiveMemory {
     }
     const idf = (word: string): number =>
       Math.log(1 + live.length / Math.max(1, documentFrequency.get(word) ?? 1));
-    const phraseWeight = queryWords.reduce((sum, word) => sum + idf(word), 0);
+    // Only terms the store has ever written can be answered. A query term no
+    // entry carries - a brief's filename, a session id, a hyphenated compound
+    // the corpus writes as two words - is not part of the question this store
+    // can answer, and counting it in the coverage denominator would filter out
+    // every entry for a turn whose prompt names its own brief.
+    const answerableWords = queryWords.filter((word) => (documentFrequency.get(word) ?? 0) > 0);
+    const phraseWeight = answerableWords.reduce((sum, word) => sum + idf(word), 0);
     // A tag stays worth MEMORY_TAG_BONUS_WORDS ordinary terms, measured at the
     // reference document frequency, so the bonus keeps its shipped meaning on
     // the rarity scale.
@@ -416,20 +431,32 @@ export class CognitiveMemory {
       }
 
       const haystack = (contentTokens.get(memory.id) ?? []).join(" ");
-      let matches = 0;
+      let termMatches = 0;
       if (phrase && haystack.includes(phrase)) {
         // The whole normalized query, in order: the strongest lexical signal
         // the store can offer, so it is scored as every term matched.
-        matches = phraseWeight;
+        termMatches = phraseWeight;
       } else {
         for (const word of queryWords) {
-          if (haystack.includes(word)) matches += idf(word);
+          if (haystack.includes(word)) termMatches += idf(word);
         }
       }
+      // Tags rank, they do not admit: a tag fires whenever the query happens to
+      // contain its text, so counting it as evidence would let an entry whose
+      // tag is "read" answer every turn that mentions reading.
+      let tagMatches = 0;
       for (const tag of memory.tags) {
-        if (lowerQuery.includes(tag.toLowerCase())) matches += tagBonus;
+        if (lowerQuery.includes(tag.toLowerCase())) tagMatches += tagBonus;
       }
 
+      // Whether the entry answered the question, as opposed to sharing one of
+      // its words. See MEMORY_RECALL_MIN_COVERAGE: the weights are rarity
+      // weights, so a threshold on their sum is met by the store's commonest
+      // vocabulary; the share of the query's own weight is not.
+      const coverage = phraseWeight > 0 ? Math.min(1, termMatches / phraseWeight) : 0;
+      if (options?.minCoverage !== undefined && coverage < options.minCoverage) continue;
+
+      const matches = termMatches + tagMatches;
       const relevance = matches * (0.5 + memory.utility * 0.5);
       if (relevance > 0) {
         // Freshness scoring: penalize stale memories.

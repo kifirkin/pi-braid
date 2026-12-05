@@ -3,14 +3,132 @@
  *
  * Paper: 2604.14475 Evo-MedAgent
  * Heuristics are priority-tagged rules learned from success/failure feedback.
+ *
+ * The rules outlive the session that learned them: the store is a file beside
+ * the episode store, read at session start and written on every change. Before
+ * that, `heuristics_add` wrote into process state and the session start handler
+ * re-seeded the four builtins, so a rule an agent learned was gone by the next
+ * session and the procedural store only ever held the same four constants.
  */
 
+import * as fs from "node:fs/promises";
+import path from "node:path";
 import { createLogger } from "../../../lib/core/logger.js";
+import { memoryDir } from "../../../lib/config/braid-paths.js";
+import { fileMutationQueue } from "../../../lib/utils/file-mutation-queue.js";
+import { withStoreLock } from "../../../lib/memory/store-lock.js";
 import type { MemoryStoresState, HeuristicRule } from "./types.js";
 import { nextId } from "../../../lib/utils/id.js";
 import { pushBounded } from "../../../lib/utils/bounded.js";
 
 const log = createLogger("three-memory-stores:heuristics");
+
+/** On-disk shape of the procedural store. */
+interface HeuristicStoreFile {
+  version: 1;
+  rules: HeuristicRule[];
+}
+
+/** Same safety cap the in-memory store uses. */
+const HEURISTIC_STORE_CAP = 500;
+
+/** The procedural store's file, resolved through the live braid root. */
+export function heuristicsFilePath(): string {
+  return path.join(memoryDir(), "heuristics.json");
+}
+
+/** Lock guarding read-merge-write on the procedural store. */
+export function heuristicsLockFilePath(): string {
+  return `${heuristicsFilePath()}.lock`;
+}
+
+/** Reading, capped and de-duplicated on (condition, action). */
+export async function readHeuristicStore(): Promise<HeuristicRule[]> {
+  try {
+    const parsed = JSON.parse(await fs.readFile(heuristicsFilePath(), "utf-8")) as
+      | Partial<HeuristicStoreFile>
+      | undefined;
+    const rules = Array.isArray(parsed?.rules) ? parsed.rules : [];
+    return rules
+      .filter(
+        (rule) => rule && typeof rule.condition === "string" && typeof rule.action === "string",
+      )
+      .slice(-HEURISTIC_STORE_CAP);
+  } catch (err) {
+    if ((err as { code?: string }).code !== "ENOENT") {
+      log.warn(`heuristic store unreadable: ${err}`);
+    }
+    return [];
+  }
+}
+
+/**
+ * Load the persisted rules into the session store. Returns how many were added.
+ *
+ * Duplicate protection is on the rule's text, not its id: a rule reloaded from
+ * disk and the same rule re-registered by this session are one rule, and the
+ * builtins seeded right after this call must not appear twice.
+ */
+export async function loadHeuristics(state: MemoryStoresState): Promise<number> {
+  const stored = await readHeuristicStore();
+  let added = 0;
+  for (const rule of stored) {
+    if (findRule(state, rule.condition, rule.action)) continue;
+    state.heuristics.push(rule);
+    added++;
+  }
+  return added;
+}
+
+/**
+ * Persist the session's rules. Merge-on-write: re-read the file under the lock,
+ * union by (condition, action), cap, and write atomically, so a second live
+ * process's rules survive this process's snapshot.
+ */
+export async function persistHeuristics(state: MemoryStoresState): Promise<void> {
+  const write = async () => {
+    const stored = await readHeuristicStore();
+    const union = [...stored];
+    for (const rule of state.heuristics) {
+      const existing = union.find(
+        (candidate) => candidate.condition === rule.condition && candidate.action === rule.action,
+      );
+      if (!existing) {
+        union.push(rule);
+        continue;
+      }
+      // The session's copy carries the current priority/usage; keep the id the
+      // file already has so a rule's identity is stable across sessions.
+      existing.priority = rule.priority;
+      existing.successRate = rule.successRate;
+      existing.uses = rule.uses;
+      existing.successes = rule.successes;
+      existing.lastUsed = rule.lastUsed;
+    }
+    const capped = union.slice(-HEURISTIC_STORE_CAP);
+    const payload: HeuristicStoreFile = { version: 1, rules: capped };
+    await fs.mkdir(path.dirname(heuristicsFilePath()), { recursive: true });
+    await fileMutationQueue.write(heuristicsFilePath(), payload);
+  };
+  try {
+    await withStoreLock(heuristicsLockFilePath(), write);
+  } catch (err) {
+    log.warn(`heuristic store write failed: ${err}`);
+  }
+}
+
+/** Fire-and-forget persistence for the synchronous mutators. */
+function schedulePersist(state: MemoryStoresState): void {
+  persistHeuristics(state).catch((err) => log.warn(`heuristic persist failed: ${err}`));
+}
+
+function findRule(
+  state: MemoryStoresState,
+  condition: string,
+  action: string,
+): HeuristicRule | undefined {
+  return state.heuristics.find((rule) => rule.condition === condition && rule.action === action);
+}
 
 export function addHeuristicRule(
   state: MemoryStoresState,
@@ -18,6 +136,8 @@ export function addHeuristicRule(
   action: string,
   initialPriority: number = 0.5,
 ): HeuristicRule {
+  const existing = findRule(state, condition, action);
+  if (existing) return existing;
   const rule: HeuristicRule = {
     id: nextId("hr"),
     condition,
@@ -29,9 +149,10 @@ export function addHeuristicRule(
     lastUsed: 0,
     created: Date.now(),
   };
-  // Safety cap 500 — agent-added rules accumulate for the session.
-  pushBounded(state.heuristics, rule, 500);
+  // Safety cap 500 — agent-added rules accumulate across sessions now.
+  pushBounded(state.heuristics, rule, HEURISTIC_STORE_CAP);
   log.debug(`Added heuristic: "${condition.slice(0, 50)}..."`);
+  schedulePersist(state);
   return rule;
 }
 
@@ -40,6 +161,8 @@ export function addPrinciple(
   principle: string,
   context: string,
 ): HeuristicRule {
+  const existing = findRule(state, context, principle);
+  if (existing) return existing;
   const rule: HeuristicRule = {
     id: nextId("pr"),
     condition: context,
@@ -53,8 +176,9 @@ export function addPrinciple(
     ruleType: "principle",
   };
   // Same safety cap as addHeuristicRule.
-  pushBounded(state.heuristics, rule, 500);
+  pushBounded(state.heuristics, rule, HEURISTIC_STORE_CAP);
   log.info(`Added principle: "${principle.slice(0, 50)}..."`);
+  schedulePersist(state);
   return rule;
 }
 
@@ -66,6 +190,7 @@ export function evolveHeuristic(state: MemoryStoresState, ruleId: string, succes
   rule.successRate = rule.successes / rule.uses;
   rule.priority = calculateHeuristicPriority(rule);
   rule.lastUsed = Date.now();
+  schedulePersist(state);
 }
 
 export function calculateHeuristicPriority(rule: HeuristicRule): number {

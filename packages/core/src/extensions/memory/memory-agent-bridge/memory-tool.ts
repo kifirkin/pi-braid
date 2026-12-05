@@ -36,6 +36,7 @@ import {
   retrieveEpisodes,
 } from "../three-memory-stores/index.js";
 import { flushEpisodeAppends } from "../three-memory-stores/episodes-disk.js";
+import { solutionLabel } from "../three-memory-stores/episodes.js";
 
 const log = createLogger("memory-agent-bridge/memory-tool");
 
@@ -430,7 +431,7 @@ export function createMemoryTool(
                     : ep.outcome === "failure"
                       ? "[fail]"
                       : "[warn]";
-                const sol = ep.solution ? ` Solution: ${ep.solution}` : "";
+                const sol = ep.solution ? ` ${solutionLabel(ep.solution)}: ${ep.solution}` : "";
                 const crossProjectMark = (ep as { _crossProject?: boolean })._crossProject
                   ? " [CROSS-PROJECT]"
                   : "";
@@ -626,7 +627,7 @@ export function createMemoryTool(
                 `${provenance}${confTag}${qualityTag}${crossTag} ${outcomeIcon} [${ep.outcome}] ${ep.task}`,
               );
               lines.push(
-                `   Solution: ${ep.solution.slice(0, 500)}${ep.solution.length > 500 ? "..." : ""}`,
+                `   ${solutionLabel(ep.solution)}: ${ep.solution.slice(0, 500)}${ep.solution.length > 500 ? "..." : ""}`,
               );
               lines.push(`   Tools: ${ep.toolSequence.join(" -> ")}`);
               lines.push(`   Similarity: ${(ep.similarity * 100).toFixed(0)}%`);

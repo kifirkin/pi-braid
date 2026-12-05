@@ -71,4 +71,14 @@ export interface MemoryStoresState {
   lastEpisodeRecallSignature: string;
   /** Separate cooldown timestamp for semantic recall path (avoids interfering with episode recall). */
   lastSemanticRecallTime: number;
+  /**
+   * Subject terms of the turn in progress, captured from the prompt at
+   * `before_agent_start`. Both recall paths ask the stores what they know about
+   * it; without it the query names only the tool class the work fell into.
+   *
+   * Optional because `heartbeat/heartbeat-scheduler/types.ts` declares its own
+   * copy of this state shape (a second owner of one type), and a required field
+   * here would refuse every state that module builds.
+   */
+  lastTurnSubject?: string[];
 }

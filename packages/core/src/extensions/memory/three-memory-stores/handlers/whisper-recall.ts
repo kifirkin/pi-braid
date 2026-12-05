@@ -22,6 +22,7 @@ import type { Episode, MemoryStoresState, RichEpisode } from "../types.js";
 import { sendTrackedMessage } from "../../../../lib/utils/injection-tracker.js";
 import { fenceMemoryContext } from "../../../../lib/utils/memory-fence.js";
 import { emitSignal } from "../../../../lib/reasoning/belief-policy-engine.js";
+import { solutionLabel } from "../episodes.js";
 
 const AUTO_RECALL_ENABLED = true;
 const RECALL_COOLDOWN_MS = 120_000;
@@ -112,7 +113,9 @@ export function whisperRecall(
     const taskTruncated = ep.task.length > 120;
     const solutionTruncated = ep.solution.length > 600;
     lines.push(`  ${icon}${crossMark}${projectMark}${conf} ${ep.task.slice(0, 120)}`);
-    lines.push(`    Solution: ${ep.solution.slice(0, 600)}${solutionTruncated ? "…" : ""}`);
+    lines.push(
+      `    ${solutionLabel(ep.solution)}: ${ep.solution.slice(0, 600)}${solutionTruncated ? "…" : ""}`,
+    );
     if (taskTruncated || solutionTruncated) {
       lines.push(`    (id: ${ep.id} — memory recall_get for full text)`);
     }

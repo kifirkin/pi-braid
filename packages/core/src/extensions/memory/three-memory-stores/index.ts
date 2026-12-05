@@ -47,6 +47,7 @@ import {
   metricsFilePath,
 } from "../../../lib/config/braid-paths.js";
 import { getCognitiveMemory } from "../../../lib/memory/index.js";
+import { MEMORY_RECALL_MIN_COVERAGE } from "../../../lib/memory/constants.js";
 import { deriveProjectIdFromCwd } from "../../../lib/memory/past-insights.js";
 import { compactEpisodesFile, flushEpisodeAppends, readEpisodeStore } from "./episodes-disk.js";
 
@@ -55,8 +56,19 @@ export type { Episode, HeuristicRule, ToolStat, MemoryStoresState } from "./type
 import type { MemoryStoresState } from "./types.js";
 
 // Sub-module imports
-import { retrieveByRUMS, sanitizeEpisode } from "./episodes.js";
-import { addHeuristicRule, getPrioritizedHeuristics, BUILTIN_HEURISTICS } from "./heuristics.js";
+import {
+  retrieveByRUMS,
+  sanitizeEpisode,
+  subjectTermsFromPrompt,
+  buildRecallQuery,
+} from "./episodes.js";
+import {
+  addHeuristicRule,
+  getPrioritizedHeuristics,
+  BUILTIN_HEURISTICS,
+  loadHeuristics,
+  persistHeuristics,
+} from "./heuristics.js";
 import { recordToolCall } from "./tool-reliability.js";
 import {
   allowFamilyHint,
@@ -100,6 +112,7 @@ export function createMemoryStoresState(): MemoryStoresState {
     lastSemanticRecallHashes: [],
     lastEpisodeRecallSignature: "",
     lastSemanticRecallTime: 0,
+    lastTurnSubject: [],
   };
 }
 
@@ -113,6 +126,18 @@ export default function threeMemoryStoresExtension(pi: ExtensionAPI) {
   // Agent-facing tool surface is owned by `memory-agent-bridge/` (the unified `memory` tool
   // exposes episodes_* and heuristics_* actions). This extension owns the data layer
   // (episodes, heuristics, tool-reliability) and the event-driven auto-recall loop.
+
+  // What the turn is about, captured before the run starts. Every recall this
+  // extension fires is asked on behalf of that turn; the stores only take part
+  // in the question through `buildRecallQuery`, and this is its subject.
+  pi.on("before_agent_start", async (event: any, ctx: ExtensionContext) => {
+    try {
+      const state = getState(ctx);
+      state.lastTurnSubject = subjectTermsFromPrompt(event?.prompt ?? "");
+    } catch (err) {
+      log.warn("[three-mem-before-start] error:", err);
+    }
+  });
 
   // Event: session_start
   registerSessionStartHandler(
@@ -129,6 +154,11 @@ export default function threeMemoryStoresExtension(pi: ExtensionAPI) {
       }
 
       if (state.heuristics.length === 0) {
+        // The procedural store is a file: rules an earlier session learned come
+        // back before the builtins are re-seeded, and addHeuristicRule skips a
+        // rule the store already holds instead of minting a second copy of it.
+        const persisted = await loadHeuristics(state);
+        if (persisted > 0) log.info(`Loaded ${persisted} persisted heuristics`);
         for (const h of BUILTIN_HEURISTICS) {
           addHeuristicRule(state, h.condition, h.action, h.priority);
         }
@@ -209,7 +239,7 @@ export default function threeMemoryStoresExtension(pi: ExtensionAPI) {
         if (state.skillTransitionCount === 3 && state.episodes.length > 0) {
           const relevant = retrieveByRUMS(
             state,
-            `${taskType} solution approach`,
+            buildRecallQuery(`${taskType} solution approach`, state.lastTurnSubject ?? []),
             1,
             state.currentSessionId,
             project,
@@ -233,7 +263,10 @@ export default function threeMemoryStoresExtension(pi: ExtensionAPI) {
         state.recentErrors.push(`${toolName}:${taskType}`);
         if (state.recentErrors.length > 5) state.recentErrors.shift();
 
-        const errorQuery = `${toolName} ${taskType} failure error`;
+        const errorQuery = buildRecallQuery(
+          `${toolName} ${taskType} failure error`,
+          state.lastTurnSubject ?? [],
+        );
         const similarFailures = retrieveByRUMS(
           state,
           errorQuery,
@@ -306,8 +339,11 @@ export default function threeMemoryStoresExtension(pi: ExtensionAPI) {
       const now = Date.now();
       if (now - state.lastRecallTime < RECALL_COOLDOWN_MS) return;
 
-      // Use a stable aggregated query: the most frequent task type across recent tools
-      // (not the last tool alone, which changes every turn and causes query instability)
+      // Use a stable aggregated query: the subject of the turn, plus the most
+      // frequent task type across recent tools (not the last tool alone, which
+      // changes every turn and causes query instability). The subject is what
+      // makes two turns' recalls differ; without it the query was the same
+      // string for every turn of a class and the same entries won every time.
       const recentTools = state.currentSessionTools.slice(-5);
       const toolTypes = recentTools.map((t: string) => inferTaskType(ctx, t));
       const dominantType =
@@ -315,10 +351,11 @@ export default function threeMemoryStoresExtension(pi: ExtensionAPI) {
       const lastError = state.recentErrors[state.recentErrors.length - 1] ?? "";
       const errorTool = lastError.split(":")[0] ?? "";
       // Only add "solution"/"error" terms when there's actually an error to reference;
-      // otherwise the query is just "general" + generic terms which matches every episode.
-      const stableQuery = errorTool
-        ? `${dominantType} ${errorTool} solution error`.trim()
-        : `${dominantType} task pattern`.trim();
+      // otherwise those words match every episode and decide nothing.
+      const stableQuery = buildRecallQuery(
+        errorTool ? `${dominantType} ${errorTool} solution error` : `${dominantType} task pattern`,
+        state.lastTurnSubject ?? [],
+      );
       const project = deriveProject(ctx);
       const relevant = retrieveByRUMS(
         state,
@@ -344,6 +381,10 @@ export default function threeMemoryStoresExtension(pi: ExtensionAPI) {
           limit: 2,
           currentProject: project,
           projectScope: "current",
+          // This read ends up in the turn's context, so it has to be justified:
+          // an entry matching less than half of what was asked is not an answer
+          // to it. See MEMORY_RECALL_MIN_COVERAGE.
+          minCoverage: MEMORY_RECALL_MIN_COVERAGE,
         });
 
         // Filter: only surface highly relevant results (adjusted relevance > 1.5)
@@ -427,6 +468,9 @@ export default function threeMemoryStoresExtension(pi: ExtensionAPI) {
   // the fallback for any episode whose append failed.
   pi.on(SESSION_SHUTDOWN, async (_event: any, _ctx: ExtensionContext) => {
     const state = getState(_ctx);
+    if (state.heuristics.length > 0) {
+      await persistHeuristics(state);
+    }
     if (state.episodes.length > 0) {
       try {
         await flushEpisodeAppends();
@@ -535,5 +579,9 @@ export {
   evolveHeuristic,
   getPrioritizedHeuristics,
   getApplicableHeuristics,
+  loadHeuristics,
+  persistHeuristics,
+  heuristicsFilePath,
+  BUILTIN_HEURISTICS,
 } from "./heuristics.js";
 export { recordToolCall, getToolReliability, selectBestTool } from "./tool-reliability.js";

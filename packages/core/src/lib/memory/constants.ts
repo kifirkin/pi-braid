@@ -224,6 +224,20 @@ export const MEMORY_TAG_BONUS_WORDS = 2;
 export const MEMORY_REFERENCE_DF_FRACTION = 0.5;
 
 /**
+ * Share of a query's own weight an entry must match to be recalled at all.
+ *
+ * Recall's weights are rarity weights, and an absolute floor over them cannot
+ * tell "matched the word the question is about" from "matched one of the
+ * store's common words": a single store-wide token carries more weight than
+ * any fixed floor, so the entry that repeats it outranks the one the turn
+ * asked for. Expressed as a share of the query's own weight, the floor means
+ * the same thing for every query: half of what was asked has to be there.
+ * A one-word query is unaffected - its only word either matches (a share of 1)
+ * or does not (0).
+ */
+export const MEMORY_RECALL_MIN_COVERAGE = 0.5;
+
+/**
  * Defaults for `braid.memory.reservedProvenance`. The partition ships OFF:
  * which entries carry a provenance class is a property of the writer that
  * filed them, so the operator names it with a source prefix. An empty prefix
