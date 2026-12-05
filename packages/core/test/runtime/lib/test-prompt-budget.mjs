@@ -894,13 +894,10 @@ describe("prompt-builder (structural de-dup regression guard)", () => {
       !memoryBlock.includes("use `memory` to recall before non-trivial work"),
       "old memory directive must stay gone",
     );
-    // Pointer-line shape unchanged: one `- <store> at <path>`line per store.
+    // Pointer-line shape: one `- <store> at <path>` line per store, all three files.
     assert.ok(/^- episodes at .+$/m.test(memoryBlock), "episodes pointer renders");
     assert.ok(/^- semantic at .+$/m.test(memoryBlock), "semantic pointer renders");
-    assert.ok(
-      memoryBlock.includes("- heuristics: session-scoped (no on-disk file)"),
-      "heuristics pointer renders",
-    );
+    assert.ok(/^- heuristics at .+$/m.test(memoryBlock), "heuristics pointer renders");
     assert.ok(
       output.includes("Pi is a minimal harness — you extend it, not configure it."),
       "intro tail (reworded) must render",
