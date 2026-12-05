@@ -16,6 +16,9 @@ triggers:
   - "accordion faq"
   - "price cards"
   - "work without javascript"
+  - "first viewport"
+  - "abstract panel"
+  - "form field zooms"
 ---
 
 # Landing Page
@@ -27,6 +30,29 @@ A landing page is a single HTML document that must survive three readers: someon
 **A reference design gives you shapes, not claims.** When someone hands you a professional layout to copy, take the structure and the craft and leave the content behind. The reference will have client testimonials, a phone number, years in business, and a photography budget. A page whose promise is "every fact here has a source" cannot open with a quote from a client nobody has served. Take the band, drop the claim, and say in the diff what you dropped and why.
 
 **Read the page's own promises first.** Prices, guarantees, consent lines and legal sentences are the page's contract with a stranger. A polish that quietly rewords one has changed the business, not the layout. Diff them separately: if a promised number moved, that is a decision for the owner, never a formatting casualty.
+
+## The experience register
+
+A landing page is the experience register: the interface is the thing being
+judged, not the instrument for a task. The register decides where the page is
+judged, and these rules follow from it.
+
+**The first viewport answers three questions.** What this is, who it is for, and
+why this one rather than the one beside it. A headline that could sit on any
+product in the category has answered none of them.
+
+**The proof is the artifact of the domain, not a panel about it.** The schedule,
+the receipt, the route, the room, the record: whatever the product actually
+produces, shown. An abstract panel with rounded corners states that a product
+exists somewhere. If the subject is physical, the page ships real imagery, and no
+coloured rectangle stands in for the thing itself.
+
+**A supplied name is used exactly as given.** Product name, handle, tier labels:
+a polish that rewrites one has changed the business.
+
+**Finish is usually subtraction.** The last pass removes what the band does not
+need: the second button, the third badge, the paragraph restating the heading. A
+page that gained an element in every pass has been extended, not finished.
 
 ## The mechanics worth copying
 
@@ -41,6 +67,12 @@ A landing page is a single HTML document that must survive three readers: someon
 **Price tiers share their rows.** Each tier gets one line naming who it is for, then the price, then the body, then the CTA, all on shared grid rows so the three prices land on one horizontal line and can be compared at a glance. A tier whose extra border costs it 2px of body should pay that back in padding, not in a mismatched row.
 
 **A contact form with no endpoint is a lie.** A name-and-phone form that posts nowhere either silently drops someone's number or pretends to have received it. If there is no endpoint, the real action is a chat link, and it should be reachable from the header, the hero, each price tier and the footer.
+
+**Form fields at 1rem, and never a viewport lock.** A form control under 16px
+triggers the iOS Safari zoom on focus: the page jumps sideways and the reader
+pinches back before typing. Raise the font size to at least 1rem under 640px,
+and never add `maximum-scale=1` to the viewport, which suppresses the zoom and
+takes the magnifier away with it.
 
 ## Claim discipline
 

@@ -10,6 +10,9 @@ triggers:
   - "review this screenshot"
   - "why it looks bad"
   - "design defects"
+  - "why does it look generic"
+  - "ai design tells"
+  - "design smells"
 validated: 2026-10-27
 verdict: IMPROVE
 governs:
@@ -58,6 +61,13 @@ Every design job runs one loop. This file owns it; `visual-creator`,
    home. One full-page PNG per width is written, and reading them is part of
    the measurement: the numbers cannot see cheapness.
 
+   The PNGs are also where the tells are read. `visual-creator` §8 names the ten
+   and what replaces each; this file judges their weight. The score runs
+   backwards, because finding nothing is the perfect result: zero tells is the
+   top mark, never zero. Severity is about clustering, not count. One tell is
+   cleanup; a first viewport built from several at once is an identity failure,
+   and the fix for that is a different composition rather than a patch.
+
 2. **Decide, in writing.** Name the identity decisions the artifact will carry:
    the type step (which sizes and weights, at what ratio), the colour role table
    (dominant surface, action colour, accent, and where each is allowed), and the
@@ -97,6 +107,15 @@ Every design job runs one loop. This file owns it; `visual-creator`,
   can see in it: the type step, the colour roles in use, the spacing rhythm, a
   repeated component shape. If you cannot name three, the artifact has no
   identity. A clean audit on such a page says only that it is not broken.
+- **Unverified is never healthy.** A check that could not be run is reported as
+  unverified, with the reason, and it is not counted as a pass. A report whose
+  keyboard path was never walked has an unverified keyboard path, not a pass.
+- **Inspected is not fixed.** A claim that something was added, fixed or changed
+  needs a visible change in the re-measured render. Something looked at and left
+  alone is reported as inspected.
+- **An audit is not a repair.** The report is the diagnostic; applying it is a
+  separate, explicit step, and a measurement pass that edits files on its way
+  has stopped being a measurement.
 
 ### The ruler, named
 
@@ -115,6 +134,58 @@ judges by:
 
 Read `findings` at every width, not only the audit-level one: a page clean at
 320 can still overflow at 768.
+
+## What the ruler cannot see
+
+An access pass names eight areas. Hit areas are one the ruler does measure
+(`tapTargets[]`); the other seven it does not, and a report silent about them
+has not checked them:
+
+| Area                   | Why the ruler misses it                                                                              |
+| ---------------------- | ---------------------------------------------------------------------------------------------------- |
+| Focus ring             | the ring exists only on focus; an unfocused render has none                                          |
+| Keyboard path          | a path is a sequence of interactions, not a property of a paint                                      |
+| Accessible names       | the name lives in the markup tree, not in the pixels                                                 |
+| Form labels and errors | the pairing and the announcement are semantics, not layout                                           |
+| Zoom and reflow        | the tool sets a viewport width; it does not enlarge text at that width, which is what 200% zoom does |
+| Landmarks and headings | document structure has no visual signature                                                           |
+| Live regions           | an announcement happens in time, not in a frame                                                      |
+
+Two passes cover the rest. One with the mouse off the table: every task
+completed from the keyboard alone, in order, with the focus ring visible at each
+step. One listening instead of looking: names read out, states announced, errors
+announced with the field they belong to. Native element first, ARIA last: a real
+`<button>` gives focus, a role and keyboard handling for free, and a clickable
+`div` gives nothing but a promise.
+
+A few failures are HIGH on sight and are never averaged down because the surface
+is minor: no focus ring, no keyboard path, colour as the only signal.
+
+### Font load
+
+A family named in a style value is a request, not a result. Verify what
+rendered: the computed font of a real element, or the letterforms in the PNG
+against the family. A fallback that silently took over is the most common way a
+chosen typeface is never seen.
+
+### Motion
+
+Three questions, of the render and the code behind it: does the motion reveal
+state (a thing arriving, changing, failing), or decorate every enter alike; is
+`prefers-reduced-motion` honoured with a real branch; is there a bounce.
+
+### The state walk
+
+Before a control is called finished, walk its nine states: idle, hover, active,
+focused, loading, empty, error, disabled, overflow. `visual-creator` §5.2 says
+what each one has to show. A state that cannot be triggered in the current UI is
+unverified, not passing.
+
+### Scores
+
+A score is a summary, never an argument. When a report carries one it also says
+what would move it, and it is not inflated to be polite: a surface with no focus
+ring does not score well on accessibility because everything else is tidy.
 
 ---
 
@@ -185,6 +256,11 @@ nothing.]
 
 [Three decisions visible in the render, named. "None visible" is itself a
 finding: a clean page with no identity fails this check at zero P0/P1/P2.]
+
+### 7. NOT MEASURED
+
+[Every check this report did not run, by name and with the reason. An unrun
+check is unverified, never healthy.]
 ```
 
 ---
@@ -268,3 +344,5 @@ These undermine credibility:
 - P0=0 used as the stopping rule
 - Ignoring evidence of critical failure
 - Accepting "close enough" when delta exceeds tolerance
+- A check marked healthy that was never run
+- A fix claimed from the diff rather than from the re-measured render

@@ -13,6 +13,9 @@ triggers:
   - design system
   - token drift
   - palette drift
+  - design brief
+  - brand refuses
+  - work patterns
 ---
 
 # Design System & Brand Identity
@@ -185,6 +188,16 @@ Before writing tokens, answer these questions to guide the prose sections:
 3. **Emotional response**: how should users feel? (trusted, energized, calm, inspired)
 4. **Competitive positioning**: how is this different from competitors visually?
 5. **Context**: mobile app, web platform, game, physical materials, all of the above?
+6. **Register**: is the interface the experience (a landing page, a campaign, a portfolio, a product story), or the instrument (a dashboard, admin, settings, a tool)? The register decides how much composition the surface is allowed
+7. **Work patterns**: which of the seven does each surface do - monitor, operate, compare, configure, learn, decide, explore - and does its composition follow that work, or habit?
+8. **What the brand refuses**: which of the ten machine-made tells will this project not ship, and what replaces each one? A refusal with a named replacement is a decision; a refusal alone is a preference
+
+The last three answers go inside prose sections that already exist, never in new
+headings: register and work patterns in `Overview`, refusals in `Do's and
+Don'ts`. Section order is a lint rule (`section-order`), so a heading invented
+to hold one of them fails the file. `visual-creator` §4.1 and §4.2 define the
+registers and the seven patterns, and §8 lists the ten tells with what replaces
+each; this file records which ones the project answered.
 
 ### 2.2 Creating the Design System
 
@@ -262,16 +275,16 @@ components:
 **Step 5 - Write prose sections:**
 The markdown body explains rationale. Each section answers "why":
 
-| Section           | What to include                                                           |
-| ----------------- | ------------------------------------------------------------------------- |
-| Overview          | Brand personality, target audience, emotional response, design philosophy |
-| Colors            | Rationale for each palette choice, where/how to use each color            |
-| Typography        | Font selection reasoning, scale logic, readability notes                  |
-| Layout & Spacing  | Grid system, responsive behavior, spacing philosophy                      |
-| Elevation & Depth | Shadow system, layering, interaction feedback                             |
-| Shapes            | Corner radius logic, shape language meaning                               |
-| Components        | Usage guidelines, interaction patterns, dos/don'ts                        |
-| Do's and Don'ts   | Concrete examples of correct and incorrect usage                          |
+| Section           | What to include                                                                                                                         |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Overview          | Brand personality, target audience, emotional response, design philosophy, the register and work patterns the project's surfaces answer |
+| Colors            | Rationale for each palette choice, where/how to use each color                                                                          |
+| Typography        | Font selection reasoning, scale logic, readability notes                                                                                |
+| Layout & Spacing  | Grid system, responsive behavior, spacing philosophy                                                                                    |
+| Elevation & Depth | Shadow system, layering, interaction feedback                                                                                           |
+| Shapes            | Corner radius logic, shape language meaning                                                                                             |
+| Components        | Usage guidelines, interaction patterns, dos/don'ts                                                                                      |
+| Do's and Don'ts   | Concrete examples of correct and incorrect usage, and what the brand refuses to ship                                                    |
 
 Sections may be omitted, but the ones present must appear in the order above:
 `section-order` is a lint rule, and an out-of-order file fails it.
