@@ -53,6 +53,7 @@ import { readSkillFrontmatter } from "./skill-triggers.js";
 import { getRankerStats } from "./ranker.js";
 import type { TriggerSource } from "./skill-triggers.js";
 import { readGovernedFamilies } from "./skill-families.js";
+import { PROCESS_VOCABULARY } from "./process-vocabulary.js";
 import {
   clampSectionsMax,
   DEFAULT_SECTIONS_MAX,
@@ -68,6 +69,7 @@ import {
   judgeSessionObligations,
 } from "./session-records.js";
 import { catalogOrder } from "./loading-guidance.js";
+import { registerSubjectWordSet } from "../../../lib/memory/subject-word-sets.js";
 import { checkArgumentValues } from "../../../lib/utils/argument-report.js";
 
 const log = createLogger("skills-tool");
@@ -351,6 +353,11 @@ const listSkillsSchema = Type.Object({
 
 export default function skillsToolExtension(pi: ExtensionAPI): void {
   registerAutoInject(pi);
+  // This side owns the vocabulary that names the loop rather than the work.
+  // Memory's subject-term extractor reads it through the registry instead of
+  // importing this extension, so the list stays single and the layer boundary
+  // holds.
+  registerSubjectWordSet("skills-tool/process-vocabulary", PROCESS_VOCABULARY);
 
   pi.registerTool({
     name: "list_skills",
