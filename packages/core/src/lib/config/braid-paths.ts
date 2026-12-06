@@ -280,27 +280,63 @@ export const SKILLS_SESSIONS_FILE = path.join(BRAID, "skills-sessions.jsonl");
 /** Braid config home (session profiles and future braid-owned settings). */
 export const BRAID_CONFIG_FILE = path.join(BRAID, "config.json");
 
-/**
- * Sanitize a filesystem path for use as a directory name.
- *
- * The path is canonicalized through realpath before it becomes a key, so one
- * directory reached through two spellings (a symlink such as /tmp or
- * /var/folders on macOS, versus the real path a process reports as its cwd)
- * keys to ONE store. Without it a row written under one spelling is invisible
- * to a caller using the other, and a second store forks off. A path that does
- * not exist yet cannot be canonicalized, so it keeps its lexical form.
- */
-function sanitizePathForDir(p: string): string {
-  let canonical = path.resolve(p);
-  try {
-    canonical = realpathSync(canonical);
-  } catch {
-    /* not on disk yet: key on the lexical path */
-  }
-  return canonical
+/** One project's store key, and the path it was derived from. */
+export interface ProjectKey {
+  /** Sanitized directory name every per-project store lives under. */
+  key: string;
+  /** The path the key names: the real path when it resolved, else the lexical one. */
+  cwd: string;
+  /** False when the path did not resolve and the lexical spelling was keyed. */
+  canonical: boolean;
+}
+
+/** Turn an absolute path into a store-directory name. */
+function sanitizeKey(p: string): string {
+  return p
     .replace(/[/:]/g, "-")
     .replace(/^-+|-+$/g, "")
     .replace(/--+/g, "-");
+}
+
+/**
+ * Resolve one project path to the key its stores live under.
+ *
+ * The path is canonicalized through realpath, so one directory reached
+ * through two spellings (a symlink such as /tmp or /var/folders on macOS,
+ * versus the real path a process reports as its cwd) keys to ONE store.
+ * Without it a row written under one spelling is invisible to a caller using
+ * the other, and a second store forks off. A path that does not exist (yet)
+ * cannot be canonicalized: it keeps its lexical form, and `canonical: false`
+ * says so, because a caller that writes under that key is writing to a store
+ * the same directory will not resolve to once it appears.
+ */
+export function resolveProjectKey(cwd: string): ProjectKey {
+  const lexical = path.resolve(cwd);
+  try {
+    const real = realpathSync(lexical);
+    return { key: sanitizeKey(real), cwd: real, canonical: true };
+  } catch {
+    return { key: sanitizeKey(lexical), cwd: lexical, canonical: false };
+  }
+}
+
+/** The store key for a project path (see resolveProjectKey). */
+export function projectKeyForCwd(cwd: string): string {
+  return resolveProjectKey(cwd).key;
+}
+
+/**
+ * The key a project path would have without realpath: the spelling a store
+ * written while the directory did not exist sits under. Only a compatibility
+ * read needs it, to find those rows once the directory does resolve.
+ */
+export function lexicalProjectKeyForCwd(cwd: string): string {
+  return sanitizeKey(path.resolve(cwd));
+}
+
+/** Path of one file in a project's store, keyed by a ProjectKey.key. */
+export function projectStoreFile(key: string, name: string): string {
+  return path.join(projectsDir(), key, name);
 }
 
 /** Sanitize a single path segment for use as a file/dir name (no resolve). */
@@ -394,8 +430,7 @@ export function getOffloadFilePath(
  *  const here would silently write test fixtures into the live store. */
 export function getTimerFilePath(cwd?: string): string {
   if (!cwd) return path.join(braidDir(), "pending-timers.jsonl");
-  const projectDir = sanitizePathForDir(cwd);
-  return path.join(projectsDir(), projectDir, "pending-timers.jsonl");
+  return projectStoreFile(projectKeyForCwd(cwd), "pending-timers.jsonl");
 }
 
 /** Get the per-CWD module overrides store path.
@@ -414,8 +449,7 @@ export function getModuleOverridesFilePath(cwd: string): string {
         "per project, and a store at the braid root names none.",
     );
   }
-  const projectDir = sanitizePathForDir(cwd);
-  return path.join(projectsDir(), projectDir, "module-overrides.json");
+  return projectStoreFile(projectKeyForCwd(cwd), "module-overrides.json");
 }
 
 /** Get the per-CWD lock file path.
@@ -424,16 +458,14 @@ export function getModuleOverridesFilePath(cwd: string): string {
  *  precomputed LOCK_FILE leg is the read-side default beside the braid root. */
 export function getLockFilePath(cwd?: string): string {
   if (!cwd) return path.join(braidDir(), "locks.json");
-  const projectDir = sanitizePathForDir(cwd);
-  return path.join(projectsDir(), projectDir, "locks.json");
+  return projectStoreFile(projectKeyForCwd(cwd), "locks.json");
 }
 
 /** Get the per-CWD worker registry path (beside locks.json). Durable write
  *  state: same braidDir() leg as getLockFilePath. */
 export function getWorkersFilePath(cwd?: string): string {
   if (!cwd) return path.join(braidDir(), "workers.json");
-  const projectDir = sanitizePathForDir(cwd);
-  return path.join(projectsDir(), projectDir, "workers.json");
+  return projectStoreFile(projectKeyForCwd(cwd), "workers.json");
 }
 
 /** Get the per-CWD deliverables manifest path (session-touched files the
@@ -443,8 +475,7 @@ export function getWorkersFilePath(cwd?: string): string {
  *  session ran in. */
 export function getDeliverablesFilePath(cwd?: string): string {
   if (!cwd) return path.join(braidDir(), "deliverables.jsonl");
-  const projectDir = sanitizePathForDir(cwd);
-  return path.join(projectsDir(), projectDir, "deliverables.jsonl");
+  return projectStoreFile(projectKeyForCwd(cwd), "deliverables.jsonl");
 }
 
 /** Get the skills adoption usage file path. Durable write state: resolves

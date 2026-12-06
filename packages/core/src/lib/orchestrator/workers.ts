@@ -40,7 +40,15 @@ import {
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
-import { braidDir, getWorkersFilePath, projectsDir } from "../config/braid-paths.js";
+import {
+  braidDir,
+  getWorkersFilePath,
+  lexicalProjectKeyForCwd,
+  projectKeyForCwd,
+  projectStoreFile,
+  projectsDir,
+  resolveProjectKey,
+} from "../config/braid-paths.js";
 import { getCloseGateWellFormedness } from "../config/braid-settings.js";
 import type { CloseGateWellFormednessMode } from "../config/braid-settings.js";
 import { createLogger } from "../core/logger.js";
@@ -634,18 +642,74 @@ function loadRegistryFile(file: string): WorkerRegistry {
   }
 }
 
-/** Read the registry for a project cwd (defaults to process.cwd()). */
-export function readWorkers(cwd?: string): WorkerRegistry {
-  return loadRegistryFile(getWorkersFilePath(cwd ?? process.cwd()));
+/** Warned once per process about a registry key that could not be canonicalized. */
+let _warnedUnresolvedRegistryKey = false;
+
+/**
+ * The path a registry key is resolved from: the real path when it resolves,
+ * else the lexical one, stated once. A key written under the lexical spelling
+ * is a second store for one directory, so the fallback is never silent.
+ */
+function registryCwd(cwd: string): string {
+  const resolved = resolveProjectKey(cwd);
+  if (!resolved.canonical && !_warnedUnresolvedRegistryKey) {
+    _warnedUnresolvedRegistryKey = true;
+    log.warn(
+      `worker registry key: ${resolved.cwd} does not resolve on disk; keying on its lexical ` +
+        "path, which the directory's real path will not share once it exists",
+    );
+  }
+  return resolved.cwd;
+}
+
+/** One registry file a project read touched, with the rows it holds. */
+interface ProjectRegistryFile {
+  file: string;
+  registry: WorkerRegistry;
+  /** True for the canonical key's file; false for a legacy spelling. */
+  canonical: boolean;
 }
 
 /**
- * Persist the registry atomically: temp file in the same directory, then
+ * Every registry file one project may hold rows in, canonical key first.
+ *
+ * A row written while the directory was not on disk sits under the lexical
+ * spelling, while the same directory now resolves to another key. Reads see
+ * both files; writes go back to the file a row was read from, so an old row
+ * keeps its key and is never copied into a second file.
+ */
+function projectRegistryFiles(cwd: string): ProjectRegistryFile[] {
+  const canonicalFile = getWorkersFilePath(registryCwd(cwd));
+  const files: ProjectRegistryFile[] = [
+    { file: canonicalFile, registry: loadRegistryFile(canonicalFile), canonical: true },
+  ];
+  const legacyFile = projectStoreFile(lexicalProjectKeyForCwd(cwd), "workers.json");
+  if (legacyFile !== canonicalFile) {
+    files.push({ file: legacyFile, registry: loadRegistryFile(legacyFile), canonical: false });
+  }
+  return files;
+}
+
+/** Every file's rows in one registry, the canonical spelling winning a duplicated id. */
+function mergedRegistry(files: ProjectRegistryFile[]): WorkerRegistry {
+  const workers: Record<string, WorkerEntry> = {};
+  // Legacy files are assigned first so the canonical file overwrites them.
+  for (let i = files.length - 1; i >= 0; i--) Object.assign(workers, files[i].registry.workers);
+  return { version: WORKER_REGISTRY_VERSION, workers };
+}
+
+/** Read the registry for a project cwd (defaults to process.cwd()). */
+export function readWorkers(cwd?: string): WorkerRegistry {
+  if (cwd === undefined) return loadRegistryFile(getWorkersFilePath());
+  return mergedRegistry(projectRegistryFiles(cwd));
+}
+
+/**
+ * Persist a registry file atomically: temp file in the same directory, then
  * rename. Writes fail loudly (unlike lock writes) — a registry that
  * silently drops admissions is worse than a visible error.
  */
-export function writeWorkers(registry: WorkerRegistry, cwd?: string): void {
-  const file = getWorkersFilePath(cwd ?? process.cwd());
+function writeRegistryAt(registry: WorkerRegistry, file: string): void {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   try {
@@ -657,22 +721,76 @@ export function writeWorkers(registry: WorkerRegistry, cwd?: string): void {
   }
 }
 
+/** Persist the registry for a project cwd (defaults to process.cwd()). */
+export function writeWorkers(registry: WorkerRegistry, cwd?: string): void {
+  writeRegistryAt(registry, getWorkersFilePath(cwd === undefined ? undefined : registryCwd(cwd)));
+}
+
 // ── Worker lookup ──────────────────────────────────────────────────────────
+
+/** A located row: the file holding it, and a cwd for the lock table reads. */
+interface LocatedWorker {
+  /** The rows of the one registry file the entry was read from. */
+  registry: WorkerRegistry;
+  /** That file: every write goes back here, never beside it. */
+  file: string;
+  /** A cwd whose project key is that file's, so locks resolve to the same store. */
+  key: string;
+}
+
+/**
+ * A cwd that maps to the registry file's own project key, from the candidates
+ * a caller has (its own cwd, the row's recorded cwd). Falls back to the caller's
+ * own answer when no candidate maps: the lock table is then read at the
+ * spelling that answered the lookup, which is the best a caller can do.
+ */
+function cwdMatching(
+  file: string,
+  candidates: Array<string | undefined>,
+  fallback: string,
+): string {
+  const key = basename(dirname(file));
+  for (const candidate of candidates) {
+    if (candidate && projectKeyForCwd(candidate) === key) return candidate;
+  }
+  return fallback;
+}
 
 /**
  * Locate a worker entry. With an explicit cwd the lookup is scoped to that
  * project. Without one, the process cwd is tried first, then every project
  * registry under ~/.pi/agent/braid/projects — the parent often runs in its
  * own workspace while the worker's registry lives under the target repo.
- * Returns the registry plus the key used for writes (the entry's own cwd).
+ *
+ * An explicit cwd must name an existing directory. A key resolved from a path
+ * that is not there is the lexical spelling of a store the directory will not
+ * resolve to, so an id-addressed action would read - and close - a different
+ * registry while reporting the one it was asked about. It is refused, naming
+ * the path.
+ *
+ * The row is looked for under both spellings of the project key, and the
+ * registry returned is the file the row was read from: a close writes the row
+ * it found, not a copy under the caller's spelling.
  */
-function locateWorker(
-  workerId: string,
-  cwd?: string,
-): { registry: WorkerRegistry; key: string } | null {
-  const key = cwd ?? process.cwd();
-  const registry = readWorkers(key);
-  if (registry.workers[workerId]) return { registry, key };
+function locateWorker(workerId: string, cwd?: string): LocatedWorker | null {
+  if (cwd !== undefined && !isDirectory(cwd)) {
+    throw new Error(
+      `worker registry: cwd ${cwd} is not an existing directory; refusing to resolve a ` +
+        "registry for it (a key derived from it would name a different store than the directory's)",
+    );
+  }
+  const requested = cwd ?? process.cwd();
+  const files = projectRegistryFiles(requested);
+  for (const candidate of files) {
+    const entry = candidate.registry.workers[workerId];
+    if (entry) {
+      return {
+        registry: candidate.registry,
+        file: candidate.file,
+        key: cwdMatching(candidate.file, [cwd, entry.cwd], requested),
+      };
+    }
+  }
 
   // A miss in the caller's own project is not proof the worker is unknown. A
   // project can be named differently by different callers while being one
@@ -683,9 +801,12 @@ function locateWorker(
   try {
     for (const dirent of readdirSync(projectsRoot, { withFileTypes: true })) {
       if (!dirent.isDirectory()) continue;
-      const other = loadRegistryFile(join(projectsRoot, dirent.name, "workers.json"));
+      const file = join(projectsRoot, dirent.name, "workers.json");
+      if (files.some((candidate) => candidate.file === file)) continue;
+      const other = loadRegistryFile(file);
       const entry = other.workers[workerId];
-      if (entry) return { registry: other, key: entry.cwd };
+      if (entry)
+        return { registry: other, file, key: cwdMatching(file, [cwd, entry.cwd], entry.cwd) };
     }
   } catch {
     /* no projects dir yet */
@@ -933,7 +1054,7 @@ export function recordAdmissionRefusal(workerId: string, requestId: string, cwd?
   const entry = located.registry.workers[workerId];
   if (entry.closedAt) return false;
   appendAdmissionRefusal(entry, requestId);
-  writeWorkers(located.registry, located.key);
+  writeRegistryAt(located.registry, located.file);
   return true;
 }
 
@@ -1124,7 +1245,8 @@ export function registerWorker(input: RegisterWorkerInput, cwd?: string): Regist
   if (!input.cwd) throw new Error("cwd is required");
 
   const key = cwd ?? input.cwd;
-  const registry = readWorkers(key);
+  const files = projectRegistryFiles(key);
+  const registry = mergedRegistry(files);
   const existing = registry.workers[input.workerId];
   const requestId = resolveRequestId(input.workerId, input.requestId);
   const priority = normalizePriority(input.priority);
@@ -1139,10 +1261,12 @@ export function registerWorker(input: RegisterWorkerInput, cwd?: string): Regist
   }
   if (decision.action === "refuse") {
     // Record the refusal on the live entry so the fleet's refusal count is a
-    // registry fact; a refusal changes no lifecycle field.
-    if (existing && !existing.closedAt) {
+    // registry fact; a refusal changes no lifecycle field. The write goes to
+    // the file that holds the entry: a legacy row keeps its key.
+    const holder = files.find((candidate) => candidate.registry.workers[input.workerId]);
+    if (existing && !existing.closedAt && holder) {
       appendAdmissionRefusal(existing, requestId);
-      writeWorkers(registry, key);
+      writeRegistryAt(holder.registry, holder.file);
     }
     return { ok: false, reason: decision.reason, entry: decision.entry };
   }
@@ -1186,8 +1310,11 @@ export function registerWorker(input: RegisterWorkerInput, cwd?: string): Regist
     requestId,
     checkpoint: null,
   };
-  registry.workers[input.workerId] = entry;
-  writeWorkers(registry, key);
+  // A new admission is a new write: it lands under the canonical key only, so
+  // a legacy row read for the decision above is never copied into that file.
+  const target = files[0];
+  target.registry.workers[input.workerId] = entry;
+  writeRegistryAt(target.registry, target.file);
   return { ok: true, entry };
 }
 
@@ -1253,7 +1380,7 @@ export function updateWorker(
   if (patch.checkpoint !== undefined) entry.checkpoint = stampCheckpoint(patch.checkpoint);
   entry.lastSeenAt = new Date().toISOString();
 
-  writeWorkers(located.registry, located.key);
+  writeRegistryAt(located.registry, located.file);
   return entry;
 }
 
@@ -1283,7 +1410,7 @@ export function recordWorkerMerge(
   entry.lastSeenAt = nowIso;
   if (!entry.resultAt) entry.resultAt = nowIso;
 
-  writeWorkers(located.registry, located.key);
+  writeRegistryAt(located.registry, located.file);
   return entry;
 }
 
@@ -2233,7 +2360,7 @@ export function closeWorker(
     }
   }
 
-  writeWorkers(located.registry, located.key);
+  writeRegistryAt(located.registry, located.file);
   return entry;
 }
 
