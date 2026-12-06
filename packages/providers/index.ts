@@ -185,11 +185,68 @@ export type {
 // The catalog's chat model config is missing `api`, `provider`, and `baseUrl`
 // (required by Model<TApi>). createProvider fills `baseUrl` from its own field,
 // but Model still requires it. We add the provider id and baseUrl here.
+//
+// Exported because this entry point is the package's single import site (the
+// public-surface block above), and a route's model entries plus the one-shot
+// reporter that makes a correction visible are part of what a registration
+// hands pi.
 
-function toModels(
+/**
+ * One message per route and model whose advertised output budget the route's
+ * endpoint would not accept. Collected rather than logged at build time: the
+ * notify sink does not exist until the first session_start.
+ */
+type OutputCeilingReporter = (
+  routeId: string,
+  modelId: string,
+  catalogueTokens: number,
+  appliedTokens: number,
+) => void;
+
+/**
+ * A reporter that emits at most once per route and model, so a route registered
+ * twice in one load corrects itself once.
+ */
+export function createOutputCeilingReporter(
+  sink: (message: string) => void,
+): OutputCeilingReporter {
+  const reported = new Set<string>();
+  return (routeId, modelId, catalogueTokens, appliedTokens) => {
+    const key = `${routeId}\u0000${modelId}`;
+    if (reported.has(key)) return;
+    reported.add(key);
+    sink(
+      `route "${routeId}" model "${modelId}": catalogue declares ` +
+        `${catalogueTokens} output tokens, the route's ceiling is ` +
+        `${appliedTokens}; advertising the ceiling`,
+    );
+  };
+}
+
+/**
+ * The output budget a model entry may advertise: the catalogue's value capped
+ * by the route's own ceiling. A route without a ceiling corrects nothing.
+ */
+function outputBudget(
+  routeId: string,
+  modelId: string,
+  catalogueTokens: number,
+  routeCeiling: number | undefined,
+  reportOutputCeiling: OutputCeilingReporter | undefined,
+): number {
+  if (routeCeiling === undefined || catalogueTokens <= routeCeiling) {
+    return catalogueTokens;
+  }
+  reportOutputCeiling?.(routeId, modelId, catalogueTokens, routeCeiling);
+  return routeCeiling;
+}
+
+export function toModels(
   providerId: string,
   baseUrl: string,
   configs: readonly ChatModelConfig[],
+  maxOutputTokens?: number,
+  reportOutputCeiling?: OutputCeilingReporter,
 ): Model<"openai-completions">[] {
   return configs.map((c) => ({
     id: c.id,
@@ -202,7 +259,13 @@ function toModels(
     input: c.input,
     cost: c.cost,
     contextWindow: c.contextWindow,
-    maxTokens: c.maxTokens,
+    maxTokens: outputBudget(
+      providerId,
+      c.id,
+      c.maxTokens,
+      maxOutputTokens,
+      reportOutputCeiling,
+    ),
     headers: c.headers,
     compat: c.compat as Model<"openai-completions">["compat"],
   }));
@@ -606,6 +669,13 @@ export default async function (pi: ExtensionAPI) {
   // Diagnostics that need the notify sink, which only exists from the first
   // session_start (the same channel the settings and router diagnostics use).
   const ringProviderDiagnostics: string[] = [];
+  // The same channel for output-budget corrections: a route whose endpoint
+  // takes less output than its catalogue claims is a fact the owner should
+  // hear once, and quietly, rather than read out of a failed request.
+  const outputCeilingDiagnostics: string[] = [];
+  const reportOutputCeiling = createOutputCeilingReporter((message) =>
+    outputCeilingDiagnostics.push(message),
+  );
 
   // Probe collection: a route that declares a status capability is probed
   // once below, after registration. Routes without one are never probed.
@@ -628,6 +698,8 @@ export default async function (pi: ExtensionAPI) {
             AGENT_ZERO_ID,
             veniceCatalog.baseUrl,
             veniceCatalog.models,
+            route.maxOutputTokens,
+            reportOutputCeiling,
           ),
           api: withBreakerStreams(
             openAICompletionsApi(),
@@ -664,6 +736,8 @@ export default async function (pi: ExtensionAPI) {
             VENICE_DIRECT_ID,
             VENICE_DIRECT_BASE_URL,
             directModelConfigs(veniceCatalog.models),
+            route.maxOutputTokens,
+            reportOutputCeiling,
           ),
           api: withBreakerStreams(
             openAICompletionsApi(),
@@ -870,6 +944,9 @@ export default async function (pi: ExtensionAPI) {
     }
     for (const diagnostic of ringProviderDiagnostics) {
       providerLog("warn", "providers/ring-provider", diagnostic);
+    }
+    for (const diagnostic of outputCeilingDiagnostics) {
+      providerLog("warn", "providers/routes", diagnostic);
     }
   });
   pi.on("session_shutdown", (_event, _ctx) => {

@@ -263,6 +263,15 @@ export interface RouteConfig {
    * configured route and on for the default pair.
    */
   venicePayload?: boolean;
+  /**
+   * Optional ceiling on the output tokens this route's endpoint accepts.
+   * Applied to every model entry this package builds for the route, so a
+   * model entry never advertises an output budget the endpoint refuses: the
+   * catalogue states what the vendor allows, the endpoint enforces what it
+   * takes, and the route is the only place that knows the endpoint. Absent ⇒
+   * each model keeps its catalogue value.
+   */
+  maxOutputTokens?: number;
   /** Absent ⇒ no probe is ever run for this route. */
   probe?: RouteProbe;
 }
@@ -279,9 +288,12 @@ export interface RoutesConfig {
  * `provider` and `keys` must be non-empty strings, `provider` must be unique
  * within the array, `models` (when present) must map non-empty model ids to
  * non-empty strings, `modelIds` (when present) must be an array of non-empty
- * strings, `venicePayload` (when present) must be a boolean, and `probe` (when
- * present) must carry a non-empty `url` and, if given, a non-empty
- * `authHeader`. Any invalid entry is SKIPPED with a
+ * strings, `venicePayload` (when present) must be a boolean, `maxOutputTokens`
+ * (when present) must be a positive integer, and `probe` (when present) must
+ * carry a non-empty `url` and, if given, a non-empty `authHeader`.
+ * A route whose ceiling is rejected is skipped whole rather than registered
+ * without it: a route that silently lost its ceiling fails every request the
+ * ceiling existed to make succeed. Any invalid entry is SKIPPED with a
  * named diagnostic that carries its index and field — never dropped silently.
  * An `undefined` raw
  * value means "routes not configured" (empty, no diagnostic); any other
@@ -379,6 +391,21 @@ export function resolveRoutesConfig(raw: unknown): RoutesConfig {
       }
       venicePayload = rec.venicePayload;
     }
+    let maxOutputTokens: number | undefined;
+    if (rec.maxOutputTokens !== undefined) {
+      const rawCeiling = rec.maxOutputTokens;
+      if (
+        typeof rawCeiling !== "number" ||
+        !Number.isInteger(rawCeiling) ||
+        rawCeiling <= 0
+      ) {
+        diagnostics.push(
+          `routes[${index}].maxOutputTokens: must be a positive integer`,
+        );
+        return;
+      }
+      maxOutputTokens = rawCeiling;
+    }
     let probe: RouteProbe | undefined;
     if (rec.probe !== undefined) {
       const rawProbe = rec.probe;
@@ -439,6 +466,7 @@ export function resolveRoutesConfig(raw: unknown): RoutesConfig {
     if (models) route.models = models;
     if (modelIds) route.modelIds = modelIds;
     if (venicePayload !== undefined) route.venicePayload = venicePayload;
+    if (maxOutputTokens !== undefined) route.maxOutputTokens = maxOutputTokens;
     if (probe) route.probe = probe;
     routes.push(route);
   });
