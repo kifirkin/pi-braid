@@ -60,6 +60,81 @@ function nudgeTypeForKey(key: string): { type: NudgeType; subKey?: string } {
   return L2_NUDGE_TYPE[key] ?? { type: "sessionSignals", subKey: key };
 }
 
+// Block types that carry a tool call. pi normalizes assistant content to the
+// first; the other spellings are accepted so an unrecognized block shape is
+// read as a delivered tool call rather than as an empty turn.
+const TOOL_CALL_BLOCK_TYPES = new Set(["toolCall", "tool_call", "tool_use"]);
+
+/** `{input, output}` from a message's usage record, or null when it has none. */
+function usageCounts(message: object): { input: number; output: number } | null {
+  const usage = (message as { usage?: unknown }).usage;
+  if (!usage || typeof usage !== "object") return null;
+  const count = (value: unknown): number =>
+    typeof value === "number" && Number.isFinite(value) ? value : 0;
+  return {
+    input: count((usage as { input?: unknown }).input),
+    output: count((usage as { output?: unknown }).output),
+  };
+}
+
+/**
+ * Whether a turn's assistant message is a completion the provider delivered
+ * nothing for: no text, no tool call, and a usage record accounting for no
+ * tokens. An absent usage record counts as nothing produced — some providers
+ * omit the field, and an absent record is not evidence of delivery.
+ *
+ * The test is the message's own shape. No provider id, model id or route name
+ * appears here: an empty body is an empty body whichever endpoint sent it, and
+ * a rule keyed on one of them would miss the next.
+ */
+export function isEmptyCompletion(message: unknown): boolean {
+  if (!message || typeof message !== "object") return false;
+  if ((message as { role?: unknown }).role !== "assistant") return false;
+
+  const content = getMessageContent(message);
+  const hasText = content.some(
+    (block) =>
+      block.type === "text" && typeof block.text === "string" && block.text.trim().length > 0,
+  );
+  if (hasText) return false;
+  if (content.some((block) => TOOL_CALL_BLOCK_TYPES.has(block.type))) return false;
+
+  const usage = usageCounts(message);
+  return usage === null || (usage.input === 0 && usage.output === 0);
+}
+
+/**
+ * The one line an empty completion gets, or null for a delivered turn.
+ *
+ * It names the fact and the fields that identify the occurrence — provider,
+ * model, and the turn the message belongs to — and stops there: the message
+ * carries no cause, so the line claims none. Exported for the fixture, which
+ * asserts the shape table and drives the emitter below through the real
+ * turn_end loop.
+ */
+export function describeEmptyCompletion(message: unknown, turn: unknown): string | null {
+  if (!isEmptyCompletion(message)) return null;
+  const field = (name: "provider" | "model"): string => {
+    const value = (message as Record<string, unknown>)[name];
+    return typeof value === "string" && value.trim().length > 0 ? value : "unknown";
+  };
+  const turnLabel = typeof turn === "number" && Number.isFinite(turn) ? String(turn) : "unknown";
+  return (
+    `Provider returned an empty completion: provider=${field("provider")} ` +
+    `model=${field("model")} turn=${turnLabel}. No text, no tool call, and a ` +
+    `usage record accounting for no tokens.`
+  );
+}
+
+/** The emitter: one diagnostic line per empty completion, through this
+ *  module's logger — the surrounding code's own path. */
+export function reportEmptyCompletion(message: unknown, turn: unknown): boolean {
+  const line = describeEmptyCompletion(message, turn);
+  if (!line) return false;
+  log.warn(line);
+  return true;
+}
+
 export async function dispatchTurnEndLoop(
   pi: ExtensionAPI,
   event: any,
@@ -175,6 +250,15 @@ export async function dispatchTurnEndLoop(
   if (isOverflowTurn) {
     getState(ctx).overflowRecently = getState(ctx).currentTurn;
   }
+
+  // Empty completion detection
+  // A provider can answer with an empty body and no error: content is empty,
+  // there is no tool call, and the usage record accounts for no tokens, so the
+  // turn ends on "stop" and nothing above reacts — the overflow branch needs
+  // an error and text to read, and the natural-stop flag only records that the
+  // loop may sleep. Without a line here the occurrence reaches the owner as a
+  // reply that never existed. One line, once per turn.
+  reportEmptyCompletion(event.message, event.turnIndex);
 
   // Code change tracking
   if (actualTools.some((t: string) => ["edit", "write"].includes(t))) {
