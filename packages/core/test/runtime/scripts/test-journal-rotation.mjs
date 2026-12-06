@@ -8,6 +8,9 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = resolve(here, "../../../scripts/journal-append.mjs");
+const { projectSlugFromCwd } = await import(
+  new URL("../../../dist/extensions/memory/scratchpad/persistence.js", import.meta.url).href
+);
 
 const entry = (seq) =>
   JSON.stringify({
@@ -31,7 +34,7 @@ const entry = (seq) =>
 test("the writer continues the sequence across a rotated archive", () => {
   const home = mkdtempSync(join(tmpdir(), "journal-rotation-"));
   try {
-    const dir = join(home, "journal", "fixture-slug");
+    const dir = join(home, "journal", projectSlugFromCwd(home));
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "journal-2026.jsonl"), `${entry(1)}\n${entry(2)}\n${entry(3)}\n`);
     writeFileSync(join(dir, "journal.jsonl"), "");
@@ -48,7 +51,7 @@ test("the writer continues the sequence across a rotated archive", () => {
       }),
     );
 
-    const out = execFileSync("node", [script, "--cwd", home, "--project", "fixture-slug", "--file", payload], {
+    const out = execFileSync("node", [script, "--cwd", home, "--file", payload], {
       env: { ...process.env, BRAID_HOME: home },
       encoding: "utf8",
     });

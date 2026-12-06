@@ -46,7 +46,7 @@
  * cannot drift from the readers or from BRAID_HOME pinning.
  */
 
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -220,6 +220,11 @@ function validate(payload, { maxSeq, seqs, supersededBy, now }) {
   const seq = payload.seq ?? maxSeq + 1;
   if (!Number.isInteger(seq) || seq < 1) refuse("seq must be a positive integer");
   if (seq <= maxSeq) refuse(`seq ${seq} at or below the current maximum ${maxSeq}`);
+  if (seq !== maxSeq + 1) {
+    refuse(
+      `seq ${seq} does not continue the journal: its last seq is ${maxSeq}, so the next row is ${maxSeq + 1}`,
+    );
+  }
 
   const entry = {
     seq,
@@ -342,8 +347,61 @@ for (let i = 0; i < args.length; i++) {
   } else die(2, `journal-append: unknown argument ${JSON.stringify(arg)}`);
 }
 
-const slug = project || projectSlugFromCwd(cwd);
+// ── The target journal: one authority ──────────────────────────────────────
+//
+// The journal a seat reads at session start is keyed by its cwd
+// (projectSlugFromCwd). --project is that same identity spelled a second time,
+// so it is an assertion, not an override: two spellings that disagree name two
+// journals, and silently picking one is how a line lands in another project's
+// record. The cwd is the authority; --project must agree with it or the run is
+// refused before anything is written.
+const cwdSlug = projectSlugFromCwd(cwd);
+if (project && project !== cwdSlug) {
+  die(
+    2,
+    `REFUSED: --project "${project}" and cwd ${cwd} name different projects ` +
+      `("${project}" vs "${cwdSlug}"); one journal has one authority. ` +
+      `The seat's journal is ${journalFilePath(cwdSlug)}.`,
+  );
+}
+const slug = cwdSlug;
 const journalFile = journalFilePath(slug);
+
+/**
+ * The journal another spelling of this directory already uses, or null.
+ *
+ * A project reaches the writer spelled more than one way (a symlinked path, a
+ * temp directory under a link), and each spelling slugs to its own journal
+ * directory. A journal under a spelling this run is not using is still this
+ * project's journal: starting a second chain at seq 1 beside it would split one
+ * record in two with no reader able to tell. Returns the file and the canonical
+ * directory, so the refusal can name where the chain actually lives.
+ */
+function journalElsewhere(dir, target) {
+  let canonical;
+  try {
+    canonical = realpathSync(dir);
+  } catch {
+    return null;
+  }
+  const file = journalFilePath(projectSlugFromCwd(canonical));
+  return file !== target && existsSync(file) ? { file, canonical } : null;
+}
+
+// A rotated sibling is the journal too: a missing live file beside an archive
+// is a chain to continue, not a fresh start.
+if (!existsSync(journalFile) && journalRotatedFiles(journalFile).length === 0) {
+  const elsewhere = journalElsewhere(cwd, journalFile);
+  if (elsewhere !== null) {
+    die(
+      2,
+      `REFUSED: no journal at ${journalFile}, but this project's journal exists at ` +
+        `${elsewhere.file} (the same directory spelled ${elsewhere.canonical}); ` +
+        `refusing to start a second seq-1 journal. Pass --cwd ${elsewhere.canonical} to continue it.`,
+    );
+  }
+}
+
 const now = new Date();
 const seat = seatFrom(cwd, seatLabel);
 

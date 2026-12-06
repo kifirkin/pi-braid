@@ -38,12 +38,15 @@ const CHECK = join(PKG, "scripts", "check-journal.mjs");
 // and this fixture must never reach a seat's real one.
 process.env.BRAID_HOME = mkdtempSync(join(tmpdir(), "journal-append-braid-"));
 const PROJECT = mkdtempSync(join(tmpdir(), "journal-append-proj-"));
-const SLUG = "append-fixture";
 writeFileSync(join(PROJECT, "README.md"), "# fixture project\n");
 
 const { journalFilePath } = await import(
   new URL("../../../dist/lib/config/braid-paths.js", import.meta.url).href
 );
+const { projectSlugFromCwd } = await import(
+  new URL("../../../dist/extensions/memory/scratchpad/persistence.js", import.meta.url).href
+);
+const SLUG = projectSlugFromCwd(PROJECT);
 const JOURNAL = journalFilePath(SLUG);
 
 console.log("journal-append test\n");
