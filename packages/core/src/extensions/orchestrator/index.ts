@@ -108,6 +108,9 @@ import {
   normalizeDependsOn,
   orderWorkerRows,
   validateDependencies,
+  readFleetWorkers,
+  isTerminalButUnstamped,
+  type FleetRegistry,
   type WorkerOrderRow,
 } from "../../lib/orchestrator/workers.js";
 
@@ -585,6 +588,129 @@ function workerListLine(row: WorkerOrderRow): string {
   const line = workerLine(row.entry);
   if (row.blockedBy.length === 0) return line;
   return `${line}\n    blocked-by: ${row.blockedBy.join(", ")}`;
+}
+
+/**
+ * The fleet listing: every project registry an id-addressed action can find,
+ * one row per worker under the project holding it. `includeClosed` and
+ * `includeStats` apply to the fleet, not to one registry.
+ *
+ * Liveness stays the rule the ordinary listing uses (`!closedAt`), so a row
+ * whose status is terminal with no close stamp is counted live. The listing
+ * names those rows instead of leaving the count to imply they are work in
+ * flight, and it names them over the whole population: a colliding id holds a
+ * row back from the printed lines, and a stranded row it hid would be the
+ * second way for this listing to lie. A worker id held by two projects is
+ * printed once, from the caller's own registry, with the other project named
+ * beside it.
+ */
+function formatFleetListing(
+  repoRoot: string | undefined,
+  opts: { includeClosed: boolean; includeStats: boolean },
+): { text: string; details: Record<string, unknown> } {
+  // The caller's own project is named the way the ordinary header names it.
+  const ownProject = repoRoot ?? process.cwd();
+  const fleet: FleetRegistry = readFleetWorkers(ownProject);
+  const shown = opts.includeClosed ? fleet.rows : fleet.rows.filter((row) => !row.entry.closedAt);
+  const stats = opts.includeStats ? computeWorkerStats(fleet.registry) : null;
+  const statsSuffix = stats ? `\n${formatWorkerStats(stats)}` : "";
+  const unstamped = fleet.all.filter((row) => isTerminalButUnstamped(row.entry));
+  const details: Record<string, unknown> = {
+    fleet: {
+      ownProject,
+      projects: fleet.groups.length,
+      rows: fleet.all.length,
+      printed: fleet.rows.length,
+      shown: shown.length,
+      terminalUnstamped: unstamped.map((row) => ({
+        workerId: row.entry.workerId,
+        project: row.project,
+        status: row.entry.status,
+      })),
+      collisions: fleet.collisions,
+    },
+    ...(stats ? { stats } : {}),
+  };
+
+  if (shown.length === 0) {
+    const text =
+      fleet.rows.length === 0
+        ? "No workers registered in any project."
+        : `No live workers in the fleet (${fleet.rows.length} closed across ${fleet.groups.length} projects). Pass includeClosed=true to show them.`;
+    return { text: `${text}${collisionNote(fleet)}${statsSuffix}`, details };
+  }
+
+  const counts = new Map<string, number>();
+  for (const row of fleet.rows)
+    counts.set(row.entry.status, (counts.get(row.entry.status) ?? 0) + 1);
+  const closedCount = fleet.rows.filter((row) => row.entry.closedAt).length;
+  const byStatus = WORKER_STATUSES.map((s) => `${s}=${counts.get(s) ?? 0}`).join(" ");
+
+  const blocks = fleet.groups
+    .map((group) => {
+      const groupRows = shown.filter((row) => row.key === group.key);
+      if (groupRows.length === 0) return null;
+      const closedHere = fleet.rows.filter(
+        (row) => row.key === group.key && row.entry.closedAt,
+      ).length;
+      // Ordered inside the project: a dependency names an id in the project's
+      // own registry, so a fleet-wide pass would read every edge as blocked.
+      const ordered = orderWorkerRows(
+        groupRows.map((row) => row.entry),
+        group.registry,
+      );
+      const lines = [...ordered.ready, ...ordered.blocked]
+        .map((row) => {
+          const line = workerListLine(row);
+          return isTerminalButUnstamped(row.entry) ? `${line}  terminal-unstamped` : line;
+        })
+        .join("\n");
+      return `[${group.project}] ${groupRows.length} shown, ${closedHere} closed\n${lines}`;
+    })
+    .filter((block): block is string => block !== null);
+
+  const unstampedNote =
+    unstamped.length === 0
+      ? ""
+      : `\nterminal-unstamped: ${unstamped
+          .map((row) => `${row.entry.workerId} at ${row.project} (${row.entry.status})`)
+          .join(", ")}. A terminal status with no closedAt, so the closedAt rule counts them live.`;
+
+  // The row count and the printed count differ exactly when a colliding id held
+  // a row back, so the header states both rather than letting one number stand
+  // for the whole fleet.
+  const population =
+    fleet.all.length === fleet.rows.length
+      ? `${fleet.rows.length} rows`
+      : `${fleet.all.length} rows, ${fleet.rows.length} printed`;
+
+  return {
+    text:
+      `Workers (fleet: ${fleet.groups.length} projects, ${population}):\n` +
+      `${blocks.join("\n")}${unstampedNote}${collisionNote(fleet)}` +
+      `\ncounts: total=${fleet.rows.length} live=${fleet.rows.length - closedCount} closed=${closedCount} | ${byStatus}${statsSuffix}`,
+    details,
+  };
+}
+
+/**
+ * The line naming ids two projects hold. A collision with a live side is
+ * itemized, because a reader has work to reconcile; the rest are counted,
+ * because two projects that once ran the same numbered worker are history
+ * rather than a queue.
+ */
+function collisionNote(fleet: FleetRegistry): string {
+  if (fleet.collisions.length === 0) return "";
+  const live = fleet.collisions.filter((collision) =>
+    fleet.all.some((row) => row.entry.workerId === collision.workerId && !row.entry.closedAt),
+  );
+  const quiet = fleet.collisions.length - live.length;
+  const entries = live.map(
+    (collision) =>
+      `${collision.workerId} also held by ${collision.projects.slice(1).join(", ")} (printed once, from ${collision.projects[0]})`,
+  );
+  if (quiet > 0) entries.push(`${quiet} more closed on every side`);
+  return `\ncollisions: ${entries.join("; ")}`;
 }
 
 /**
@@ -1268,6 +1394,12 @@ const orchestrateTool: ToolDefinition<any, any, any> = {
           "list-workers: append fleet statistics (spawn->result latency, completion rate, duplicate admissions refused) after the listing (default false). The latency line prints its own sample size.",
       }),
     ),
+    fleet: Type.Optional(
+      Type.Boolean({
+        description:
+          "list-workers: read every project registry the way an id-addressed action does, printing one row per worker under the project that holds it (default false: the caller's own registry only, the listing it always printed). A row whose status is terminal with no closedAt is printed with a terminal-unstamped mark rather than left looking live. Composes with includeClosed and includeStats: both apply to the fleet.",
+      }),
+    ),
     liveStatus: Type.Optional(
       Type.String({
         description:
@@ -1311,6 +1443,7 @@ const orchestrateTool: ToolDefinition<any, any, any> = {
       }>;
       includeClosed?: boolean;
       includeStats?: boolean;
+      fleet?: boolean;
       liveStatus?: string;
       forcedBySeat?: boolean;
     },
@@ -1341,6 +1474,7 @@ const orchestrateTool: ToolDefinition<any, any, any> = {
       gates,
       includeClosed,
       includeStats,
+      fleet,
       liveStatus,
       forcedBySeat,
     } = params;
@@ -1622,6 +1756,17 @@ When the worker signals completion, use orchestrate action=verify-and-merge to r
       }
 
       case "list-workers": {
+        // The fleet is a separate read, not a flag woven through the listing:
+        // a caller that does not ask for it gets the byte-for-byte output it
+        // always got, and the fleet's own rules cannot leak into it.
+        if (fleet === true) {
+          const listing = formatFleetListing(repoRoot, {
+            includeClosed: includeClosed === true,
+            includeStats: includeStats === true,
+          });
+          return textResult(listing.text, listing.details);
+        }
+
         const registry = readWorkers(repoRoot);
         const all = Object.values(registry.workers);
         const shown = includeClosed ? all : all.filter((entry) => !entry.closedAt);

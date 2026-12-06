@@ -404,6 +404,37 @@ export const WORKER_STATUSES: readonly WorkerStatus[] = [
   "closed",
 ];
 
+/**
+ * Statuses only a terminal transition may write: `merged` by the merge
+ * recorder, `closed` by close-worker. Every other status is a lifecycle state a
+ * caller reports; these two are the end of one.
+ */
+export const TERMINAL_WORKER_STATUSES: readonly WorkerStatus[] = ["merged", "closed"];
+
+/** True when the status names a terminal transition (see TERMINAL_WORKER_STATUSES). */
+export function isTerminalWorkerStatus(status: WorkerStatus): boolean {
+  return TERMINAL_WORKER_STATUSES.includes(status);
+}
+
+/**
+ * The action entitled to write each terminal status, as a refusal names it. A
+ * caller told only "refused" tries the same patch again; told which action
+ * owns the transition, it can call that one.
+ */
+const TERMINAL_STATUS_OWNER: Record<string, string> = {
+  closed: "close-worker writes it, stamping closedAt and recording closedBy",
+  merged: "verify-and-merge records the merge, and close-worker then ends the row",
+};
+
+/**
+ * A row the listing cannot place: terminal in status, with no close stamp. The
+ * liveness rule reads it live (`!closedAt`), so it is counted there and printed
+ * with a mark rather than left to look like work in flight.
+ */
+export function isTerminalButUnstamped(entry: WorkerEntry): boolean {
+  return isTerminalWorkerStatus(entry.status) && !entry.closedAt;
+}
+
 export const WORKER_OUTCOMES: readonly WorkerOutcome[] = [
   "completed",
   "error",
@@ -660,6 +691,121 @@ function locateWorker(
     /* no projects dir yet */
   }
   return null;
+}
+
+/** One project registry, as the fleet read found it. */
+export interface FleetRegistryGroup {
+  /** The project the group is labelled with: the cwd its rows record, else its key. */
+  project: string;
+  /** The registry directory under the braid projects root (the registry's identity). */
+  key: string;
+  /** True for the caller's own project. */
+  ownProject: boolean;
+  registry: WorkerRegistry;
+}
+
+/** One row of the fleet: the entry and the project registry holding it. */
+export interface FleetWorkerRow {
+  /** The project label the row prints under. */
+  project: string;
+  /** The registry directory holding the row. */
+  key: string;
+  ownProject: boolean;
+  entry: WorkerEntry;
+}
+
+export interface FleetRegistry {
+  /** The caller's own registry key, which is read first. */
+  ownKey: string;
+  /** Every registry that holds at least one row, the caller's own first. */
+  groups: FleetRegistryGroup[];
+  /** Every row in every group, duplicates included: the population as it stands. */
+  all: FleetWorkerRow[];
+  /** Rows to print: one per worker id, the caller's own row winning a duplicate. */
+  rows: FleetWorkerRow[];
+  /** Printed rows as a single registry, for callers that summarize them. */
+  registry: WorkerRegistry;
+  /** Ids held by more than one registry, with every registry that holds one. */
+  collisions: Array<{ workerId: string; projects: string[] }>;
+}
+
+/** The label a group prints: the cwd its rows record, else its registry key. */
+function projectLabel(registry: WorkerRegistry, fallback: string): string {
+  for (const entry of Object.values(registry.workers)) {
+    if (typeof entry.cwd === "string" && entry.cwd.length > 0) return entry.cwd;
+  }
+  return fallback;
+}
+
+/**
+ * Read every project registry the way `locateWorker` finds one, so a listing
+ * can show the workers the caller's own registry does not hold. The caller's
+ * registry is read first and wins a duplicate id: an id-addressed action
+ * resolves that row first, so the listing prints the row the action would act
+ * on. A duplicate is not dropped silently, though: it comes back in
+ * `collisions`, and it stays in `all` so a reader can still find the row a
+ * collision hid.
+ *
+ * Read-only. No registry is created, repaired or written, and a machine with no
+ * projects root reads as the caller's own registry alone. Groups are ordered by
+ * registry directory name so two runs print the same listing.
+ */
+export function readFleetWorkers(cwd?: string): FleetRegistry {
+  const ownKey = cwd ?? process.cwd();
+  const ownFile = getWorkersFilePath(ownKey);
+  const roots: Array<{ key: string; registry: WorkerRegistry; ownProject: boolean }> = [
+    { key: basename(dirname(ownFile)), registry: loadRegistryFile(ownFile), ownProject: true },
+  ];
+
+  let names: string[] = [];
+  try {
+    names = readdirSync(projectsDir(), { withFileTypes: true })
+      .filter((dirent) => dirent.isDirectory())
+      .map((dirent) => dirent.name)
+      .sort();
+  } catch {
+    /* no projects root yet: the caller's own registry is the whole fleet */
+  }
+  for (const name of names) {
+    const file = join(projectsDir(), name, "workers.json");
+    if (file === ownFile || !existsSync(file)) continue;
+    roots.push({ key: name, registry: loadRegistryFile(file), ownProject: false });
+  }
+
+  const groups: FleetRegistryGroup[] = [];
+  const all: FleetWorkerRow[] = [];
+  const rows: FleetWorkerRow[] = [];
+  const heldBy = new Map<string, string[]>();
+  const registry: WorkerRegistry = { version: WORKER_REGISTRY_VERSION, workers: {} };
+  for (const root of roots) {
+    const project = projectLabel(root.registry, root.key);
+    const entries = Object.values(root.registry.workers);
+    if (entries.length === 0) continue;
+    groups.push({ project, key: root.key, ownProject: root.ownProject, registry: root.registry });
+    for (const entry of entries) {
+      const row: FleetWorkerRow = { project, key: root.key, ownProject: root.ownProject, entry };
+      all.push(row);
+      const projects = heldBy.get(entry.workerId);
+      if (projects) {
+        projects.push(project);
+        continue;
+      }
+      heldBy.set(entry.workerId, [project]);
+      rows.push(row);
+      registry.workers[entry.workerId] = entry;
+    }
+  }
+
+  return {
+    ownKey,
+    groups,
+    all,
+    rows,
+    registry,
+    collisions: [...heldBy]
+      .filter(([, projects]) => projects.length > 1)
+      .map(([workerId, projects]) => ({ workerId, projects })),
+  };
 }
 
 // ── Request identity ───────────────────────────────────────────────────────
@@ -1079,6 +1225,21 @@ export function updateWorker(
       `updateWorker: ${workerId} is already closed (${entry.status} at ${entry.closedAt}); ` +
         "a closed row carries no resume point.",
     );
+  }
+
+  // Terminality has one writer per status, and this is not it. A patch that
+  // lands one writes a terminal state whose transition never ran, leaving a row
+  // that reads terminal and carries no closedAt: live by the listing's rule,
+  // unpairable by every reader that trusts the stamp.
+  if (patch.status !== undefined) {
+    const requested = parseWorkerStatus(patch.status);
+    if (isTerminalWorkerStatus(requested)) {
+      throw new Error(
+        `updateWorker: ${workerId} cannot take status "${requested}". ` +
+          `A terminal status has one writer: ${TERMINAL_STATUS_OWNER[requested] ?? "its owning action"}. ` +
+          "Call that action; a status patch here would leave the row terminal with no transition behind it.",
+      );
+    }
   }
 
   if (patch.pane !== undefined) entry.pane = patch.pane;
