@@ -64,6 +64,18 @@ export interface CognitiveMemoryEntry {
   expiresAt?: number;
 
   /**
+   * Id of the memory that retired this one because it contradicts or
+   * replaces it. A superseded entry stays on disk with its content intact
+   * (old stores stay readable), but recall and prompt injection skip it
+   * unless the caller asks for superseded rows explicitly.
+   */
+  supersededBy?: string;
+
+  /** Ids of older memories this entry retires. The reverse edge is
+   *  `supersededBy` on each of them. */
+  supersedes?: string[];
+
+  /**
    * Project identifier for session isolation (provenance tracking).
    * Set automatically from ctx.cwd when stored via memory_store.
    * Empty/undefined = unscoped entry - included in all queries.

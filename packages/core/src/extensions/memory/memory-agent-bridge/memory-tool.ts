@@ -51,6 +51,9 @@ function positiveLimit(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
+/** How many retired (superseded) rows a recall answer names in its note. */
+const RETIRED_SHOWN = 3;
+
 // Recency filtering helpers
 
 /** Parse a since/until value into a Unix timestamp (ms), or undefined if invalid. */
@@ -315,6 +318,10 @@ export function createMemoryTool(
               projectScope: params.projectScope as "current" | "all" | undefined,
               currentSessionId: sessionId,
               accessBoost: 5,
+              // Retired rows are asked for so the answer can say a match was
+              // retired instead of silently dropping it. The bound is the
+              // caller's: a retirement note covers the matches in it.
+              includeSuperseded: true,
             });
             const since = parseTimeFilter(params.since);
             const until = parseTimeFilter(params.until);
@@ -323,7 +330,15 @@ export function createMemoryTool(
               if (until && r.memory.timestamp > until) return false;
               return true;
             });
-            const annotatedResults = filteredResults.map(
+            // A superseded memory is not an answer: it is shown as a
+            // retirement note so the reader knows the fact was replaced.
+            const retiredResults = filteredResults.filter(
+              (r: { memory: { supersededBy?: string } }) => r.memory.supersededBy,
+            );
+            const liveResults = filteredResults.filter(
+              (r: { memory: { supersededBy?: string } }) => !r.memory.supersededBy,
+            );
+            const annotatedResults = liveResults.map(
               (r: {
                 memory: {
                   type: string;
@@ -405,7 +420,7 @@ export function createMemoryTool(
               // evidence on every appearance of the same content biases the
               // relevance pool toward frequently-searched memories.
               const seen = new Set<string>();
-              for (const r of filteredResults.slice(0, 3)) {
+              for (const r of liveResults.slice(0, 3)) {
                 const key = `${r.memory.type}:${r.memory.id}`;
                 if (seen.has(key)) continue;
                 seen.add(key);
@@ -420,6 +435,18 @@ export function createMemoryTool(
                   `  [${r.memory.type}] ${r.memory.content.slice(0, 300)}... (${r.relevanceReason}, id: ${r.memory.id})`,
                 );
               }
+            }
+            if (retiredResults.length > 0) {
+              if (lines.length > 0) lines.push("");
+              lines.push(
+                `Retired by supersession (excluded from answers): ${retiredResults
+                  .slice(0, RETIRED_SHOWN)
+                  .map(
+                    (r: { memory: { id: string; supersededBy?: string } }) =>
+                      `${r.memory.id} (superseded by ${r.memory.supersededBy})`,
+                  )
+                  .join(", ")}`,
+              );
             }
             if (episodeResults.length > 0) {
               if (lines.length > 0 && filteredResults.length > 0) lines.push("");
@@ -447,6 +474,12 @@ export function createMemoryTool(
               content: [{ type: "text", text: lines.join("\n") }],
               details: {
                 count: annotatedResults.length + episodeResults.length,
+                retired: retiredResults
+                  .slice(0, RETIRED_SHOWN)
+                  .map((r: { memory: { id: string; supersededBy?: string } }) => ({
+                    id: r.memory.id,
+                    supersededBy: r.memory.supersededBy,
+                  })),
                 relevanceReasons: annotatedResults
                   .slice(0, limit ?? 5)
                   .map(
@@ -578,9 +611,13 @@ export function createMemoryTool(
             const time = formatMemoryTimestamp(m.timestamp);
             const tags = m.tags.length > 0 ? ` [${m.tags.join(", ")}]` : "";
             const source = m.source ? `\n  Source: ${m.source}` : "";
+            const retired = m.supersededBy ? `\n  RETIRED: superseded by ${m.supersededBy}` : "";
             return {
               content: [
-                { type: "text", text: `[${m.type}] ${time}${tags}\n  ${m.content}${source}` },
+                {
+                  type: "text",
+                  text: `[${m.type}] ${time}${tags}${retired}\n  ${m.content}${source}`,
+                },
               ],
               details: { found: true, memory: m },
             };

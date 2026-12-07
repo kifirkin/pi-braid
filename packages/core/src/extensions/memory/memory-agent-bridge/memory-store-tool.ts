@@ -73,6 +73,12 @@ export function createMemoryStoreTool(
           description: "IDs of existing memories to merge into this one (consolidation/merge)",
         }),
       ),
+      supersedes: Type.Optional(
+        Type.Array(Type.String(), {
+          description:
+            "IDs of older memories this one retires because it contradicts or replaces them. A superseded memory keeps its content on disk but is excluded from recall and prompt injection.",
+        }),
+      ),
       linkedMemories: Type.Optional(
         Type.Array(Type.String(), {
           description: "IDs of related memories to create bidirectional links with",
@@ -90,6 +96,7 @@ export function createMemoryStoreTool(
         ttl?: number;
         consolidateWith?: string[];
         linkedMemories?: string[];
+        supersedes?: string[];
       },
       _signal: unknown,
       _onUpdate: unknown,
@@ -133,6 +140,7 @@ export function createMemoryStoreTool(
         // marker text buries which memories were merged.
         const MAX_CONSOLIDATE_SOURCES = 10;
         const mergedSourceIds: string[] = [];
+        const mergedSourceEntries: Array<{ id: string }> = [];
         if (params.consolidateWith && params.consolidateWith.length > 0) {
           for (const id of params.consolidateWith.slice(0, MAX_CONSOLIDATE_SOURCES)) {
             const existing = memory.getByIdSync(id);
@@ -140,7 +148,7 @@ export function createMemoryStoreTool(
               const sep = consolidatedContent.endsWith(".") ? " " : ". ";
               consolidatedContent += `${sep}[merged from: ${existing.content.slice(0, 500)}]`;
               mergedSourceIds.push(id);
-              memory.deleteById(id);
+              mergedSourceEntries.push({ id: existing.id });
             }
           }
           if (params.consolidateWith.length > MAX_CONSOLIDATE_SOURCES) {
@@ -150,6 +158,49 @@ export function createMemoryStoreTool(
                 `Excess sources were not merged.`,
             );
           }
+        }
+
+        // Validate the merged write BEFORE deleting any source: a refused store
+        // must leave the store exactly as it was, not with the sources gone and
+        // nothing merged in their place. With no sources there is nothing to
+        // delete, so store()'s own checks are enough.
+        if (mergedSourceEntries.length > 0) {
+          const mergedIds = new Set(mergedSourceEntries.map((e) => e.id));
+          const duplicate = memory.findExactDuplicate(consolidatedContent);
+          if (duplicate && !mergedIds.has(duplicate.id)) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `Duplicate content: an identical memory already exists as ${duplicate.id} (${duplicate.type}). Nothing was stored.`,
+                },
+              ],
+              details: { stored: false },
+            };
+          }
+          for (const id of params.supersedes ?? []) {
+            const target = memory.getByIdSync(id);
+            if (!target) {
+              return {
+                content: [
+                  { type: "text", text: `Unknown supersedes id: ${id}. Nothing was stored.` },
+                ],
+                details: { stored: false },
+              };
+            }
+            if (mergedIds.has(target.id)) {
+              return {
+                content: [
+                  {
+                    type: "text",
+                    text: `supersedes id ${target.id} is also in consolidateWith. Nothing was stored.`,
+                  },
+                ],
+                details: { stored: false },
+              };
+            }
+          }
+          for (const source of mergedSourceEntries) memory.deleteById(source.id);
         }
 
         // Derive projectId from ctx.cwd for provenance tracking,
@@ -167,6 +218,7 @@ export function createMemoryStoreTool(
             ttl: params.ttl,
             related: related.length > 0 ? related : undefined,
             projectId,
+            supersedes: params.supersedes,
           },
         );
 
@@ -258,6 +310,7 @@ export function createMemoryStoreTool(
             id: string;
             stored: boolean;
             merged_from?: string[];
+            superseded?: string[];
             projectId?: string;
             crossProjectConflicts?: string[];
           };
@@ -276,6 +329,12 @@ export function createMemoryStoreTool(
         if (mergedSourceIds.length > 0) {
           storedResponse.details.merged_from = mergedSourceIds;
           storedResponse.content[0]!.text += ` (merged from ${mergedSourceIds.length} source(s))`;
+        }
+        if (m.supersedes && m.supersedes.length > 0) {
+          storedResponse.details.superseded = m.supersedes;
+          storedResponse.content[0]!.text +=
+            `\nRetired ${m.supersedes.length} memory(ies): ` +
+            m.supersedes.map((id) => `${id} (superseded by ${m.id})`).join(", ");
         }
         if (conflictInfo && conflictInfo.length > 0) {
           storedResponse.details.crossProjectConflicts = conflictInfo;

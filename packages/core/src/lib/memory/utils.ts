@@ -37,6 +37,7 @@ export function formatMemoryEntry(memory: CognitiveMemoryEntry, full = false): s
   const time = formatMemoryTimestamp(memory.timestamp);
   const tags = memory.tags.length > 0 ? ` [${memory.tags.join(", ")}]` : "";
   const expired = memory.expiresAt && Date.now() > memory.expiresAt ? " [EXPIRED]" : "";
+  const retired = memory.supersededBy ? ` [RETIRED by ${memory.supersededBy}]` : "";
 
   if (full) {
     const source = memory.source ? `\n  Source: ${memory.source}` : "";
@@ -58,7 +59,7 @@ export function formatMemoryEntry(memory: CognitiveMemoryEntry, full = false): s
       relatedStr = `\n  Related: ${memory.related.map((r) => `${r.type}:${r.id.slice(0, 8)}`).join(", ")}`;
     }
     return (
-      `[${memory.type}] ID: ${memory.id} ${time}${tags}${expired}${utility}\n  ${memory.content}` +
+      `[${memory.type}] ID: ${memory.id} ${time}${tags}${expired}${retired}${utility}\n  ${memory.content}` +
       contextStr +
       relatedStr +
       source
@@ -67,7 +68,7 @@ export function formatMemoryEntry(memory: CognitiveMemoryEntry, full = false): s
 
   const preview =
     memory.content.length > 300 ? `${memory.content.slice(0, 300)}...` : memory.content;
-  return `[${memory.type}] ${memory.id} ${time}${tags}${expired} - ${preview}`;
+  return `[${memory.type}] ${memory.id} ${time}${tags}${expired}${retired} - ${preview}`;
 }
 
 /**

@@ -26,6 +26,28 @@ export { MAX_ENTRIES, MIN_UTILITY_THRESHOLD, CATEGORY_BASE_UTILITY } from "./con
 import { MAX_ENTRIES, MIN_UTILITY_THRESHOLD, CATEGORY_BASE_UTILITY } from "./constants.js";
 
 /**
+ * Normalize content for exact-duplicate comparison: surrounding whitespace and
+ * runs of whitespace do not make two identical memories distinct.
+ */
+export function normalizeContent(content: string): string {
+  return content.trim().replace(/\s+/g, " ");
+}
+
+/**
+ * Find an entry whose content is exactly this content (after normalization),
+ * whatever its type or id. The store refuses such a write by naming the entry
+ * it would duplicate: a second copy under another type is the same fact with a
+ * second identity, and recall would return both.
+ */
+export function findExactDuplicate(
+  content: string,
+  existingMemories: CognitiveMemoryEntry[],
+): CognitiveMemoryEntry | undefined {
+  const normalized = normalizeContent(content);
+  return existingMemories.find((m) => normalizeContent(m.content) === normalized);
+}
+
+/**
  * Decide whether a new memory should be stored, given existing memories.
  *
  * Rules:
@@ -189,11 +211,21 @@ export function consolidate(store: CognitiveMemoryStore): CognitiveMemoryStore {
     }
 
     if (duplicates.length > 1) {
-      duplicates.sort((a, b) => b.utility - a.utility);
+      // A live entry outranks a superseded one regardless of utility: the
+      // merged survivor must not inherit a retirement marker from a row that
+      // was already contradicted.
+      duplicates.sort((a, b) => {
+        const liveA = a.supersededBy ? 0 : 1;
+        const liveB = b.supersededBy ? 0 : 1;
+        if (liveA !== liveB) return liveB - liveA;
+        return b.utility - a.utility;
+      });
       const best = { ...duplicates[0] };
       best.utility = Math.min(1.0, best.utility + 0.1 * (duplicates.length - 1));
       best.tags = [...new Set(duplicates.flatMap((d) => d.tags))];
       best.accessCount = duplicates.reduce((sum, d) => sum + d.accessCount, 0);
+      best.supersedes = [...new Set(duplicates.flatMap((d) => d.supersedes ?? []))];
+      if (best.supersedes.length === 0) delete best.supersedes;
       merged.push(best);
       mergedIds.add(memory.id);
     } else if (!mergedIds.has(memory.id)) {

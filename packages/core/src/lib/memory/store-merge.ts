@@ -96,5 +96,13 @@ function reconcileEntry(
         ? local.related
         : disk.related,
     expiresAt: local.expiresAt !== undefined ? local.expiresAt : disk.expiresAt,
+    // Retirement is a monotonic fact: once a memory is superseded it stays
+    // superseded, so a stale writer that never saw the marker cannot clear it.
+    // `supersedes` only ever grows, so the longer list is the union guess.
+    supersededBy: local.supersededBy ?? disk.supersededBy,
+    supersedes:
+      (local.supersedes?.length ?? 0) >= (disk.supersedes?.length ?? 0)
+        ? local.supersedes
+        : disk.supersedes,
   };
 }

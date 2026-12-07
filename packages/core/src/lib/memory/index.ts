@@ -59,7 +59,13 @@ export {
 // shouldStore, calculateUtility, pruneMemories, consolidate, and the
 // constants (MAX_ENTRIES, MIN_UTILITY_THRESHOLD, CATEGORY_BASE_UTILITY)
 // are now in ./lifecycle.ts. The class below uses them.
-import { shouldStore, calculateUtility, pruneMemories, consolidate } from "./lifecycle.js";
+import {
+  shouldStore,
+  calculateUtility,
+  pruneMemories,
+  consolidate,
+  findExactDuplicate,
+} from "./lifecycle.js";
 
 /**
  * The tokens a matcher can see: lowercase, split on everything except letters,
@@ -273,9 +279,33 @@ export class CognitiveMemory {
       ttl?: number;
       /** Project identifier for session isolation. Derived from ctx.cwd by the caller. */
       projectId?: string;
+      /**
+       * Ids of memories this entry retires (contradicts or replaces). Each
+       * named entry gets `supersededBy` set to the new entry's id, so recall
+       * stops returning the stale fact. Every id must resolve: a correction
+       * that silently fails to retire the old row is worse than no write.
+       */
+      supersedes?: string[];
     },
   ): Promise<CognitiveMemoryEntry> {
     const importance = options?.importance ?? 0.5;
+
+    const duplicate = findExactDuplicate(content, this.memoryStore.memories);
+    if (duplicate) {
+      throw new Error(
+        `Duplicate content: an identical memory already exists as ${duplicate.id} (${duplicate.type}). Nothing was stored.`,
+      );
+    }
+
+    // Resolve every supersession target BEFORE any mutation: an unknown id
+    // must refuse the write, not leave the caller believing the old fact was
+    // retired.
+    const supersededEntries: CognitiveMemoryEntry[] = [];
+    for (const id of options?.supersedes ?? []) {
+      const target = this.findById(id);
+      if (!target) throw new Error(`Unknown supersedes id: ${id}. Nothing was stored.`);
+      if (!supersededEntries.includes(target)) supersededEntries.push(target);
+    }
 
     if (!shouldStore(content, type, this.memoryStore.memories)) {
       throw new Error("Duplicate or low-utility content");
@@ -305,6 +335,13 @@ export class CognitiveMemory {
     };
 
     this.memoryStore.memories.push(memory);
+
+    // Supersession: the new entry names the old ones, the old ones point back
+    // at it. Both sides are persisted in the same write as the new entry.
+    for (const old of supersededEntries) {
+      old.supersededBy = memory.id;
+      memory.supersedes = [...(memory.supersedes ?? []), old.id];
+    }
 
     if (options?.related?.length) {
       for (const link of options.related) {
@@ -374,6 +411,13 @@ export class CognitiveMemory {
        * caller knows which question it asked.
        */
       minCoverage?: number;
+      /**
+       * Include entries a later memory retired (`supersededBy` set). Default
+       * false: a retired fact must not be injected as if it were still live.
+       * The flag exists so a caller can show what was retired instead of
+       * silently hiding it.
+       */
+      includeSuperseded?: boolean;
     },
   ): Promise<Array<{ memory: CognitiveMemoryEntry; relevance: number }>> {
     const lowerQuery = query.toLowerCase();
@@ -416,6 +460,7 @@ export class CognitiveMemory {
     const results: Array<{ memory: CognitiveMemoryEntry; relevance: number }> = [];
 
     for (const memory of live) {
+      if (memory.supersededBy && !options?.includeSuperseded) continue;
       if (options?.type && memory.type !== options.type) continue;
       if (options?.tags?.length && !options.tags.some((t) => memory.tags.includes(t))) continue;
 
@@ -534,6 +579,15 @@ export class CognitiveMemory {
   /** Synchronous getById for consolidation operations (no side-effects). */
   getByIdSync(id: string): CognitiveMemoryEntry | undefined {
     return this.findById(id);
+  }
+
+  /**
+   * The entry whose content exactly duplicates this one, whatever its type or
+   * id. The write path refuses such a store by naming it: two identities for
+   * one fact are returned twice by recall and disagree only by type.
+   */
+  findExactDuplicate(content: string): CognitiveMemoryEntry | undefined {
+    return findExactDuplicate(content, this.memoryStore.memories);
   }
 
   /** Delete a memory by ID. Used during consolidation to remove merged entries. */
@@ -772,6 +826,7 @@ export class CognitiveMemory {
     return this.memoryStore.memories
       .filter(
         (m) =>
+          !m.supersededBy &&
           (m.type === "error" || m.type === "pattern" || m.type === "goal") &&
           !(m.expiresAt && Date.now() > m.expiresAt),
       )
