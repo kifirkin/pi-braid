@@ -12,7 +12,7 @@ promotion paths.
 | --------------------- | --------------------------------------------------------------------------------------- |
 | `index.ts`            | Extension entry point; tool registrations and event listeners                           |
 | `types.ts`            | Type definitions for MemoryRecord, MemoryType, Episode                                  |
-| `heuristics.ts`       | BUILTIN_HEURISTICS: 7 hand-coded episodic rules for the lightweight `memory_store` tool |
+| `heuristics.ts`       | The procedural store: file-backed rules, merge-on-write persistence, and the read/write helpers the `memory` tool delegates to |
 | `episodes.ts`         | Episode storage: how a chain of tool calls becomes an episodic memory                   |
 | `episodes-disk.ts`    | The episode store on disk: append, compaction, and the versioned row read               |
 | `tool-reliability.ts` | Tracks per-tool success rates; contributes to cross-session `episodic` memory           |
@@ -36,13 +36,19 @@ heuristics*\* actions that delegate to this extension's data layer.
 | ------ | -------------------------------------------------------- |
 | (none) | Tool surface lives in `memory-agent-bridge/` as `memory` |
 
-## Heuristic tier (BUILTIN_HEURISTICS)
+## Heuristic tier
 
-7 hand-coded rules in `heuristics.ts` decide what type a new memory
-should be. The rules are keyword-fragile but cheap (Tier 1). For
-non-matching cases, the LLM-based classifier in `critic-registry.ts`
-takes over (Tier 2). The rules were audited and kept
-intentionally as a fast-path.
+`heuristics.ts` is the procedural store: a versioned JSON file beside the
+episode store, loaded at session start and merge-written under a lock.
+Rules enter it from the agent (`memory` action `heuristics_add`) or from
+reflection (`addPrinciple` in mars-reflector / metacognition finalize);
+usage statistics change only when an agent records an outcome with
+`heuristics_evolve`. Nothing seeds default rules; the heartbeat recaller can
+surface a stored condition, and the four generic built-ins were pruned after
+the whole session corpus showed them at the initial 50% with 0 uses.
+
+The file format is unchanged: a store written by an older build still
+loads, unknown fields included.
 
 ## Cross-session promotion
 

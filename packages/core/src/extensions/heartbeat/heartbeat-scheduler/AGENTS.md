@@ -23,7 +23,7 @@ decomposed into sub-modules for clarity and testability:
 | `modules/budget.ts`                  | Token/cost budget tracking                                                 |
 | `modules/behavioral-drift.ts`        | Detects when the agent is drifting from the original goal                  |
 | `modules/context-hygiene.ts`         | Context-usage monitoring and overflow prevention                           |
-| `modules/evolver.ts`                 | Adapts module behavior based on observed outcomes                          |
+| `modules/evolver.ts`                 | Mines session failure signatures into weakness clusters                    |
 | `modules/reflection-consolidator.ts` | Post-turn reflection: consolidates learnings and feeds them back to memory |
 
 There is no `modules/dreamer.ts`: `index.ts` re-exports

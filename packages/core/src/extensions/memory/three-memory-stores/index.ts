@@ -62,13 +62,7 @@ import {
   subjectTermsFromPrompt,
   buildRecallQuery,
 } from "./episodes.js";
-import {
-  addHeuristicRule,
-  getPrioritizedHeuristics,
-  BUILTIN_HEURISTICS,
-  loadHeuristics,
-  persistHeuristics,
-} from "./heuristics.js";
+import { getPrioritizedHeuristics, loadHeuristics, persistHeuristics } from "./heuristics.js";
 import { recordToolCall } from "./tool-reliability.js";
 import {
   allowFamilyHint,
@@ -154,15 +148,11 @@ export default function threeMemoryStoresExtension(pi: ExtensionAPI) {
       }
 
       if (state.heuristics.length === 0) {
-        // The procedural store is a file: rules an earlier session learned come
-        // back before the builtins are re-seeded, and addHeuristicRule skips a
-        // rule the store already holds instead of minting a second copy of it.
+        // The procedural store is a file: rules an earlier session wrote come
+        // back, and an empty store stays empty instead of being refilled with
+        // constants no session ever used.
         const persisted = await loadHeuristics(state);
         if (persisted > 0) log.info(`Loaded ${persisted} persisted heuristics`);
-        for (const h of BUILTIN_HEURISTICS) {
-          addHeuristicRule(state, h.condition, h.action, h.priority);
-        }
-        log.info(`Seeded ${BUILTIN_HEURISTICS.length} built-in heuristics`);
       }
 
       // R9: Load analytics data to pre-populate tool stats
@@ -582,6 +572,5 @@ export {
   loadHeuristics,
   persistHeuristics,
   heuristicsFilePath,
-  BUILTIN_HEURISTICS,
 } from "./heuristics.js";
 export { recordToolCall, getToolReliability, selectBestTool } from "./tool-reliability.js";

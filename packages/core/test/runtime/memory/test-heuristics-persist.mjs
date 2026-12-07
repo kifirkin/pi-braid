@@ -8,8 +8,8 @@
  *      Fails pre-fix: the procedural store was process state only, and the
  *      session-start handler re-seeded the four builtins, so every learned rule
  *      was gone by the next session.
- *  (b) Re-seeding the builtins against a store that already holds them adds no
- *      duplicates - the store is de-duplicated on (condition, action), not id.
+ *  (b) Adding the same rule twice keeps one copy - the store is
+ *      de-duplicated on (condition, action), not id.
  *  (c) A second live process's rules survive a write from this one (the store
  *      merges on write rather than replacing the file with its snapshot).
  *
@@ -41,7 +41,6 @@ const {
   loadHeuristics,
   persistHeuristics,
   heuristicsFilePath,
-  BUILTIN_HEURISTICS,
 } = await import("../../../dist/extensions/memory/three-memory-stores/heuristics.js");
 
 assert.ok(
@@ -99,28 +98,17 @@ await test("a rule survives a usage update, keeping its identity", async () => {
   assert.equal(reloaded.successes, 1);
 });
 
-await test("seeding the builtins twice adds no duplicates", async () => {
+await test("adding the same rule twice keeps one copy", async () => {
   const state = createMemoryStoresState();
-  await loadHeuristics(state);
-  for (const builtin of BUILTIN_HEURISTICS) {
-    addHeuristicRule(state, builtin.condition, builtin.action, builtin.priority);
-  }
+  addHeuristicRule(state, "lock the store", "One writer at a time.");
   const firstCount = state.heuristics.length;
-  for (const builtin of BUILTIN_HEURISTICS) {
-    addHeuristicRule(state, builtin.condition, builtin.action, builtin.priority);
-  }
+  addHeuristicRule(state, "lock the store", "One writer at a time.");
   assert.equal(
     state.heuristics.length,
     firstCount,
-    `the second seeding added ${state.heuristics.length - firstCount} rules`,
+    `the second add created ${state.heuristics.length - firstCount} extra rules`,
   );
-  for (const builtin of BUILTIN_HEURISTICS) {
-    assert.equal(
-      find(state, builtin.condition).length,
-      1,
-      `builtin "${builtin.condition}" appears more than once`,
-    );
-  }
+  assert.equal(find(state, "lock the store").length, 1, "the rule appears more than once");
 });
 
 await test("a write from one process keeps the rules another process filed", async () => {
