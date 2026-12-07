@@ -110,7 +110,7 @@ test("one fake key of each shape reddens, and the report never echoes it", (t) =
   const dir = scratch(t);
   const names = Object.keys(FAKE);
   const text = names.map((name) => `${name}: ${FAKE[name]}`).join("\n") + "\n";
-  commitAll(dir, { "src/config.ts": text });
+  commitAll(dir, { "src/index.ts": text });
 
   const result = run(["--cwd", dir]);
   assert.equal(result.status, 1, result.out);
@@ -118,7 +118,7 @@ test("one fake key of each shape reddens, and the report never echoes it", (t) =
   for (const [index, name] of names.entries()) {
     assert.match(
       result.out,
-      new RegExp(`src/config\\.ts:${index + 1}: ${name} <redacted>`),
+      new RegExp(`src/index\\.ts:${index + 1}: ${name} <redacted>`),
       `${name} is reported at its file:line`,
     );
     assert.ok(!result.out.includes(FAKE[name]), `${name} is echoed into the report`);
@@ -129,7 +129,7 @@ test("one fake key of each shape reddens, and the report never echoes it", (t) =
 
 test("a clean tree passes", (t) => {
   const dir = scratch(t);
-  commitAll(dir, { "src/app.ts": "export const greeting = 'hello';\n" });
+  commitAll(dir, { "src/index.ts": "export const greeting = 'hello';\n" });
   const result = run(["--cwd", dir]);
   assert.equal(result.status, 0, result.out);
   assert.match(result.out, /check-secret-patterns: clean/);
@@ -221,11 +221,11 @@ test("a binary entry is skipped and counted", (t) => {
 
 test("a tracked file missing from the working tree is unreadable input", (t) => {
   const dir = scratch(t);
-  commitAll(dir, { "src/app.ts": "hello\n" });
-  rmSync(join(dir, "src/app.ts"));
+  commitAll(dir, { "src/index.ts": "hello\n" });
+  rmSync(join(dir, "src/index.ts"));
   const result = run(["--cwd", dir]);
   assert.equal(result.status, 2, result.out);
-  assert.match(result.out, /src\/app\.ts/);
+  assert.match(result.out, /src\/index\.ts/);
   assert.match(result.out, /1 unreadable input\(s\)/);
 });
 
