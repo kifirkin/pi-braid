@@ -105,6 +105,18 @@ export function capacityRetryMarker(status: number | null): string {
 }
 
 /**
+ * Backend-unavailability retry marker. The upstream serving a model can be out
+ * for a moment in words pi's retry vocabulary does not know: opencode-go
+ * answered `model_backend_error: The model is temporarily unavailable. Please
+ * try again later.`, and RETRYABLE_PROVIDER_ERROR_PATTERN lists "service" and
+ * "provider" as unavailable-but-retryable, never "model". The turn ended the
+ * loop instead of being retried. Same pi-core retry-flip mechanism as the
+ * markers above: this text carries the retry phrase the classifier keys on.
+ */
+export const UNAVAILABLE_RETRY_MARKER =
+  " — [pi-braid-providers] Provider returned error; the model's backend is temporarily unavailable, retrying the turn.";
+
+/**
  * Fatal account-level failures pi-ai will not retry
  * (dist/utils/retry.js NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN). pi-ai joins
  * its entries with "|" and tests case-insensitively. The literal entries below
@@ -2540,11 +2552,36 @@ export function handleMessageEnd(
     return consultWalk(hooks.rotation);
   }
 
+  // The backend serving this model is temporarily unavailable, in words pi's
+  // retry vocabulary does not know (it lists "service" and "provider", not
+  // "model"). The walk is consulted first when one is wired, because another
+  // route may serve the same model id; a walk with nowhere to move, or no
+  // engine at all, still leaves a turn worth retrying, so the marker goes on and
+  // pi-core's own retry bound is what stops the ladder.
+  if ((failure.class === "none" || failure.class === "transport") && isBackendUnavailable(errText)) {
+    const retry = () =>
+      canReclassifyForTurnRetry(errText)
+        ? {
+            message: {
+              ...message,
+              errorMessage: `${String(message.errorMessage ?? "")}${UNAVAILABLE_RETRY_MARKER}`,
+            },
+          }
+        : undefined;
+    if (!hooks?.rotation) return retry();
+    const walked = consultWalk(hooks.rotation);
+    if (walked instanceof Promise) return walked.then((result) => result ?? retry());
+    return walked ?? retry();
+  }
+
   // Transport: the route never answered, so neither the ring nor the walk has
   // anything to decide. The turn keeps its real error, no marker claims a
   // refusal, and pi-core's turn retry plus the connectivity watchdog own the
   // failure. Stated here rather than left to the `key` guard below so a later
-  // edit to that guard cannot absorb this class.
+  // edit to that guard cannot absorb this class. The backend-unavailable branch
+  // above is the exception it has to be: this wording classifies transport, but
+  // pi's retry vocabulary does not recognise it, so "pi-core owns the retry"
+  // would be a promise nobody keeps.
   if (failure.class === "transport") return;
 
   // Key class only from here on. Same predicate the direct-call feed-back path
@@ -2655,6 +2692,22 @@ export function isCapacityRefusal(errText: string): boolean {
   if (!errText) return false;
   const text = errText.toLowerCase();
   return CAPACITY_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+/**
+ * Backend-unavailability idioms: the upstream serving a model id is out for a
+ * while, with no status the retry vocabulary recognises. Lowercases its own
+ * input, like the capacity predicate beside it.
+ */
+const BACKEND_UNAVAILABLE_PATTERNS = [
+  /the model is temporarily unavailable/,
+  /model_backend_error/,
+];
+
+export function isBackendUnavailable(errText: string): boolean {
+  if (!errText) return false;
+  const text = errText.toLowerCase();
+  return BACKEND_UNAVAILABLE_PATTERNS.some((pattern) => pattern.test(text));
 }
 
 export function isKeyRotationError(errText: string): boolean {

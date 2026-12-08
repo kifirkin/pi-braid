@@ -100,6 +100,7 @@ const marker = (() => {
     waf: literal("WAF_RETRY_MARKER"),
     wafRepeat: literal("WAF_REPEAT_RETRY_MARKER"),
     selfHeal: literal("SELF_HEAL_RETRY_MARKER"),
+    unavailable: literal("UNAVAILABLE_RETRY_MARKER"),
   };
 })();
 
@@ -138,6 +139,7 @@ test("marker constants parsed from source are the compiled exports", () => {
   assert.equal(marker.waf, mod.WAF_RETRY_MARKER);
   assert.equal(marker.wafRepeat, mod.WAF_REPEAT_RETRY_MARKER);
   assert.equal(marker.selfHeal, mod.SELF_HEAL_RETRY_MARKER);
+  assert.equal(marker.unavailable, mod.UNAVAILABLE_RETRY_MARKER);
 });
 
 test("the first-block marker alone is retryable by the installed classifier", () => {
@@ -207,4 +209,53 @@ test("a fatal account token still suppresses the marker and stays non-retryable"
   assert.ok(result, "a non-retryable WAF block must still be sanitized");
   assert.equal(result.message.errorMessage, mod.sanitizeWafError(fatal));
   assert.equal(isRetryableAssistantError(result.message), false);
+});
+
+// The backend-unavailable wording opencode-go answered with on 2026-12-08. pi's
+// retry vocabulary lists "service" and "provider" as unavailable-but-retryable,
+// never "model", so this text alone is what ended the turn loop.
+const UNAVAILABLE_TEXT =
+  "model_backend_error: The model is temporarily unavailable. Please try again later.";
+
+// agent-zero is a default route, so the isolated module resolves its ring; the
+// wording under test is the provider's, not the route's.
+const unavailableMessage = (errorMessage, provider = "agent-zero") => ({
+  role: "assistant",
+  provider,
+  model: "deepseek-v4-pro-0813",
+  stopReason: "error",
+  errorMessage,
+  content: [],
+  usage: {},
+  timestamp: 0,
+});
+
+test("a temporarily unavailable backend is made retryable by the marker", () => {
+  assert.equal(
+    isRetryableAssistantError(unavailableMessage(UNAVAILABLE_TEXT)),
+    false,
+    "the raw wording is not in pi's retry vocabulary: this is the loop ending",
+  );
+  const result = mod.handleMessageEnd({ message: unavailableMessage(UNAVAILABLE_TEXT) });
+  assert.ok(result, "a temporarily unavailable backend must return a replacement message");
+  assert.equal(result.message.errorMessage, `${UNAVAILABLE_TEXT}${mod.UNAVAILABLE_RETRY_MARKER}`);
+  assert.equal(
+    isRetryableAssistantError(result.message),
+    true,
+    "the stored composite must classify retryable or the loop ends again",
+  );
+});
+
+test("the backend-unavailable marker is kept when the rotation walk has nowhere to move", () => {
+  const hooks = { rotation: { noteWafBlock: () => false, onRingExhausted: () => null } };
+  const result = mod.handleMessageEnd({ message: unavailableMessage(UNAVAILABLE_TEXT) }, hooks);
+  assert.ok(result);
+  assert.equal(isRetryableAssistantError(result.message), true);
+  assert.match(result.message.errorMessage, /backend is temporarily unavailable/u);
+});
+
+test("a walk that engages a route keeps the walk's own marker", () => {
+  const hooks = { rotation: { noteWafBlock: () => false, onRingExhausted: () => mod.SHAPE_RETRY_MARKER } };
+  const result = mod.handleMessageEnd({ message: unavailableMessage(UNAVAILABLE_TEXT) }, hooks);
+  assert.equal(result.message.errorMessage, `${UNAVAILABLE_TEXT}${mod.SHAPE_RETRY_MARKER}`);
 });
