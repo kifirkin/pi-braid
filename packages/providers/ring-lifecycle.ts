@@ -2644,6 +2644,11 @@ const CAPACITY_PATTERNS = [
   /prefill_cap/,
   /cell is at capacity/,
   /\bat capacity\b/,
+  // The upstream serving a model id is out, said in the gateway's own words
+  // behind a 429: measured 2026-12-08 on commandcode, where 3 of 5 requests for
+  // subq-savant-1.4 were refused this way while the same key answered the other
+  // 2. Nothing about the key changed, so the model id is what moves.
+  /upstream model provider is temporarily unavailable/,
 ];
 
 export function isCapacityRefusal(errText: string): boolean {

@@ -972,6 +972,22 @@ async function run() {
       console.log(`  ledger before: ${ledgerBefore}`);
 
       check(
+        "capacity: an upstream-unavailable 429 is the cell, not a rate limit",
+        rl.classifyFailure(
+          'commandcode API error (429): {"message":"Upstream model provider is temporarily unavailable. Please try again in a moment.","type":"rate_limit_error"}',
+        ).class === "capacity",
+        JSON.stringify(
+          rl.classifyFailure(
+            'commandcode API error (429): {"message":"Upstream model provider is temporarily unavailable. Please try again in a moment.","type":"rate_limit_error"}',
+          ),
+        ),
+      );
+      check(
+        "capacity: a plain 429 is still none, so the carve-out is not widened by the pattern",
+        rl.classifyFailure("429 Too Many Requests - rate limit exceeded").class === "none",
+        JSON.stringify(rl.classifyFailure("429 Too Many Requests - rate limit exceeded")),
+      );
+      check(
         "capacity: the cell's refusal classifies capacity, with and without a status prefix",
         rl.classifyFailure(CAP_REFUSAL).class === "capacity" &&
           rl.classifyFailure(`429: ${CAP_REFUSAL}`).class === "capacity",
