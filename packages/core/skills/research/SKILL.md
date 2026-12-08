@@ -113,14 +113,33 @@ curl -sL --max-time 10 'https://<instance>/search?q=query&format=json'
 
 **Do not rely on this.** The JSON API is disabled on most public instances. Use Method A (DuckDuckGo HTML) instead.
 
-### Method E: Reading an X Post (oEmbed, No Auth)
+### Method E: Reading an X Post (syndication JSON, No Auth)
 
 A direct fetch of an X status URL is refused (403), and the page renders its
-text with JavaScript. The embed endpoint serves the same post as JSON, with
-no login and no key:
+text with JavaScript. The embed CDN serves the same post as JSON, with no
+login and no key:
 
 ```bash
-curl -s "https://publish.x.com/oembed?url=https%3A%2F%2Fx.com%2F<account>%2Fstatus%2F<id>&omit_script=true"
+id=<status id>
+token=$(node -e "const id=$id; console.log(((id/1e15)*Math.PI).toString(36).replace(/(0+|\.)/g,''))")
+curl -s "https://cdn.syndication.twimg.com/tweet-result?id=$id&lang=en&token=$token"
+```
+
+- The status id is the number at the end of the URL (`.../status/<id>`).
+- `token` is not a secret: it is derived from the id, and the endpoint answers
+  without auth.
+- The JSON carries the post itself: `text`, `created_at`, the author
+  (`user.name`, `user.screen_name`), `entities.urls` with the expanded links,
+  `mediaDetails` for video and photo, and a quoted post as `quoted_tweet.text`.
+- Measured 2026-12-08 on three posts from three accounts: three of three read.
+- It serves ONE post. The rest of a thread are separate ids, and a thread
+  unroller is not a substitute: threadreaderapp answered only its generic
+  title when tested.
+
+**oEmbed fallback** (text only, when the CDN refuses):
+
+```bash
+curl -sL "https://publish.x.com/oembed?url=https%3A%2F%2Fx.com%2F<account>%2Fstatus%2F<id>&omit_script=true"
 ```
 
 - `publish.x.com` is the live host. `publish.twitter.com` answers 301 to it,
@@ -131,19 +150,18 @@ curl -s "https://publish.x.com/oembed?url=https%3A%2F%2Fx.com%2F<account>%2Fstat
   instead of as part of the link.
 - The response is application/json: the author name and handle, and an HTML
   blockquote holding the post text and its date. That text is HTML-escaped
-  (`&mdash;` before the author name), so decode entities before quoting.
+  (`&mdash;` before the author name), so decode entities before quoting. It
+  gives text only: no media, no reply thread, no quoted post body.
 
-**What it does not give.** Text only - no media, no reply thread, no quoted
-post body. A post X will not render fails instead of degrading: deleted,
-protected, and age-gated posts answer with an error page and a 4xx rather
-than JSON (deleted verified at 404), so check the status and content type
-before parsing. A bare account URL has no status id to embed - it returns a
-timeline anchor link with no post text, so an account's page still needs
+A post X will not render fails instead of degrading: deleted, protected and
+age-gated posts answer with an error page and a 4xx rather than JSON (deleted
+verified at 404), so check the status and content type before parsing. A bare
+account URL has no status id to embed, so an account's page still needs
 another route.
 
-Verified against public posts of two different accounts. Public nitter
-instances are not a fallback any more: X's cease-and-desist letters took them
-down, and `nitter.net` now serves only an offline notice.
+Public nitter mirrors answered 200 for a post on 2026-12-08 (`nitter.gq`,
+`xitter.gq`), but they come and go (X sent cease-and-desist letters; `nitter.net`
+served only an offline notice) - try the syndication endpoint first.
 
 ---
 
