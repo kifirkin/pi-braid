@@ -92,6 +92,10 @@ const EXCLUSIONS = [
     path: "packages/skills/skills/tunnel-control/SKILL.md",
     reason: "the arm table's dates are derivation provenance: a row is usable only when a reader can see when its facts were read from an install",
   },
+  {
+    path: "packages/core/skills/research/SKILL.md",
+    reason: "observation provenance for the measured X-reading methods: the date tells a reader whether an endpoint that answered still does",
+  },
 ];
 
 /** True when every date token on the line sits inside a path/filename word. */
