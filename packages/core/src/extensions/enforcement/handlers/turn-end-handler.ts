@@ -230,22 +230,19 @@ export async function dispatchTurnEndLoop(
 
   // Context overflow detection
   const msgContent = getMessageContent(event.message);
+  // One extraction for both substring checks: the same filter/map/join/lowercase
+  // chain ran twice, once per word.
+  const msgText = msgContent
+    .filter((c: any) => c?.type === "text")
+    .map((c: any) => c?.text || "")
+    .join(" ")
+    .toLowerCase();
   const isOverflowTurn =
     event.message.role === "assistant" &&
     "stopReason" in event.message &&
     getStopReason(event.message) === "error" &&
-    msgContent
-      .filter((c: any) => c?.type === "text")
-      .map((c: any) => c?.text || "")
-      .join(" ")
-      .toLowerCase()
-      .includes("context") &&
-    msgContent
-      .filter((c: any) => c?.type === "text")
-      .map((c: any) => c?.text || "")
-      .join(" ")
-      .toLowerCase()
-      .includes("overflow");
+    msgText.includes("context") &&
+    msgText.includes("overflow");
 
   if (isOverflowTurn) {
     getState(ctx).overflowRecently = getState(ctx).currentTurn;
@@ -319,31 +316,8 @@ export async function dispatchTurnEndLoop(
     getState(ctx).turnHistory.delete(oldest);
   }
 
-  // Redundancy detection
-  if (actualTools.some((t: string) => ["edit", "write"].includes(t))) {
-    const tac: TurnAnalysisContext = {
-      pi,
-      ctx,
-      state: getState(ctx),
-      event: {
-        role: event.message.role,
-        stopReason: getStopReason(event.message),
-      },
-      actualTools,
-      erroredTools,
-      hadErrors,
-      knownFiles,
-      enforcementSignals,
-      sendWhisper: (msg) => sendEnforcementWhisper(pi, ctx, msg),
-      loadFileContent,
-    };
-    if (!isBurst) {
-      await detectRedundancySignal(tac);
-    }
-  }
-
-  // L3: Critical signals
-  const prevTurn = getState(ctx).turnHistory.get(getState(ctx).currentTurn - 1);
+  // One analysis context for both readers below: the redundancy pass and the
+  // critical signals were building the same object twice.
   const tac: TurnAnalysisContext = {
     pi,
     ctx,
@@ -360,6 +334,16 @@ export async function dispatchTurnEndLoop(
     sendWhisper: (msg) => sendEnforcementWhisper(pi, ctx, msg),
     loadFileContent,
   };
+
+  // Redundancy detection
+  if (actualTools.some((t: string) => ["edit", "write"].includes(t))) {
+    if (!isBurst) {
+      await detectRedundancySignal(tac);
+    }
+  }
+
+  // L3: Critical signals
+  const prevTurn = getState(ctx).turnHistory.get(getState(ctx).currentTurn - 1);
   handleCriticalSignals(tac, prevTurn, turnState, getNudgeManager(ctx), validateTurn);
 
   // Orphan thought chain detection
