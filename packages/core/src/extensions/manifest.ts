@@ -141,7 +141,6 @@ export const MANIFEST: ManifestEntry[] = [
   {
     id: "workspace-snapshot",
     fn: workspaceSnapshotFn,
-    alwaysOn: true,
     desc: "workspace_snapshot tool - capture/list/diff/restore file snapshots",
   },
 
@@ -231,7 +230,6 @@ export const MANIFEST: ManifestEntry[] = [
     desc: "Session metrics tools",
     module: "heartbeat",
   },
-
   {
     id: "timer",
     fn: timerFn,
@@ -301,7 +299,7 @@ export const MANIFEST: ManifestEntry[] = [
   {
     id: "codemode",
     fn: coreCodemodeFn,
-    disabledByDefault: true,
+    alwaysOn: true,
     desc: "Activates pi's codemode tool; with it on, braid's cold tools carry exposure \"codemode\" (script-callable, not declared)",
   },
 
