@@ -311,7 +311,6 @@ export function clearSessionTimers(sessionId: string): number {
 
 // Fire Handlers (via shared bus)
 // We import the shared bus to bridge timer fires -> heartbeat surfacing
-import { emitTimerReminder } from "../../../lib/events/timer-bus.js";
 import {
   TURN_END,
   TOOL_CALL,
@@ -427,8 +426,6 @@ function fireTimer(timer: StoredTimer, pi: ExtensionAPI, ctx?: unknown): void {
     log.info(`[timer] fire suppressed — timer cancelled before delivery: ${timer.id}`);
     return;
   }
-  emitTimerReminder(timer); // -> heartbeat bus -> agent reminder on next tick
-
   log.info(`[timer] fired: ${timer.id} (session=${timer.sessionId}) - ${timer.reason}`);
 
   // Recurring timers (intervalMs set) are NOT removed from disk on fire —

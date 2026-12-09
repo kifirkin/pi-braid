@@ -134,7 +134,6 @@ code with no ctx threading.
 | `context-manager/handlers/shared.ts:125`   | `_fallbackActive`        | Process-global mirror; same single-session-per-process justification.                                   |
 | `lib/detection/degradation-detector.ts:63` | `_global`                | Legacy fallback for tool handlers without ctx.                                                          |
 | `lib/detection/topic-drift-detector.ts:66` | `_ctx`                   | Cached ctx for sync access; `setCriticCtx` is the injection API.                                        |
-| `lib/events/timer-bus.ts:22`               | `pendingReminders`       | Timer-reminder queue.                                                                                   |
 | `lib/ai/llm-call.ts:78`                    | `rateLimitCooldownUntil` | Rate-limit timestamp.                                                                                   |
 
 ### F. Mutable config values (tunable parameters, intentionally exported)

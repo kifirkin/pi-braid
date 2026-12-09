@@ -47,8 +47,6 @@ const { tryWhisper, _resetForTests, _snapshot, beginTurn, WHISPER_CAPS } =
   await import("../../../dist/lib/enforcement/turn-dedup.js");
 const { sendTrackedMessage, clearAllBuckets } =
   await import("../../../dist/lib/utils/injection-tracker.js");
-const { emitTimerReminder, drainTimerReminders, onTimerReminder } =
-  await import("../../../dist/lib/events/timer-bus.js");
 
 // ── Re-derive priorityFromSource (must match src/lib/utils/injection-tracker.ts) ──
 
@@ -266,27 +264,5 @@ describe("Timer fire end-to-end through sendTrackedMessage", () => {
 
     const timerSent = pi.sent.filter((m) => m.params.customType === "timer");
     assert.equal(timerSent.length, 2, "only 2 timer fires reach (3rd is per-source capped)");
-  });
-});
-
-// ── Backup channel: timer-bus -> heartbeat-scheduler ───────────────────────
-
-describe("Timer bus backup channel", () => {
-  it("emitTimerReminder pushes; drainTimerReminders reads once", () => {
-    const t = { id: "t1", firesAt: Date.now(), reason: "test" };
-    emitTimerReminder(t);
-    const drained = drainTimerReminders();
-    assert.equal(drained.length, 1);
-    assert.equal(drained[0].timer.id, "t1");
-    assert.equal(drainTimerReminders().length, 0, "drain is one-shot");
-  });
-
-  it("onTimerReminder fires synchronously (used by heartbeat-scheduler)", () => {
-    const seen = [];
-    const unsub = onTimerReminder((r) => seen.push(r));
-    emitTimerReminder({ id: "x", firesAt: 0, reason: "x" });
-    emitTimerReminder({ id: "y", firesAt: 0, reason: "y" });
-    assert.equal(seen.length, 2);
-    unsub();
   });
 });

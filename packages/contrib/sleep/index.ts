@@ -11,7 +11,7 @@
  *
  * Implementation: blocks the tool's returned promise by awaiting a delayed
  * resolve, which pauses the agent until the delay elapses. The agent resumes
- * naturally when the promise resolves — no steer or timer-bus needed.
+ * naturally when the promise resolves — no steer or timer plumbing needed.
  */
 
 import type {

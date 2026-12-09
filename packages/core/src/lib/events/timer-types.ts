@@ -1,7 +1,7 @@
 /**
  * Timer Types - shared type definitions for the timer event system.
  *
- * Lives in lib/ so lib/events/timer-bus.ts can import the types without
+ * Lives in lib/ so the event modules can import the types without
  * creating a lib->extensions dependency.
  */
 
