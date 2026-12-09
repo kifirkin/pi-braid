@@ -65,9 +65,12 @@ async function recordToMemory(
     const atomicSOP = toolSeq; // Already the atomic-level SOP
 
     // Review-before-write: the recorded solution template is a dead field
-    // (`Outcome: success`), so the gate repairs it from the task — the task
-    // is the signal. Exact/near duplicates of a recent same-project episode
-    // are skipped instead of written again.
+    // (`Outcome: success`) on purpose. The gate owns what a solution may be:
+    // it repairs this one from the run's tool sequence (and rejects a run
+    // with too few tools), then skips exact/near duplicates of a recent
+    // same-project episode instead of writing them again. The task is the
+    // signal a reader gets, and the recall labels a tool-sequence solution
+    // `Steps` rather than `Solution` (solutionLabel, episodes.ts).
     const gate = applyWriteGateLogged(getMemoryWriteGateConfig(), {
       site: "finalize",
       task: summary,
