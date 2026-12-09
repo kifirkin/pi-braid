@@ -175,10 +175,24 @@ export function retrieveEpisodes(
       };
     })
     .filter((s) => s.score > 0.1)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit);
+    .sort((a, b) => b.score - a.score);
 
-  return scored.map((s) => {
+  // One entry per content, then the limit: two rows that say the same thing
+  // are one answer, and a store that has carried copies (the stock held 39 of
+  // one entry on 2026-12-09) would otherwise spend every slot of a top-3 on the
+  // same episode and hide the three that differ. Order is kept, so the first
+  // copy of a group is the one scored highest.
+  const seen = new Set<string>();
+  const chosen: typeof scored = [];
+  for (const candidate of scored) {
+    const key = `${candidate.ep.task.trim().toLowerCase()}\u0000${candidate.ep.solution.trim().toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    chosen.push(candidate);
+    if (chosen.length >= limit) break;
+  }
+
+  return chosen.map((s) => {
     const ageHours = (Date.now() - s.ep.timestamp) / 3600000;
     const memoryConfidence = Math.max(0.1, 1 - ageHours / 504);
     return { ...s.ep, similarity: s.score, memoryConfidence };
