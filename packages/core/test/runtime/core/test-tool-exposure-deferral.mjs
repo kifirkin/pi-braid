@@ -143,14 +143,24 @@ const PI_BUILTINS = ["read", "bash", "powershell", "edit", "write", "grep", "fin
 const PI_DEFAULT_BUILTINS = ["read", "bash", "edit", "write"];
 
 /**
- * What a fresh, un-narrowed session has to hold: builtins by pi's default,
- * every extension tool that activates on registration, and (the guard's own
- * claim) the discovery tool.
+ * Whether pi leaves a tool out of the model's declaration at birth: `deferred`
+ * tools wait for tool_search, `codemode` tools are reached from a script.
+ * Either way the tool is registered and callable, and not active unasked.
  */
-function expectedBootSet(registered) {
+function undeclaredAtBirth(tool) {
+  return tool.exposure === "deferred" || tool.exposure === "codemode";
+}
+
+/**
+ * What a fresh, un-narrowed session has to hold: builtins by pi's default,
+ * every extension tool that activates on registration (pi leaves nothing else
+ * undeclared at birth), and (the guard's own claim) the discovery tool.
+ */
+function expectedBootSet(registered, tools) {
+  const undeclared = new Set(tools.filter(undeclaredAtBirth).map((tool) => tool.name));
   return registered.filter(
     (name) =>
-      DEFERRED_TOOLS.includes(name) === false &&
+      !undeclared.has(name) &&
       (!PI_BUILTINS.includes(name) || PI_DEFAULT_BUILTINS.includes(name)),
   );
 }
@@ -266,6 +276,12 @@ await test("the deferred inventory is registered, undeclared, and exactly the li
       `${name} is deferred, so it must not be active (and therefore not declared)`,
     );
   }
+  // The born-set helper reads both undeclared kinds. The rung is on by
+  // default, so a codemode-exposed tool is there to exercise the second.
+  assert.ok(
+    boot.tools.some((t) => t.exposure === "codemode"),
+    "a tool is script-only at birth, so the born-set helper's codemode branch is exercised",
+  );
   console.log(`   deferred ${deferred.length}, registered ${boot.registered.length}`);
 });
 
@@ -284,7 +300,7 @@ await test("a fresh session carries the discovery tool (the guard activated it)"
     boot.active.includes(DISCOVERY_TOOL),
     `${DISCOVERY_TOOL} must be active or no deferred tool is reachable`,
   );
-  assertSameSet(boot.active, expectedBootSet(boot.registered), "born set");
+  assertSameSet(boot.active, expectedBootSet(boot.registered, boot.tools), "born set");
 });
 
 await test("the guard is additive when the tool is missing", async () => {
@@ -314,12 +330,19 @@ await test("the guard is a no-op when the tool is already active", async () => {
 });
 
 await test("the guard writes nothing when the registry does not hold the tool", async () => {
-  const { session, active, registered } = await buildSession({ withContrib: false, withToolSearch: false });
+  const { session, active, registered, tools } = await buildSession({
+    withContrib: false,
+    withToolSearch: false,
+  });
   assert.ok(!registered.includes(DISCOVERY_TOOL), "precondition: the registry lacks it");
 
   const added = ensureDiscoveryTool(sessionApi(session));
   assert.deepEqual(added, [], "no unknown name is injected");
-  assertSameSet(active, expectedBootSet(registered), "born set without the tool-search extension");
+  assertSameSet(
+    active,
+    expectedBootSet(registered, tools),
+    "born set without the tool-search extension",
+  );
   assert.ok(!session.getActiveToolNames().includes(DISCOVERY_TOOL), "still absent");
 });
 

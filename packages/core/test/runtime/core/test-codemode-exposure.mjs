@@ -13,9 +13,9 @@
  *   not hand it (the guard is absent or its list is short).
  *
  * WHAT THIS GATES:
- *   - the switch off leaves today's surface: every flagged tool is `direct`,
- *     active and declared, and codemode is not active;
- *   - the switch on flips exactly those tools to `codemode` exposure, activates
+ *   - the baseline without the rung leaves the six declared: every flagged
+ *     tool is `direct`, active and declared, and no codemode tool is loaded;
+ *   - the rung on flips exactly those tools to `codemode` exposure, activates
  *     the sandbox tool, and removes the six declarations and prompt rows -
  *     with the byte ledger shown and asserted, not asserted from memory;
  *   - a script reaches each flipped tool once, and the nested-call record
@@ -117,12 +117,15 @@ const CLOSED_CALLS = [
   { name: "orchestrate", input: { action: "verify-and-merge", workerId: "w1" } },
 ];
 
-// The switch, as the operator sets it: the module list, with codemode added
-// or absent. Listing the defaults explicitly makes both states independent of
-// whatever settings the machine carries.
+// The switch, as the operator sets it: the default module list (the policy's
+// surface - codemode is always-on, so it is in it), and the same list with the
+// rung removed for the baseline the byte ledger needs. Listing the defaults
+// explicitly makes both states independent of whatever settings the machine
+// carries. The baseline build also leaves pi's codemode extension unloaded:
+// an install without it has no sandbox for the rung to activate.
 const DEFAULT_IDS = manifest.getDefaultEnabledIds();
-const MODULES_OFF = DEFAULT_IDS.join(",");
-const MODULES_ON = [...DEFAULT_IDS, "+codemode"].join(",");
+const MODULES_WITHOUT_RUNG = DEFAULT_IDS.filter((id) => id !== "codemode").join(",");
+const MODULES_DEFAULT = DEFAULT_IDS.join(",");
 
 /** A stand-in for the owner channel's tool family (not installed here). */
 const telegramStub = {
@@ -159,7 +162,7 @@ const promptRecorder = {
   },
 };
 
-async function buildSession(modules, { activateGrep = false } = {}) {
+async function buildSession(modules, { activateGrep = false, withCodemodeTool = true } = {}) {
   process.env.BRAID_MODULES = modules;
   const cwd = mkdtempSync(join(tmpdir(), "codemode-cwd-"));
   mkdirSync(join(cwd, "src"), { recursive: true });
@@ -187,7 +190,7 @@ async function buildSession(modules, { activateGrep = false } = {}) {
       join(REPO_DIST, "index.js"),
       CONTRIB_ENTRY,
       "builtin:tool-search",
-      "builtin:codemode",
+      ...(withCodemodeTool ? ["builtin:codemode"] : []),
     ],
   });
   await loader.reload();
@@ -253,13 +256,16 @@ async function settle(session, label) {
 
 const MANIFEST_ALWAYS = manifest.MANIFEST.filter((entry) => entry.alwaysOn).map((entry) => entry.id);
 
-const off = await buildSession(MODULES_OFF, { activateGrep: true });
+const off = await buildSession(MODULES_WITHOUT_RUNG, {
+  activateGrep: true,
+  withCodemodeTool: false,
+});
 await settle(off.session, "off");
 const offTools = new Map(off.session.getAllTools().map((tool) => [tool.name, tool]));
 const offDeclared = new Map(off.session.agent.state.tools.map((tool) => [tool.name, tool]));
 const offPrompt = prompts[prompts.length - 1] ?? "";
 
-await check("module off: the six tools are declared, active, and codemode stays inactive", () => {
+await check("without the rung: the six tools are declared and active", () => {
   assert.ok(offPrompt.length > 1000, "the prompt was assembled");
   for (const name of FLIPPED) {
     const tool = offTools.get(name);
@@ -271,17 +277,12 @@ await check("module off: the six tools are declared, active, and codemode stays 
       assert.ok(promptRow(offPrompt, name).length > 0, `${name} has a prompt row`);
     }
   }
-  const codemode = offTools.get("codemode");
-  assert.equal(codemode?.exposure, "model-only", "codemode is registered undeclared");
-  assert.ok(
-    !off.session.getActiveToolNames().includes("codemode"),
-    "codemode is not active while its module is off",
-  );
-  assert.ok(!MANIFEST_ALWAYS.includes("codemode"), "sanity: the switch is not always-on");
+  assert.equal(offTools.get("codemode"), undefined, "pi's codemode tool is not loaded here");
+  assert.ok(MANIFEST_ALWAYS.includes("codemode"), "sanity: the rung is always-on");
   console.log(
-    `\n  revert (codemode off): ${FLIPPED.length} tools declared again ` +
+    `\n  baseline (no rung): ${FLIPPED.length} tools declared ` +
       `(active ${off.session.getActiveToolNames().length}, callable ${off.session.getCallableToolNames().length}, ` +
-      `codemode ${off.session.getActiveToolNames().includes("codemode") ? "active" : "inactive"})`,
+      `codemode ${off.session.getActiveToolNames().includes("codemode") ? "active" : "absent"})`,
   );
   assert.ok(MANIFEST_ALWAYS.includes("codemode-guard"), "sanity: the guard is always-on");
 });
@@ -289,7 +290,10 @@ await check("module off: the six tools are declared, active, and codemode stays 
 await check("two builds of one state declare the same bytes", async () => {
   // Determinism is part of the method: a number the owner recomputes has to
   // reproduce, and a session-dependent declaration would move every total.
-  const again = await buildSession(MODULES_OFF, { activateGrep: true });
+  const again = await buildSession(MODULES_WITHOUT_RUNG, {
+    activateGrep: true,
+    withCodemodeTool: false,
+  });
   await settle(again.session, "off-again");
   const againDeclared = new Map(again.session.agent.state.tools.map((tool) => [tool.name, tool]));
 
@@ -307,7 +311,7 @@ await check("two builds of one state declare the same bytes", async () => {
 
 // ── state on: the rung ───────────────────────────────────────────────────────
 
-const on = await buildSession(MODULES_ON, { activateGrep: true });
+const on = await buildSession(MODULES_DEFAULT, { activateGrep: true });
 await settle(on.session, "on");
 const onTools = new Map(on.session.getAllTools().map((tool) => [tool.name, tool]));
 const onDeclared = new Map(on.session.agent.state.tools.map((tool) => [tool.name, tool]));
@@ -403,7 +407,7 @@ await check("module on: the byte ledger accounts for the whole delta", () => {
  * script.
  */
 async function scriptScenario(script, callId) {
-  const { session, cwd } = await buildSession(MODULES_ON, { activateGrep: true });
+  const { session, cwd } = await buildSession(MODULES_DEFAULT, { activateGrep: true });
   fauxCore.setResponses([
     fauxAssistantMessage([fauxToolCall("codemode", { code: script }, { id: callId })], {
       stopReason: "toolUse",

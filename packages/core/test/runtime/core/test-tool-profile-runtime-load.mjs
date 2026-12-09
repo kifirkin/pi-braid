@@ -96,20 +96,23 @@ const PI_BUILTINS = ["read", "bash", "powershell", "edit", "write", "grep", "fin
 const PI_DEFAULT_BUILTINS = ["read", "bash", "edit", "write"];
 
 /**
- * The tools braid registers deferred. pi does not activate those on
- * registration, so their absence from the born set is the intended state, not
- * a narrowing: `test-tool-exposure-deferral.mjs` asserts that inventory and the
- * discovery path back to it.
+ * The tools pi leaves out of the model's declaration at birth: `deferred` ones
+ * wait for tool_search, `codemode` ones are reached from a script. They are
+ * registered and callable, and never active unasked, so their absence from the
+ * born set is the intended state, not a narrowing: `test-tool-exposure-deferral.mjs`
+ * asserts the deferred inventory and the discovery path back to it.
  */
-function deferredNames(tools) {
-  return tools.filter((tool) => tool.exposure === "deferred").map((tool) => tool.name);
+function undeclaredAtBirth(tools) {
+  return tools
+    .filter((tool) => tool.exposure === "deferred" || tool.exposure === "codemode")
+    .map((tool) => tool.name);
 }
 
-/** What a fresh session has to hold: builtins by pi's default, extensions all but the deferred. */
-function expectedBornSet(registered, deferred) {
+/** What a fresh session has to hold: builtins by pi's default, extensions all but the undeclared. */
+function expectedBornSet(registered, undeclared) {
   return registered.filter(
     (name) =>
-      !deferred.includes(name) &&
+      !undeclared.includes(name) &&
       (!PI_BUILTINS.includes(name) || PI_DEFAULT_BUILTINS.includes(name)),
   );
 }
@@ -215,9 +218,15 @@ await test("a fresh session comes up un-narrowed: every extension tool is active
   console.log(`   registered ${registered.length}, active ${active.length}`);
   const missing = DISPATCH_TOOLS.filter((name) => !registered.includes(name));
   assert.deepEqual(missing, [], `the dispatch tools are registered (missing: ${missing.join(", ")})`);
+  // The born-set helper reads both undeclared kinds. The rung is on by
+  // default, so a codemode-exposed tool is there to exercise the second.
+  assert.ok(
+    tools.some((tool) => tool.exposure === "codemode"),
+    "a tool is script-only at birth, so the born-set helper's codemode branch is exercised",
+  );
   assertSameSet(
     active,
-    expectedBornSet(registered, deferredNames(tools)),
+    expectedBornSet(registered, undeclaredAtBirth(tools)),
     "core-only runtime",
   );
 });
@@ -229,7 +238,7 @@ await test("the full install comes up un-narrowed too (contrib loads after core)
   console.log(`   registered ${registered.length}, active ${active.length}`);
   assertSameSet(
     active,
-    expectedBornSet(registered, deferredNames(tools)),
+    expectedBornSet(registered, undeclaredAtBirth(tools)),
     "core+contrib runtime",
   );
 });
@@ -269,7 +278,7 @@ await test("a fresh session does not inherit the profile the last one asked for"
   const { active, registered, tools } = await buildSession({ withContrib: true });
   assertSameSet(
     active,
-    expectedBornSet(registered, deferredNames(tools)),
+    expectedBornSet(registered, undeclaredAtBirth(tools)),
     "second session, same process",
   );
 });
