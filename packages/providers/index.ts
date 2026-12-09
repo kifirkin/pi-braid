@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createProvider } from "@earendil-works/pi-ai";
 // pi-ai re-exported typebox's `Type` until 1.5.0 and no longer does, so the
@@ -64,7 +66,12 @@ import {
 } from "./ring-health.js";
 import { readRouteState, recordDeath, recordProbe } from "./route-state.js";
 import { readRotationCensus, recordRotation } from "./rotation-census.js";
-import { registerAutoRouter, type RouteHealthSnapshot } from "./virtual-router";
+import {
+  registerAutoRouter,
+  scopeProblem,
+  type RouteHealthSnapshot,
+} from "./virtual-router";
+import { piAgentDir } from "./state-paths";
 import { providerLog, setProvidersLogSink } from "./log";
 import {
   createOutageWatch,
@@ -307,6 +314,33 @@ async function loadBuiltinProviderCatalog(): Promise<Map<string, Provider>> {
   const { builtinProviders } =
     await import("@earendil-works/pi-ai/providers/all");
   return new Map(builtinProviders().map((provider) => [provider.id, provider]));
+}
+
+/**
+ * The `enabledModels` list pi selects and cycles within, read from the agent
+ * directory pi itself resolves (PI_CODING_AGENT_DIR is honoured, so a harness
+ * is judged against the list it gave pi). Undefined when unset or unreadable:
+ * no list is nothing to be outside of.
+ */
+function readEnabledModels(): string[] | undefined {
+  const dir = piAgentDir();
+  if (!dir) return undefined;
+  try {
+    const parsed = JSON.parse(
+      readFileSync(join(dir, "settings.json"), "utf-8"),
+    ) as {
+      enabledModels?: unknown;
+    };
+    const raw = parsed?.enabledModels;
+    if (!Array.isArray(raw)) return undefined;
+    const patterns = raw.filter(
+      (entry): entry is string =>
+        typeof entry === "string" && entry.trim() !== "",
+    );
+    return patterns.length > 0 ? patterns : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // rotation glue
@@ -947,6 +981,24 @@ export default async function (pi: ExtensionAPI) {
     }
     for (const diagnostic of outputCeilingDiagnostics) {
       providerLog("warn", "providers/routes", diagnostic);
+    }
+    // What the session is actually running on, against the list the owner set.
+    // pi selects outside that list without a refusal on a boot fallback or a
+    // resume, so this is the only place the two are compared at once.
+    const running = _ctx?.model;
+    if (running) {
+      const outside = scopeProblem(
+        running.provider,
+        running.id,
+        readEnabledModels(),
+      );
+      if (outside) {
+        providerLog(
+          "warn",
+          "providers/scope",
+          `[pi-braid-providers] this session runs ${outside}; pi can select outside that list on a boot or a resume without refusing, so /model is the way back`,
+        );
+      }
     }
   });
   pi.on("session_shutdown", (_event, _ctx) => {

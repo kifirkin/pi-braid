@@ -1079,6 +1079,49 @@ async function run() {
       );
     }
 
+    // 8. The session scope: the readout that says a running model is outside
+    //    the owner's enabled list, which pi itself never refuses.
+    {
+      const inside = [
+        [
+          "opencode-go",
+          "subq-savant-1.4-free",
+          ["opencode-go/subq-savant-1.4-free"],
+        ],
+        ["opencode-go", "subq-savant-1.4-free", ["subq-savant-1.4-free"]],
+        ["opencode-go", "subq-savant-1.4-free", ["opencode-go/*"]],
+        ["agent-zero", "minimax-m4", []],
+        ["agent-zero", "minimax-m4", undefined],
+      ];
+      for (const [provider, id, patterns] of inside) {
+        check(
+          `in scope: ${provider}/${id} against ${JSON.stringify(patterns)}`,
+          vr.scopeProblem(provider, id, patterns) === null,
+          String(vr.scopeProblem(provider, id, patterns)),
+        );
+      }
+      const outside = vr.scopeProblem("commandcode", "claude-sonnet-5-5", [
+        "opencode-go/subq-savant-1.4-free",
+        "commandcode/subquadratic/subq-savant-1.4",
+      ]);
+      check(
+        "outside the list: the message names the model and the list",
+        typeof outside === "string" &&
+          outside.includes("commandcode/claude-sonnet-5-5") &&
+          outside.includes("opencode-go/subq-savant-1.4-free"),
+        String(outside),
+      );
+      check(
+        "a `?` glob is a single character, not any run",
+        vr.scopeProblem("agent-zero", "minimax-m4", ["agent-zero/glm-?"]) !==
+          null &&
+          vr.scopeProblem("agent-zero", "glm-5", ["agent-zero/glm-?"]) === null,
+        JSON.stringify(
+          vr.scopeProblem("agent-zero", "minimax-m4", ["agent-zero/glm-?"]),
+        ),
+      );
+    }
+
     console.log(`\n${total - failures}/${total} checks passed`);
     if (failures > 0) process.exit(1);
   } finally {
