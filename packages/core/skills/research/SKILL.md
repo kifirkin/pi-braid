@@ -129,8 +129,8 @@ curl -s "https://cdn.syndication.twimg.com/tweet-result?id=$id&lang=en&token=$to
 - `token` is not a secret: it is derived from the id, and the endpoint answers
   without auth.
 - The JSON carries the post itself: `text`, `created_at`, the author
-  (`user.name`, `user.screen_name`), `entities.urls` with the expanded links,
-  `mediaDetails` for video and photo, and a quoted post as `quoted_tweet.text`.
+  (`user.name`, `user.screen_name`), `entities.urls` with the expanded links, the
+  media items when the post has them, and a quoted post as `quoted_tweet.text`.
 - Measured 2026-12-08 on three posts from three accounts: three of three read.
 - It serves ONE post. The rest of a thread are separate ids, and a thread
   unroller is not a substitute: threadreaderapp answered only its generic
