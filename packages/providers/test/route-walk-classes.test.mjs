@@ -984,8 +984,11 @@ async function run() {
       );
       check(
         "capacity: a plain 429 is still none, so the carve-out is not widened by the pattern",
-        rl.classifyFailure("429 Too Many Requests - rate limit exceeded").class === "none",
-        JSON.stringify(rl.classifyFailure("429 Too Many Requests - rate limit exceeded")),
+        rl.classifyFailure("429 Too Many Requests - rate limit exceeded")
+          .class === "none",
+        JSON.stringify(
+          rl.classifyFailure("429 Too Many Requests - rate limit exceeded"),
+        ),
       );
       check(
         "capacity: the cell's refusal classifies capacity, with and without a status prefix",

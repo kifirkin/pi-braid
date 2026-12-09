@@ -236,9 +236,17 @@ test("a temporarily unavailable backend is made retryable by the marker", () => 
     false,
     "the raw wording is not in pi's retry vocabulary: this is the loop ending",
   );
-  const result = mod.handleMessageEnd({ message: unavailableMessage(UNAVAILABLE_TEXT) });
-  assert.ok(result, "a temporarily unavailable backend must return a replacement message");
-  assert.equal(result.message.errorMessage, `${UNAVAILABLE_TEXT}${mod.UNAVAILABLE_RETRY_MARKER}`);
+  const result = mod.handleMessageEnd({
+    message: unavailableMessage(UNAVAILABLE_TEXT),
+  });
+  assert.ok(
+    result,
+    "a temporarily unavailable backend must return a replacement message",
+  );
+  assert.equal(
+    result.message.errorMessage,
+    `${UNAVAILABLE_TEXT}${mod.UNAVAILABLE_RETRY_MARKER}`,
+  );
   assert.equal(
     isRetryableAssistantError(result.message),
     true,
@@ -247,15 +255,34 @@ test("a temporarily unavailable backend is made retryable by the marker", () => 
 });
 
 test("the backend-unavailable marker is kept when the rotation walk has nowhere to move", () => {
-  const hooks = { rotation: { noteWafBlock: () => false, onRingExhausted: () => null } };
-  const result = mod.handleMessageEnd({ message: unavailableMessage(UNAVAILABLE_TEXT) }, hooks);
+  const hooks = {
+    rotation: { noteWafBlock: () => false, onRingExhausted: () => null },
+  };
+  const result = mod.handleMessageEnd(
+    { message: unavailableMessage(UNAVAILABLE_TEXT) },
+    hooks,
+  );
   assert.ok(result);
   assert.equal(isRetryableAssistantError(result.message), true);
-  assert.match(result.message.errorMessage, /backend is temporarily unavailable/u);
+  assert.match(
+    result.message.errorMessage,
+    /backend is temporarily unavailable/u,
+  );
 });
 
 test("a walk that engages a route keeps the walk's own marker", () => {
-  const hooks = { rotation: { noteWafBlock: () => false, onRingExhausted: () => mod.SHAPE_RETRY_MARKER } };
-  const result = mod.handleMessageEnd({ message: unavailableMessage(UNAVAILABLE_TEXT) }, hooks);
-  assert.equal(result.message.errorMessage, `${UNAVAILABLE_TEXT}${mod.SHAPE_RETRY_MARKER}`);
+  const hooks = {
+    rotation: {
+      noteWafBlock: () => false,
+      onRingExhausted: () => mod.SHAPE_RETRY_MARKER,
+    },
+  };
+  const result = mod.handleMessageEnd(
+    { message: unavailableMessage(UNAVAILABLE_TEXT) },
+    hooks,
+  );
+  assert.equal(
+    result.message.errorMessage,
+    `${UNAVAILABLE_TEXT}${mod.SHAPE_RETRY_MARKER}`,
+  );
 });

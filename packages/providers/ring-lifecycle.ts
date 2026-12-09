@@ -2558,7 +2558,10 @@ export function handleMessageEnd(
   // route may serve the same model id; a walk with nowhere to move, or no
   // engine at all, still leaves a turn worth retrying, so the marker goes on and
   // pi-core's own retry bound is what stops the ladder.
-  if ((failure.class === "none" || failure.class === "transport") && isBackendUnavailable(errText)) {
+  if (
+    (failure.class === "none" || failure.class === "transport") &&
+    isBackendUnavailable(errText)
+  ) {
     const retry = () =>
       canReclassifyForTurnRetry(errText)
         ? {
@@ -2570,7 +2573,8 @@ export function handleMessageEnd(
         : undefined;
     if (!hooks?.rotation) return retry();
     const walked = consultWalk(hooks.rotation);
-    if (walked instanceof Promise) return walked.then((result) => result ?? retry());
+    if (walked instanceof Promise)
+      return walked.then((result) => result ?? retry());
     return walked ?? retry();
   }
 
