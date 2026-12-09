@@ -179,7 +179,7 @@ export function retrieveEpisodes(
 
   // One entry per content, then the limit: two rows that say the same thing
   // are one answer, and a store that has carried copies (the stock held 39 of
-  // one entry on 2026-12-09) would otherwise spend every slot of a top-3 on the
+  // one entry) would otherwise spend every slot of a top-3 on the
   // same episode and hide the three that differ. Order is kept, so the first
   // copy of a group is the one scored highest.
   const seen = new Set<string>();

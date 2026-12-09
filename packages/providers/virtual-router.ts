@@ -368,7 +368,7 @@ export function selectRetryRoute(
  *
  * pi uses that list for startup selection and for cycling, but it never refuses
  * a model that a boot or a resume put in place: a resumed session can run a
- * model the owner took off the list, and on 2026-12-08 a seat ran one for hours
+ * model the owner took off the list, and a seat ran one for hours
  * with nothing saying so. This is the readout, not a policy - braid cannot
  * change pi's selection, so it says what it sees. A pattern matches the way pi's
  * own scope does: against `provider/id` and against the bare id, exact or as a
