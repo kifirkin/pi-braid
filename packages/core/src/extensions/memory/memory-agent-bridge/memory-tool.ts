@@ -9,6 +9,7 @@
 
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
+import type { Static } from "typebox";
 import type { AgentToolResult, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type {
   CognitiveMemory,
@@ -86,7 +87,7 @@ function relevanceReason(r: {
   if (r.memory.utility > 0.7) parts.push("high-utility");
   if (
     r.currentProject &&
-    r.memory.tags.some((t) => t.includes(deriveProjectId(r.currentProject!)))
+    r.memory.tags.some((t) => t.includes(deriveProjectIdFromCwd(r.currentProject!)))
   ) {
     parts.push("same-project");
   }
@@ -96,14 +97,6 @@ function relevanceReason(r: {
   }
   if (r.memory.tags.length > 0) parts.push(`tagged:${r.memory.tags.slice(0, 2).join(",")}`);
   return parts.join(", ");
-}
-
-/**
- * Project identifier from cwd, e.g. /foo/bar/baz -> "bar/baz".
- * Delegates to shared deriveProjectIdFromCwd in past-insights.ts.
- */
-function deriveProjectId(cwd: string): string {
-  return deriveProjectIdFromCwd(cwd);
 }
 
 /** Returns the three-memory-stores state, or null if unavailable. */
@@ -140,143 +133,127 @@ export function createMemoryTool(
   initPromise: Promise<void> | null,
   recordMemoryToolCall: (ctx: ExtensionContext | undefined, tool: string) => void,
 ): MemoryToolDesc {
+  const parameters = Type.Object({
+    action: StringEnum(
+      [
+        // recall (semantic memory)
+        "recall_search",
+        "recall_list",
+        "recall_get",
+        // episodes (episodic case-based memory)
+        "episodes_search",
+        "episodes_list",
+        "episodes_add",
+        // heuristics (procedural rules)
+        "heuristics_list",
+        "heuristics_add",
+        "heuristics_evolve",
+      ],
+      {
+        description:
+          "Action: recall_search/list/get, episodes_search/list/add, heuristics_list/add/evolve",
+      },
+    ),
+
+    // recall_search params
+    query: Type.Optional(
+      Type.String({ description: "What to search for (recall_search, episodes_search)" }),
+    ),
+    memoryType: Type.Optional(
+      StringEnum(
+        [
+          "insight",
+          "pattern",
+          "preference",
+          "goal",
+          "error",
+          "episodic",
+          "semantic",
+          "procedural",
+          "all",
+        ],
+        { description: "Memory type filter (recall_search)" },
+      ),
+    ),
+    tags: Type.Optional(Type.Array(Type.String(), { description: "Tag filter (recall_search)" })),
+    projectScope: Type.Optional(
+      StringEnum(["current", "all"], {
+        description:
+          "Project scope: 'current' (default) = this project only, 'all' = all projects.",
+      }),
+    ),
+    since: Type.Optional(
+      Type.String({
+        description: "ISO-8601 or relative (e.g. '7d'); only memories stored after this time.",
+      }),
+    ),
+    until: Type.Optional(
+      Type.String({
+        description: "ISO-8601 or relative (e.g. '7d'); only memories stored before this time.",
+      }),
+    ),
+
+    // recall_list params
+    full: Type.Optional(
+      Type.Boolean({ description: "Show full details including timestamps (recall_list)" }),
+    ),
+
+    // recall_get params
+    id: Type.Optional(Type.String({ description: "Memory ID to retrieve (recall_get)" })),
+
+    // common limit
+    limit: Type.Optional(
+      Type.Number({
+        default: 5,
+        description: "Max results (recall_search default 5; recall_list 20; episodes_search 3)",
+      }),
+    ),
+
+    // episodes_add params
+    task: Type.Optional(Type.String({ description: "Task description (episodes_add)" })),
+    solution: Type.Optional(Type.String({ description: "Solution description (episodes_add)" })),
+    outcome: Type.Optional(
+      StringEnum(["success", "failure", "partial"], {
+        description: "Outcome of the task (episodes_add)",
+      }),
+    ),
+
+    // heuristics_list params
+    context: Type.Optional(
+      Type.String({
+        description:
+          "Rule-matching context; if omitted, all prioritized rules return (heuristics_list)",
+      }),
+    ),
+
+    // heuristics_add params
+    condition: Type.Optional(
+      Type.String({ description: "Rule condition pattern (heuristics_add)" }),
+    ),
+    action_text: Type.Optional(
+      Type.String({ description: "Rule action description (heuristics_add)" }),
+    ),
+
+    // heuristics_evolve params
+    rule_id: Type.Optional(Type.String({ description: "Rule ID to evolve (heuristics_evolve)" })),
+    success: Type.Optional(
+      Type.Boolean({
+        description: "Whether the rule application succeeded (heuristics_evolve)",
+      }),
+    ),
+  });
+
   return {
     name: "memory",
     label: "Memory",
     promptSnippet: "Unified memory: recall, episodes, heuristics",
     description:
       "Unified memory: recall_* semantic search, episodes_* case-based history, heuristics_* procedural rules.",
-    parameters: Type.Object({
-      action: StringEnum(
-        [
-          // recall (semantic memory)
-          "recall_search",
-          "recall_list",
-          "recall_get",
-          // episodes (episodic case-based memory)
-          "episodes_search",
-          "episodes_list",
-          "episodes_add",
-          // heuristics (procedural rules)
-          "heuristics_list",
-          "heuristics_add",
-          "heuristics_evolve",
-        ],
-        {
-          description:
-            "Action: recall_search/list/get, episodes_search/list/add, heuristics_list/add/evolve",
-        },
-      ),
+    parameters,
 
-      // recall_search params
-      query: Type.Optional(
-        Type.String({ description: "What to search for (recall_search, episodes_search)" }),
-      ),
-      memoryType: Type.Optional(
-        StringEnum(
-          [
-            "insight",
-            "pattern",
-            "preference",
-            "goal",
-            "error",
-            "episodic",
-            "semantic",
-            "procedural",
-            "all",
-          ],
-          { description: "Memory type filter (recall_search)" },
-        ),
-      ),
-      tags: Type.Optional(Type.Array(Type.String(), { description: "Tag filter (recall_search)" })),
-      projectScope: Type.Optional(
-        StringEnum(["current", "all"], {
-          description:
-            "Project scope: 'current' (default) = this project only, 'all' = all projects.",
-        }),
-      ),
-      since: Type.Optional(
-        Type.String({
-          description: "ISO-8601 or relative (e.g. '7d'); only memories stored after this time.",
-        }),
-      ),
-      until: Type.Optional(
-        Type.String({
-          description: "ISO-8601 or relative (e.g. '7d'); only memories stored before this time.",
-        }),
-      ),
-
-      // recall_list params
-      full: Type.Optional(
-        Type.Boolean({ description: "Show full details including timestamps (recall_list)" }),
-      ),
-
-      // recall_get params
-      id: Type.Optional(Type.String({ description: "Memory ID to retrieve (recall_get)" })),
-
-      // common limit
-      limit: Type.Optional(
-        Type.Number({
-          default: 5,
-          description: "Max results (recall_search default 5; recall_list 20; episodes_search 3)",
-        }),
-      ),
-
-      // episodes_add params
-      task: Type.Optional(Type.String({ description: "Task description (episodes_add)" })),
-      solution: Type.Optional(Type.String({ description: "Solution description (episodes_add)" })),
-      outcome: Type.Optional(
-        StringEnum(["success", "failure", "partial"], {
-          description: "Outcome of the task (episodes_add)",
-        }),
-      ),
-
-      // heuristics_list params
-      context: Type.Optional(
-        Type.String({
-          description:
-            "Rule-matching context; if omitted, all prioritized rules return (heuristics_list)",
-        }),
-      ),
-
-      // heuristics_add params
-      condition: Type.Optional(
-        Type.String({ description: "Rule condition pattern (heuristics_add)" }),
-      ),
-      action_text: Type.Optional(
-        Type.String({ description: "Rule action description (heuristics_add)" }),
-      ),
-
-      // heuristics_evolve params
-      rule_id: Type.Optional(Type.String({ description: "Rule ID to evolve (heuristics_evolve)" })),
-      success: Type.Optional(
-        Type.Boolean({
-          description: "Whether the rule application succeeded (heuristics_evolve)",
-        }),
-      ),
-    }),
     execute: async (
       _toolCallId: string,
-      params: {
-        action?: string;
-        query?: string;
-        memoryType?: string;
-        tags?: string[];
-        projectScope?: string;
-        since?: string;
-        until?: string;
-        full?: boolean;
-        id?: string;
-        limit?: number;
-        task?: string;
-        solution?: string;
-        outcome?: string;
-        context?: string;
-        condition?: string;
-        action_text?: string;
-        rule_id?: string;
-        success?: boolean;
-      },
+      params: Static<typeof parameters>,
       _signal: unknown,
       _onUpdate: unknown,
       ctx: ExtensionContext | undefined,
@@ -303,7 +280,7 @@ export function createMemoryTool(
             const type =
               params.memoryType === "all" ? undefined : (params.memoryType as CognitiveMemoryType);
             const currentProject =
-              typeof ctx?.cwd === "string" ? deriveProjectId(ctx.cwd) : undefined;
+              typeof ctx?.cwd === "string" ? deriveProjectIdFromCwd(ctx.cwd) : undefined;
             let sessionId: string | undefined;
             try {
               sessionId = ctx?.sessionManager?.getSessionId?.();
@@ -374,7 +351,7 @@ export function createMemoryTool(
                   // a recall_search with since=,
                   // until= returned episodes from 2026 (the
                   // filter only applied to the semantic path).
-                  const projectId = deriveProjectId(ctx?.cwd ?? "");
+                  const projectId = deriveProjectIdFromCwd(ctx?.cwd ?? "");
                   const userProjectScope = params.projectScope as "current" | "all" | undefined;
                   // The tool contract says projectScope defaults to
                   // "current": pass the project into retrieveByRUMS unless the
@@ -468,7 +445,7 @@ export function createMemoryTool(
               }
             }
             if (lines.length === 0) {
-              lines.push("No matching memories found. Consider broader trying search.");
+              lines.push("No matching memories found. Consider trying a broader search.");
             }
             return {
               content: [{ type: "text", text: lines.join("\n") }],
@@ -640,7 +617,7 @@ export function createMemoryTool(
               state,
               params.query,
               episodeLimit,
-              deriveProjectId(ctx?.cwd ?? ""),
+              deriveProjectIdFromCwd(ctx?.cwd ?? ""),
             );
             if (episodes.length === 0)
               return textResult("No relevant episodes found. Consider trying broader search.");
@@ -691,7 +668,7 @@ export function createMemoryTool(
             }
             const state = getThreeMem(ctx);
             if (!state) return textResult("Error: three-memory-stores not available");
-            const project = deriveProjectId(ctx?.cwd ?? "");
+            const project = deriveProjectIdFromCwd(ctx?.cwd ?? "");
             // Agent-explicit write: a suppressed candidate is reported with
             // its reason or the id of the episode it duplicates — never a
             // silent drop.
