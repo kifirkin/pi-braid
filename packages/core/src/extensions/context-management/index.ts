@@ -41,6 +41,7 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import type { Static } from "typebox";
 import { createLogger } from "../../lib/core/logger.js";
 import { registerSessionStartHandler, SessionPhase } from "../../lib/state/session-start-queue.js";
 import { readGlobalEnabledTools } from "../../lib/config/per-tool-settings.js";
@@ -305,6 +306,16 @@ function ensureDiscoveryTool(pi: ExtensionAPI): string[] {
   return [DISCOVERY_TOOL];
 }
 
+/**
+ * Result shape of `set_tool_profile`: the payload its text content
+ * serialises, declared so a codemode script receives it as an object.
+ */
+const setToolProfileOutputSchema = Type.Object({
+  profile: Type.String(),
+  activeTools: Type.Number(),
+  tools: Type.Array(Type.String()),
+});
+
 function createSetToolProfileTool(pi: ExtensionAPI): ToolDefinition<any, any, any> {
   return {
     name: "set_tool_profile",
@@ -326,6 +337,7 @@ function createSetToolProfileTool(pi: ExtensionAPI): ToolDefinition<any, any, an
         },
       ),
     }),
+    outputSchema: setToolProfileOutputSchema,
     execute: async (
       _toolCallId: string,
       params: any,
@@ -335,22 +347,22 @@ function createSetToolProfileTool(pi: ExtensionAPI): ToolDefinition<any, any, an
     ) => {
       const profile = params.profile as string;
       const tools = applyProfile(pi, profile);
+      // The text content is this object serialised, and the same object is what
+      // a script receives; the model's text cannot drift from the declaration.
+      const payload: Static<typeof setToolProfileOutputSchema> = {
+        profile,
+        activeTools: tools.length,
+        tools,
+      };
       return {
         content: [
           {
             type: "text" as const,
-            text: JSON.stringify(
-              {
-                profile,
-                activeTools: tools.length,
-                tools,
-              },
-              null,
-              2,
-            ),
+            text: JSON.stringify(payload, null, 2),
           },
         ],
         details: { profile, activeTools: tools.length },
+        structuredContent: payload,
       };
     },
   };
