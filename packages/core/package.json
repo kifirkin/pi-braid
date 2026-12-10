@@ -1,6 +1,6 @@
 {
   "name": "pi-braid",
-  "version": "0.53.8",
+  "version": "0.53.8-main.0",
   "description": "🥨 Braid - Metacognitive extension suite for pi coding agent: Adds memory, plan tracking, structured cognitive signals and completion checks on top of pi core loop, so long sessions keep their context and stop claiming unfinished work.",
   "type": "module",
   "main": "./dist/index.js",
@@ -82,10 +82,10 @@
     "typescript-eslint": "8.59.1"
   },
   "peerDependencies": {
-    "@earendil-works/pi-agent-core": "^1.8.0",
-    "@earendil-works/pi-ai": "^1.8.0",
-    "@earendil-works/pi-coding-agent": "^1.8.0",
-    "@earendil-works/pi-tui": "^1.8.0",
+    "@earendil-works/pi-agent-core": "^1.9.0",
+    "@earendil-works/pi-ai": "^1.9.0",
+    "@earendil-works/pi-coding-agent": "^1.9.0",
+    "@earendil-works/pi-tui": "^1.9.0",
     "typebox": "^1.1.38"
   },
   "keywords": [
