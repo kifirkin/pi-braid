@@ -297,6 +297,12 @@ const EXCLUSIONS = [
     classes: ["owner-path"],
     reason: "fixture tree models an encoded session directory; the user segment is a synthetic label",
   },
+  {
+    path: "packages/providers/test/failure-translation.test.mjs",
+    classes: ["wave-word"],
+    reason:
+      "the mirror-only note explains why a row sits outside ROWS: the sentence is the row's own documentation, and the fixture is the pin that keeps the wording",
+  },
 ];
 
 // ── Exclusion budget ────────────────────────────────────────────────────────
@@ -305,7 +311,7 @@ const EXCLUSIONS = [
 // ratchet: strict mode fails when the list exceeds it. Raising the number is
 // a deliberate edit to this constant, visible in review, never a side effect
 // of adding an entry.
-const EXCLUSION_BUDGET = 24;
+const EXCLUSION_BUDGET = 25;
 
 // ── File collection ──────────────────────────────────────────────────────────────────────
 

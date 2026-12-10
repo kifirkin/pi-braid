@@ -539,7 +539,7 @@
       }
     },
     "pi-braid-providers@1.1.3": {
-      "released_from": "0fea6c250e73fe908af98349857b323b96ca43cc",
+      "released_from": "d575d467f42f9d5a91f6b0affcd2a10334adf8a2",
       "source": "tree",
       "files": {
         "LICENSE": "691e05e7479b039c6b35954e7c58cb26199a27397f1879d25ccfb36bce16f912",
@@ -48429,7 +48429,7 @@
       }
     },
     "pi-braid@0.53.8": {
-      "released_from": "0fea6c250e73fe908af98349857b323b96ca43cc",
+      "released_from": "d575d467f42f9d5a91f6b0affcd2a10334adf8a2",
       "source": "tree",
       "files": {
         "AGENTS.md": "c6846c0552d3c709d9b0fe70db8e33089e9758bf3b201ab2e870ea7ee5b4656b",
