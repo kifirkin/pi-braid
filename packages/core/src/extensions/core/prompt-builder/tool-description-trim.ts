@@ -34,6 +34,8 @@
  * stable across turns after the first trimmed request.
  */
 
+import { DENIED_SCRIPT_TOOLS, DENIED_SCRIPT_TOOL_PREFIXES } from "../codemode/script-contract.js";
+
 /**
  * Curated tools-channel descriptions, 1-2 lines per tool. Keyed by tool
  * name; currently covers @ogulcancelik/pi-herdr (layout/pane/agent).
@@ -72,12 +74,32 @@ function firstSentences(text: string, maxChars: number): string {
 }
 
 /**
+ * Whether a codemode script may call this tool. The rule is the guard's,
+ * read from its own list rather than copied: a name it refuses is the only
+ * kind this trim may rewrite. A tool a script can call carries pi's codemode
+ * line naming what the call resolves to - the declared result shape a script
+ * author reads - so shortening its description would strip that shape.
+ *
+ * Exported because it is the decision the trim turns on: a fixture asserts it
+ * against the guard's own lists, which is a read that reddens when the rule is
+ * removed, unlike an end-to-end call whose tool name the trim never touched.
+ */
+export function scriptCallable(name: string): boolean {
+  return (
+    !DENIED_SCRIPT_TOOLS.includes(name) &&
+    !DENIED_SCRIPT_TOOL_PREFIXES.some((prefix) => name.startsWith(prefix))
+  );
+}
+
+/**
  * Resolve the trimmed description for one tool.
  * Returns undefined when the tool must pass through unchanged:
- * curated map miss that is not a herdr_* tool, empty/absent description,
- * or an already-short herdr description (owner's own short form wins).
+ * a tool a script may call, curated map miss that is not a herdr_* tool,
+ * empty/absent description, or an already-short herdr description (owner's
+ * own short form wins).
  */
 export function trimToolDescription(name: string, description: string): string | undefined {
+  if (scriptCallable(name)) return undefined;
   const curated = TRIM_TOOL_DESCRIPTIONS[name];
   if (curated !== undefined) return curated;
   if (!name.startsWith(TRIMMED_PREFIX)) return undefined;

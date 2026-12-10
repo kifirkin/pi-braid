@@ -351,6 +351,52 @@ const listSkillsSchema = Type.Object({
   ),
 });
 
+/**
+ * Result shape of `list_skills`: the payload its text content serialises,
+ * declared so a codemode script receives it as an object instead of
+ * re-parsing the text and guessing. A row is the catalog entry plus the reach
+ * price (`reach.ts`); an unreachable file reports only `reachable` and
+ * `bytes`, so every price field is optional.
+ */
+const listSkillsOutputSchema = Type.Object({
+  page: Type.Number(),
+  pageSize: Type.Number(),
+  total: Type.Number(),
+  hasMore: Type.Boolean(),
+  ranking: Type.Optional(
+    Type.Object({
+      tier: Type.Literal("keyword"),
+      basis: Type.Union([
+        Type.Literal("no-task"),
+        Type.Literal("short-task"),
+        Type.Literal("no-score"),
+        Type.Literal("unambiguous"),
+        Type.Literal("tie"),
+        Type.Literal("thin-margin"),
+      ]),
+      policy: Type.String(),
+    }),
+  ),
+  skills: Type.Array(
+    Type.Object({
+      name: Type.String(),
+      filePath: Type.String(),
+      description: Type.String(),
+      source: Type.String(),
+      reachable: Type.Boolean(),
+      lines: Type.Optional(Type.Number()),
+      bytes: Type.Optional(Type.Number()),
+      chars: Type.Optional(Type.Number()),
+      estTokens: Type.Optional(Type.Number()),
+      sectionCount: Type.Optional(Type.Number()),
+      sections: Type.Optional(
+        Type.Array(Type.Object({ line: Type.Number(), text: Type.String() })),
+      ),
+      relevance: Type.Optional(Type.Object({ score: Type.Number(), reason: Type.String() })),
+    }),
+  ),
+});
+
 export default function skillsToolExtension(pi: ExtensionAPI): void {
   registerAutoInject(pi);
   // This side owns the vocabulary that names the loop rather than the work.
@@ -365,6 +411,7 @@ export default function skillsToolExtension(pi: ExtensionAPI): void {
     description:
       "Discover skills on demand: the catalog (name, filePath, description, source) with each skill's reach (reachable, lines, bytes, chars, estTokens, sectionCount, section headings with line numbers), so the price of a read is visible before the read. By default it answers the whole catalog in the order the prompt renders it — the same list, unchanged call to call; pass page/pageSize to look at a window of it, or rank: 'relevance' to order it against the current task (rows then carry relevance {score, reason} and the response carries ranking {tier, basis, policy}). `read` a SKILL.md to load it.",
     parameters: listSkillsSchema,
+    outputSchema: listSkillsOutputSchema,
     // Paging without an action is a listing call: fill the action the call
     // implies before pi validates, and refuse a guessed value with the accepted
     // one named. The schema above stays the only description of the contract.
@@ -416,22 +463,22 @@ export default function skillsToolExtension(pi: ExtensionAPI): void {
         skills.map((s) => s.name),
       );
 
+      // The text content is this object serialised, and the same object is what
+      // a script receives; the model's text cannot drift from the declaration.
+      const payload: Static<typeof listSkillsOutputSchema> = {
+        page,
+        pageSize,
+        total,
+        hasMore,
+        ...(answer.ranking ? { ranking: answer.ranking } : {}),
+        skills,
+      };
+
       return {
         content: [
           {
             type: "text" as const,
-            text: JSON.stringify(
-              {
-                page,
-                pageSize,
-                total,
-                hasMore,
-                ...(answer.ranking ? { ranking: answer.ranking } : {}),
-                skills,
-              },
-              null,
-              2,
-            ),
+            text: JSON.stringify(payload, null, 2),
           },
         ],
         details: {
@@ -442,6 +489,7 @@ export default function skillsToolExtension(pi: ExtensionAPI): void {
           returned: skills.length,
           ...(answer.ranking ? { tier: answer.ranking.tier, basis: answer.ranking.basis } : {}),
         },
+        structuredContent: payload,
       };
     },
   });
