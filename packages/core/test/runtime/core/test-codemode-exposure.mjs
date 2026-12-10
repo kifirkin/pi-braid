@@ -58,7 +58,13 @@ process.env.HOME = AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
 process.env.BRAID_HOME = join(AGENT_DIR, "braid");
 mkdirSync(AGENT_DIR, { recursive: true });
-writeFileSync(join(AGENT_DIR, "settings.json"), "{}");
+// pi 1.9.0 defaults codemode.inlineBudget to 0, which lists every script tool
+// on the unlisted line and renders no catalog sections; the fixture pins the
+// listing behaviour it asserts by carrying 1.8.0's budget.
+writeFileSync(
+  join(AGENT_DIR, "settings.json"),
+  JSON.stringify({ codemode: { mode: "on", inlineBudget: 3000 } }),
+);
 writeFileSync(
   join(AGENT_DIR, "models.json"),
   JSON.stringify({
@@ -149,6 +155,14 @@ const declarationBytes = (tool) =>
 /** The prompt's one line per active tool, `- name: guideline`. */
 function promptRow(prompt, name) {
   return prompt.split("\n").find((line) => line.startsWith(`- ${name}: `)) ?? "";
+}
+
+/** The text between a marked section's open and close, or "" when absent. */
+function sectionBetween(prompt, open, close) {
+  const start = prompt.indexOf(open);
+  if (start < 0) return "";
+  const end = prompt.indexOf(close, start);
+  return end < 0 ? prompt.slice(start + open.length) : prompt.slice(start + open.length, end);
 }
 
 let prompts = [];
@@ -332,19 +346,31 @@ await check("module on: the six flip to codemode exposure and leave the active s
     assert.ok(!on.session.getActiveToolNames().includes(name), `${name} is not active`);
     assert.ok(!onDeclared.has(name), `${name} is absent from the tools channel`);
     assert.equal(promptRow(onPrompt, name), "", `${name} renders no prompt row`);
+    // pi 1.9.0 names script tools inside the <codemode> section (a catalog
+    // section when the inline budget fits them, else the unlisted line), so
+    // the fixture pins the section, not absence: every hit on the name sits
+    // inside <codemode> and none outside it.
+    const section = sectionBetween(onPrompt, "<codemode>", "</codemode>");
+    const outside = onPrompt.slice(0, onPrompt.indexOf("<codemode>")) +
+      onPrompt.slice(onPrompt.indexOf("</codemode>") + "</codemode>".length);
+    assert.ok(new RegExp(`\\b${name}\\b`).test(section), `${name} is named inside the codemode section`);
     assert.equal(
-      (onPrompt.match(new RegExp(`\\b${name}\\b`, "g")) ?? []).length,
+      (outside.match(new RegExp(`\\b${name}\\b`, "g")) ?? []).length,
       0,
-      `${name} appears nowhere in the assembled prompt`,
+      `${name} appears nowhere outside the codemode section`,
     );
   }
 });
 
 await check("module on: codemode's declaration lists every flipped tool", () => {
-  const description = codemodeDeclared.description;
+  // pi 1.9.0 renders the catalog at loadout time into the prompt's <codemode>
+  // section; the declared description is the catalog-free base. What the
+  // model reads is the section, so the pin reads it there.
+  const section = sectionBetween(onPrompt, "<codemode>", "</codemode>");
+  assert.ok(section.length > 0, "the prompt carries a codemode section");
   for (const name of FLIPPED) {
-    assert.match(description, new RegExp("### `" + name + "`"), `${name} has a catalog section`);
-    assert.match(description, new RegExp(`${name}\\(args:`), `${name} has a call sample`);
+    assert.match(section, new RegExp("### `" + name + "`"), `${name} has a catalog section`);
+    assert.match(section, new RegExp(`${name}\\(args:`), `${name} has a call sample`);
   }
 });
 

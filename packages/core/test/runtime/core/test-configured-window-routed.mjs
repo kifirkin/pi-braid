@@ -59,7 +59,10 @@ const RESERVE = 96_000;
 const PROVIDER = "opencode-go";
 const MAIN_MODEL = "deepseek-v4.1-flash"; // catalog 1_000_000
 const OTHER_MODEL = "gemini-4-argon"; // catalog 1_048_576
-const SMALL_MODEL = "hy3"; // catalog 256_000, below CAP
+const SMALL_MODEL = "iceman-contributor-free"; // catalog 262_144, below CAP
+// pi 1.9.0 dropped the opencode-go `hy3` id the fixture originally pinned; the
+// fixture reads the installed catalog, so the small-window role follows the
+// id the installed catalog actually carries.
 
 // HOME must point at the fixture's temp home before the dist modules evaluate
 // SETTINGS_PATH; braid's readSettings re-reads the file per call.
@@ -476,12 +479,12 @@ await test("a pinned model below the cap keeps its own window; above the cap it 
   try {
     rememberCatalogWindow(runtime, SMALL_MODEL);
     const pinned = runtime.getPhysicalModel(PROVIDER, SMALL_MODEL);
-    assert.equal(pinned.contextWindow, 256_000, "the pinned catalog window");
+    assert.equal(pinned.contextWindow, 262_144, "the pinned catalog window");
 
     writeSettings(1_500_000);
     const above = settings.applyConfiguredContextWindow({ model: pinned, modelRegistry: new ModelRegistry(runtime), sessionManager: { getBranch: () => [] } });
     assert.equal(above.applied, false, "a cap above the true window widens nothing");
-    assert.equal(pinned.contextWindow, 256_000, "the pinned model keeps its own window");
+    assert.equal(pinned.contextWindow, 262_144, "the pinned model keeps its own window");
     assert.equal(above.routed, undefined, "a pinned selection has no separate routed object");
 
     writeSettings(100_000);
@@ -493,7 +496,7 @@ await test("a pinned model below the cap keeps its own window; above the cap it 
     settings.applyConfiguredContextWindow({ model: pinned, modelRegistry: new ModelRegistry(runtime), sessionManager: { getBranch: () => [] } });
     assert.equal(
       pinned.contextWindow,
-      256_000,
+      262_144,
       "raising the cap past the catalog window restores the true ceiling, not the previous cap",
     );
   } finally {
@@ -544,7 +547,7 @@ await test("windowSource is configured only when the cap binds", async () => {
 
     writeSettings(1_500_000);
     const ceiling = contextUsage.resolveWindow(smallWindow);
-    assert.equal(ceiling.contextWindow, 256_000);
+    assert.equal(ceiling.contextWindow, 262_144);
     assert.equal(ceiling.windowSource, "provider", "the ceiling clamped the cap: the provider binds");
 
     // After the plumb writes the cap, the object reports it; the label stays honest.

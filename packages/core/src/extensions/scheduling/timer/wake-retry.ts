@@ -245,6 +245,13 @@ const WAKE_NON_RETRYABLE_ERROR_PATTERN = new RegExp(
     // Zhipu/Z.ai plan-limit code, matched as the JSON body pi-ai matches; the
     // digit guard keeps a longer number from matching a 1308 prefix.
     '"code"\\s*:\\s*"?1308(?![0-9])',
+    // pi-ai 1.9.0's Google monthly-limit sentence, matched as pi-ai matches
+    // it: the sentence with two alternation sites (whose prefix and suffix
+    // are sampled separately by the mirror test, one probe per combination).
+    "reached (?:your monthly|today's) .*?(?:allowance|limit)",
+    // pi-ai 1.9.0's Google AI Ultra plan walls.
+    "Monthly Google AI Ultra allowance reached",
+    "is not available on the Google AI Ultra plan",
   ].join("|"),
   "i",
 );

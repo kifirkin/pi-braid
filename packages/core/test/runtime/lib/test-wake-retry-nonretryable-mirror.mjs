@@ -50,28 +50,93 @@ const failedMessage = (errorMessage) => ({
 });
 
 /**
- * A text each declared entry accepts. pi-ai declares most entries as plain
- * fragments and one as a pattern (Zhipu/Z.ai's plan-limit code, which arrives
- * inside a JSON body), so the sample is the entry itself for a fragment and is
- * derived from the pattern for the rest: zero-or-more whitespace becomes
- * nothing, a whitespace class becomes one space, an optional quote becomes
- * nothing, and a lookahead constrains nothing. A sample that still carries
- * regex syntax fails here rather than being probed as a literal.
+ * Texts each declared entry accepts. pi-ai declares most entries as plain
+ * fragments and two as patterns (Zhipu/Z.ai's plan-limit code, which arrives
+ * inside a JSON body, and Google's monthly-limit sentence, written with a
+ * non-capturing group and alternation), so the sample is the entry itself for
+ * a fragment and is derived from the pattern for the rest: zero-or-more
+ * whitespace becomes nothing, a whitespace class becomes one space, an
+ * optional quote becomes nothing, a lookahead constrains nothing, and a
+ * non-capturing group keeps its body so its alternation is sampled branch by
+ * branch (a probe per branch, not one string matching no branch). A sample
+ * that still carries regex syntax fails here rather than being probed as a
+ * literal.
  */
 const REGEX_SYNTAX = /[\\()[\]{}?*+^$|]/;
 function sampleForEntry(entry) {
-  if (!REGEX_SYNTAX.test(entry)) return entry;
-  const sample = entry
-    .replace(/\\s\*/g, "")
+  if (!REGEX_SYNTAX.test(entry)) return [entry];
+  const stripped = entry
+    .replace(/\\s\*/g, " ")
     .replace(/\\s/g, " ")
     .replace(/"\?/g, "")
-    .replace(/\(\?![^)]*\)/g, "");
-  assert.ok(
-    !REGEX_SYNTAX.test(sample),
-    `cannot sample a probe from the non-literal entry ${JSON.stringify(entry)}: ` +
-      `${JSON.stringify(sample)} still carries regex syntax`,
-  );
-  return sample;
+    .replace(/\(\?![^)]*\)/g, "")
+    .replace(/\(\?:/g, "(");
+  // A probe per way the pattern can match. Each group expands in place: its
+  // branch choices substitute into the text while the rest of the text stays
+  // verbatim, and multiple groups expand as a cartesian product (the entry's
+  // groups chain, so a branch of the second group is only a match when
+  // prefixed by a branch of the first). A construct the reduction cannot
+  // strip fails the assert instead of returning a text the pattern would not
+  // match.
+  let pending = [stripped];
+  for (let pass = 0; pass < 4; pass++) {
+    const reducible = pending.some((text) => REGEX_SYNTAX.test(text));
+    if (!reducible) break;
+    const next = [];
+    for (const text of pending) {
+      if (!REGEX_SYNTAX.test(text)) {
+        next.push(text);
+        continue;
+      }
+      // The reduction strips the shapes a sample may carry; a group is NOT
+      // stripped here, because splitFirstGroup below is what expands it in
+      // place. A text whose only syntax is a group goes straight to the split.
+      const simplified = text
+        .replace(/\\s\*/g, " ")
+        .replace(/\\s/g, " ")
+        .replace(/"\?/g, "")
+        .replace(/\(\?![^)]*\)/g, "")
+        .replace(/\.\*\?/g, " ")
+        .replace(/\(\?:/g, "");
+      assert.ok(
+        simplified !== text || splitFirstGroup(simplified).length > 1,
+        `cannot sample a probe from the non-literal entry ${JSON.stringify(entry)}: ` +
+          `${JSON.stringify(text)} is not a shape the sampler reduces`,
+      );
+      // One expansion pass per group: the FIRST group in the text splits the
+      // string at its own pipes and the rest of the text stays verbatim on
+      // each branch. The next pass expands the following group on every
+      // branch, which is the cartesian product without a product routine.
+      for (const branch of splitFirstGroup(simplified)) {
+        next.push(branch);
+      }
+    }
+    pending = next;
+  }
+  pending.forEach((text) => {
+    assert.ok(
+      !REGEX_SYNTAX.test(text),
+      `cannot sample a probe from the non-literal entry ${JSON.stringify(entry)}: ` +
+        `${JSON.stringify(text)} still carries regex syntax`,
+    );
+  });
+  assert.ok(pending.length > 0);
+  return pending;
+}
+
+/** Split a text at the pipes of its first parenthesised group, keeping every
+ *  other character verbatim, so each branch stays a text the pattern accepts
+ *  once the remaining groups expand the same way. A text with no group returns
+ *  as a single branch. */
+function splitFirstGroup(text) {
+  const start = text.indexOf("(");
+  if (start < 0) return [text];
+  const end = text.indexOf(")", start);
+  if (end < 0) return [text];
+  const prefix = text.slice(0, start);
+  const inner = text.slice(start + 1, end);
+  const suffix = text.slice(end + 1);
+  return inner.split("|").map((branch) => prefix + branch + suffix);
 }
 
 /**
@@ -103,7 +168,7 @@ function upstreamFatalTokens() {
     parsed.length >= 8,
     `${retryModulePath}: parsed ${parsed.length} fatal tokens: the pattern source shape changed`,
   );
-  return parsed.map(sampleForEntry);
+  return parsed.flatMap(sampleForEntry);
 }
 
 /**
