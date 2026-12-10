@@ -114,7 +114,9 @@ export const SURFACES = [
   {
     name: "provider-models",
     package: PI_PACKAGE,
-    file: "dist/core/extensions/types.d.ts",
+    // pi 1.9.0 moved the union out of extensions/types.d.ts into its own
+    // module (types.d.ts re-exports it, so the root import keeps resolving).
+    file: "dist/core/provider-composer.d.ts",
     why: "the Venice catalog is typed against pi's provider model union, and the fields braid fills (contextWindow, maxTokens, thinkingLevelMap, compat) are that union's.",
     symbols: ["ProviderModelConfig"],
   },

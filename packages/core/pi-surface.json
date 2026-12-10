@@ -1,10 +1,10 @@
 {
   "version": 1,
   "packages": {
-    "@earendil-works/pi-coding-agent": "1.8.0",
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-agent-core": "1.8.0",
-    "@earendil-works/pi-tui": "1.8.0"
+    "@earendil-works/pi-coding-agent": "1.9.0",
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-agent-core": "1.9.0",
+    "@earendil-works/pi-tui": "1.9.0"
   },
   "surfaces": {
     "extension-api": {
@@ -265,7 +265,7 @@
         },
         "ToolInfo": {
           "kind": "type",
-          "signature": "export type ToolInfo = Pick<ToolDefinition, \"name\" | \"description\" | \"parameters\" | \"promptGuidelines\" | \"reachesTools\"> & {",
+          "signature": "export type ToolInfo = Pick<ToolDefinition, \"name\" | \"description\" | \"parameters\" | \"outputSchema\" | \"promptGuidelines\" | \"reachesTools\"> & {",
           "members": {
             "exposure": ["exposure: ToolExposure"],
             "namespace": ["namespace?: ToolNamespace"],
@@ -496,7 +496,7 @@
     },
     "provider-models": {
       "package": "@earendil-works/pi-coding-agent",
-      "file": "dist/core/extensions/types.d.ts",
+      "file": "dist/core/provider-composer.d.ts",
       "why": "the Venice catalog is typed against pi's provider model union, and the fields braid fills (contextWindow, maxTokens, thinkingLevelMap, compat) are that union's.",
       "symbols": {
         "ProviderModelConfig": {
