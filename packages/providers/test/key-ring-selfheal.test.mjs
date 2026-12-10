@@ -327,8 +327,7 @@ const REGEX_SYNTAX = /[\\()[\]{}?*+^$|]/;
  * a text the compiled pattern really matches. A construct the reduction
  * cannot strip fails here instead of being probed as a literal.
  */
-const compiledPattern = (entries) =>
-  new RegExp(entries.join("|"), "i");
+const compiledPattern = (entries) => new RegExp(entries.join("|"), "i");
 
 function sampleForEntry(entry, pattern) {
   if (!REGEX_SYNTAX.test(entry)) return [entry];
