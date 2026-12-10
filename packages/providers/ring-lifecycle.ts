@@ -140,15 +140,22 @@ const NON_RETRYABLE_ERROR_TOKENS = [
   "billing",
   "subscription_sharing_usage_limit_exceeded",
   "subscription_sharing_workplace_individual_usage_limit_exceeded",
+  // pi-ai 1.9.0's Google AI Ultra plan walls, lowercase (the check lowercases
+  // the message first).
+  "monthly google ai ultra allowance reached",
+  "is not available on the google ai ultra plan",
 ];
 
 /**
- * The fatal entry pi-ai declares as a pattern rather than a literal: Zhipu/Z.ai
- * plan-limit code 1308, matched as the JSON body it arrives in. The digit guard
- * keeps a longer number from matching a 1308 prefix, which is also why it
- * cannot be flattened into the literal list above.
+ * The fatal entries pi-ai declares as patterns rather than literals, matched
+ * as pi-ai matches them. The digit guard keeps a longer number from matching a
+ * 1308 prefix, which is also why that entry cannot be flattened into the
+ * literal list above; the Google sentence carries two alternation sites, so
+ * flattening it would need a text per combination and the pattern keeps the
+ * union instead.
  */
-const NON_RETRYABLE_ERROR_PATTERN = /"code"\s*:\s*"?1308(?![0-9])/i;
+const NON_RETRYABLE_ERROR_PATTERN =
+  /"code"\s*:\s*"?1308(?![0-9])|reached (?:your monthly|today's) .*?(?:allowance|limit)/i;
 
 /**
  * True when appending SELF_HEAL_RETRY_MARKER can flip pi-core's retry

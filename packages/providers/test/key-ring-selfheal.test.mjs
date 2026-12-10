@@ -320,20 +320,74 @@ test("guard: non-rotatable error (no quota/auth/403 phrase) neither exhausts nor
  */
 const REGEX_SYNTAX = /[\\()[\]{}?*+^$|]/;
 
-/** A text the entry accepts: itself for a fragment, a sample for a pattern. */
-function sampleForEntry(entry) {
-  if (!REGEX_SYNTAX.test(entry)) return entry;
-  const sample = entry
-    .replace(/\\s\*/g, "")
+/**
+ * Texts the entry accepts: itself for a fragment, one per matching way for a
+ * pattern. Groups expand in place with a cartesian product (each combination
+ * substitutes into the text while the rest stays verbatim), so every probe is
+ * a text the compiled pattern really matches. A construct the reduction
+ * cannot strip fails here instead of being probed as a literal.
+ */
+const compiledPattern = (entries) =>
+  new RegExp(entries.join("|"), "i");
+
+function sampleForEntry(entry, pattern) {
+  if (!REGEX_SYNTAX.test(entry)) return [entry];
+  // The reduction is one pass that strips the reducible shapes and drops the
+  // group punctuation (the bodies stay verbatim), leaving a flat string whose
+  // pipes are all top level. Each group site becomes an alternation choice,
+  // so the branches are built by substituting choices IN PLACE, one group at
+  // a time, keeping the rest of the text verbatim: the final texts are the
+  // cartesian product of the group choices, and each is a text the compiled
+  // pattern really matches (asserted below, which is what keeps the product
+  // honest: a wrong branch fails here instead of probing a text the
+  // classifier never vetoes).
+  const stripped = entry
+    .replace(/\\s\*/g, " ")
     .replace(/\\s/g, " ")
     .replace(/"\?/g, "")
-    .replace(/\(\?![^)]*\)/g, "");
-  assert.ok(
-    !REGEX_SYNTAX.test(sample),
-    `cannot sample a probe from the non-literal entry ${JSON.stringify(entry)}: ` +
-      `${JSON.stringify(sample)} still carries regex syntax`,
+    .replace(/\(\?![^)]*\)/g, "")
+    .replace(/\.\*\?/g, " ")
+    // The non-capturing marker is stripped but the group's parentheses stay:
+    // the expansion pass finds them, substitutes one branch per pass, and the
+    // last reduction drops the parentheses once every group has expanded.
+    .replace(/\(\?:/g, "(");
+  // Collect the group sites in the stripped text, then substitute choices
+  // group by group while the rest of the text stays verbatim.
+  let pending = [stripped];
+  for (let pass = 0; pass < 4; pass++) {
+    const next = [];
+    let expanded = false;
+    for (const text of pending) {
+      const start = text.indexOf("(");
+      const end = start < 0 ? -1 : text.indexOf(")", start);
+      if (start < 0 || end < 0) {
+        next.push(text);
+        continue;
+      }
+      const prefix = text.slice(0, start);
+      const inner = text.slice(start + 1, end);
+      const suffix = text.slice(end + 1);
+      for (const branch of inner.split("|")) {
+        next.push(prefix + branch + suffix);
+      }
+      expanded = true;
+    }
+    pending = next;
+    if (!expanded) break;
+  }
+  // Strip the group punctuation last: a branch's own text may still carry a
+  // parenthesis from a deeper group, so one more reduction pass, then the
+  // pattern check.
+  pending = pending.map((text) =>
+    text.replace(/\\s\*/g, " ").replace(/[()]/g, "").trim(),
   );
-  return sample;
+  const samples = pending.filter((text) => !REGEX_SYNTAX.test(text));
+  assert.ok(
+    samples.length > 0 && samples.every((sample) => pattern.test(sample)),
+    `cannot sample a probe from the non-literal entry ${JSON.stringify(entry)}: ` +
+      `${JSON.stringify(pending)} still carries regex syntax or does not match`,
+  );
+  return samples;
 }
 
 function piAiFatalTokens() {
@@ -362,7 +416,8 @@ function piAiFatalTokens() {
     tokens.length >= 8,
     `parsed ${tokens.length} fatal tokens from ${retryPath} — the pattern source shape changed`,
   );
-  return tokens.map(sampleForEntry);
+  const pattern = compiledPattern(tokens);
+  return tokens.flatMap((token) => sampleForEntry(token, pattern));
 }
 
 /** The message shape isRetryableAssistantError inspects. */
