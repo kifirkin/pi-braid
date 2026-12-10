@@ -581,6 +581,17 @@ const OVERLAY_ROWS = [
     },
   },
   {
+    path: "braid.providers.modelFallback",
+    type: "array",
+    default: null,
+    description: "Ordered model ids the key-class walk may move a turn to when no route serves the dead turn's model id; absent means the walk behaves as without the feature.",
+    read: {
+      file: "packages/providers/ring-lifecycle.ts",
+      line: 552,
+      evidence: "modelFallback: readonly string[]",
+    },
+  },
+  {
     path: "braid.modules",
     type: "object",
     default: null,
