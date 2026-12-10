@@ -655,7 +655,11 @@ function verify() {
     for (const entry of settings?.packages ?? []) {
       if (typeof entry !== "string" || entry.startsWith("npm:")) continue;
       checked++;
-      const resolved = path.resolve(entry.replace(/^~(?=$|\/)/, os.homedir()));
+      // A `file:` spec carries an absolute URL-style path; strip the scheme
+      // before resolving or the prefix makes the path relative to the repo.
+      const resolved = path.resolve(
+        entry.replace(/^file:/, "").replace(/^~(?=$|\/)/, os.homedir()),
+      );
       if (!fs.existsSync(resolved)) problems.push(`${entry}: does not resolve`);
     }
     items.push({
