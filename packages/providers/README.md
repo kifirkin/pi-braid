@@ -15,14 +15,14 @@ loads the machinery and registers no provider: inert, not broken.
 
 ## What you get
 
-| Surface            | What it gives you                                                                                                                                                     |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Multi-key rotation | Numbered keys per provider, falling back to the bare variable. On a quota, auth or 403 error the active key is retired and the next request uses the next healthy one |
-| Persisted state    | Key-ring state on disk, so a restart skips keys already known dead instead of retrying the same 403                                                                   |
-| Turn retry         | When a turn fails and a fresh key remains, the next key serves the retry; fatal account errors are never disguised as retryable                                       |
-| Failover           | An ordered route table, walked one rotation per episode, with one notice to the owner and a bounded fail-back probe that returns when the dead route recovers         |
-| Route health       | `ring_health` reports each ring and each route's last probe: read-only, key hashes only, never writes                                                                 |
-| Request guard      | `braid.context.presendGuard` flushes oversized strings to disk above 90% of a known window, so a large request shrinks instead of being rejected                      |
+| Surface            | What it gives you                                                                                                                                                                                                                                    |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Multi-key rotation | Numbered keys per provider, falling back to the bare variable. On a quota, auth or 403 error the active key is retired and the next request uses the next healthy one                                                                                |
+| Persisted state    | Key-ring state on disk, so a restart skips keys already known dead instead of retrying the same 403                                                                                                                                                  |
+| Turn retry         | When a turn fails and a fresh key remains, the next key serves the retry; fatal account errors are never disguised as retryable                                                                                                                      |
+| Failover           | An ordered route table, walked one rotation per episode, with one notice to the owner and a bounded fail-back probe that returns when the dead route recovers; an opt-in cross-model fallback moves a key-dead turn to another model the owner lists |
+| Route health       | `ring_health` reports each ring and each route's last probe: read-only, key hashes only, never writes                                                                                                                                                |
+| Request guard      | `braid.context.presendGuard` flushes oversized strings to disk above 90% of a known window, so a large request shrinks instead of being rejected                                                                                                     |
 
 ## Configuration
 
@@ -62,11 +62,12 @@ fresher than `braid.providers.probeFreshnessMs`.
 
 ### Settings
 
-| Key                                  | Default               | Effect                                                                            |
-| ------------------------------------ | --------------------- | --------------------------------------------------------------------------------- |
-| `braid.providers.routes`             | the pair above        | Ordered route table; a configured array replaces the default pair entirely        |
-| `braid.providers.probeFreshnessMs`   | `900000` (15 minutes) | How long a recorded probe or death may steer routing; `0` disables probe steering |
-| `braid.context.presendGuard.enabled` | `true`                | The 90% request guard described above                                             |
+| Key                                  | Default               | Effect                                                                                                         |
+| ------------------------------------ | --------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `braid.providers.routes`             | the pair above        | Ordered route table; a configured array replaces the default pair entirely                                     |
+| `braid.providers.probeFreshnessMs`   | `900000` (15 minutes) | How long a recorded probe or death may steer routing; `0` disables probe steering                              |
+| `braid.providers.modelFallback`      | unset                 | Ordered model ids a key-dead turn may move to when no route serves its model id; unset keeps today's behaviour |
+| `braid.context.presendGuard.enabled` | `true`                | The 90% request guard described above                                                                          |
 
 ### Environment
 

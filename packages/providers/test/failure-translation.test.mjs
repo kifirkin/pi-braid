@@ -254,6 +254,27 @@ const ROWS = [
     why: "forbidden: bare status",
   },
   {
+    text: "400 Bad Request: expected 4032 bytes, got 8100",
+    class: "shape",
+    status: 400,
+    category: "unknown",
+    why: "403 inside a byte count is not a forbidden status; a 400 is a shape refusal",
+  },
+  {
+    text: "400 Bad Request: field 'size' must be <= 1403",
+    class: "shape",
+    status: 400,
+    category: "unknown",
+    why: "403 inside a size bound is not a forbidden status",
+  },
+  {
+    text: "500 Internal Server Error: upstream request id 403-abc",
+    class: "transport",
+    status: 500,
+    category: "transient",
+    why: "403 inside a request id is not a forbidden status; the 5xx is the route not answering",
+  },
+  {
     text: "403 Request blocked by WAF",
     class: "waf",
     status: 403,
@@ -493,6 +514,25 @@ const ROWS = [
   },
 ];
 
+/**
+ * Rows where the mirror intentionally leads core: the wording is in this
+ * package's balance table (failure-translation.ts) but core's own classifier
+ * does not know it yet - reported with file and line in the change report, not
+ * edited in this wave. `coreCategory` is core's CURRENT verdict, so the row
+ * goes red both when the mirror loses the wording and when core learns it
+ * (the signal to promote the row into ROWS).
+ */
+const MIRROR_ONLY_ROWS = [
+  {
+    text: '403: {"message":"Insufficient quota for request cost"}',
+    class: "key",
+    status: 403,
+    category: "balance",
+    coreCategory: "unknown",
+    why: "agent-zero's spent-quota refusal: the mirror calls it balance; core's BALANCE_PATTERNS (llm-error.ts) does not carry the wording yet",
+  },
+];
+
 test("providers classifier still yields the pinned verdict on every row", () => {
   for (const row of ROWS) {
     const verdict = ringLifecycle.classifyFailure(row.text);
@@ -528,6 +568,26 @@ test("translation module agrees with both live classifiers on every row", () => 
         category: coreVerdict.category,
       },
       `translation for ${JSON.stringify(row.text)} (${row.why})`,
+    );
+  }
+});
+
+test("mirror-only rows: the local balance wording is pinned beside core's current verdict", () => {
+  for (const row of MIRROR_ONLY_ROWS) {
+    const translated = mod.translateFailure(row.text);
+    assert.deepEqual(
+      {
+        class: translated.class,
+        status: translated.status,
+        category: translated.category,
+      },
+      { class: row.class, status: row.status, category: row.category },
+      `mirror verdict for ${JSON.stringify(row.text)} (${row.why})`,
+    );
+    assert.equal(
+      core.classifyLlmError(row.text).category,
+      row.coreCategory,
+      `core's current verdict for ${JSON.stringify(row.text)} (${row.why}); promote the row into ROWS once core learns it`,
     );
   }
 });

@@ -59,12 +59,14 @@ const CORE_STATUS_CATEGORIES: Readonly<Record<number, LlmErrorCategory>> = {
 };
 
 /**
- * Core's wording tables, mirrored as an ordered data table. The order is
+ * Core's wording tables, mirrored here as an ordered data table. The order is
  * core's own precedence (balance, rate_limit, auth, context_window, the
  * 400-shaped request refusal, transient) and each list is copied verbatim from
  * llm-error.ts (BALANCE_PATTERNS, RATE_LIMIT_WORDING_PATTERNS, AUTH_PATTERNS,
  * CONTEXT_WINDOW_PATTERNS, REQUEST_SHAPE_CONTEXT_PATTERNS,
- * TRANSIENT_PATTERNS). Numeric arms are not copied: core reads a status
+ * TRANSIENT_PATTERNS), with ONE local addition in the balance list: agent-zero's
+ * spent-quota refusal wording, which core does not carry yet (reported, not
+ * edited here). Numeric arms are not copied: core reads a status
  * through its framing rule, and this module reads the same status from the
  * walk's own reader, so the two halves of one answer cannot frame a port or a
  * duration differently. Core's `abort` branch needs an error object, so it is
@@ -80,6 +82,10 @@ const CORE_CATEGORY_RULES: ReadonlyArray<
       /billing/i,
       /payment[_ ]required/i,
       /quota[_ ]exceeded/i,
+      // agent-zero's spent-quota refusal ("Insufficient quota for request
+      // cost"): the same balance fact in another vendor's words. Core's own
+      // BALANCE_PATTERNS (llm-error.ts) does not carry it yet.
+      /insufficient[_ ]quota/i,
       /баланс[а-яё]*\s+исчерпан/i,
     ],
   ],

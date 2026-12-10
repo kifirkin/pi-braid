@@ -548,6 +548,12 @@ export interface ProvidersSettings {
   /** True when the routes key is present in settings, even if it resolved empty. */
   routesConfigured: boolean;
   /**
+   * Ordered model ids the key-class walk may move a turn to when no route
+   * serves the dead turn's model id (`braid.providers.modelFallback`). Empty
+   * when unset: the walk then behaves exactly as it does without the feature.
+   */
+  modelFallback: readonly string[];
+  /**
    * The pi-level default model id (`settings.defaultModel`), read from the
    * same document because the virtual health router resolves its logical base
    * model through the route table and has no per-request anchor before the
@@ -573,10 +579,44 @@ function emptyProvidersSettings(): ProvidersSettings {
     lastResort: new Map(),
     routes: [],
     routesConfigured: false,
+    modelFallback: [],
     defaultModel: null,
     probeFreshnessMs: DEFAULT_PROBE_FRESHNESS_MS,
     diagnostics: [],
   };
+}
+
+/**
+ * Pure resolver for braid.providers.modelFallback: an ordered list of model ids
+ * the key-class walk may move a turn to when no route serves the dead turn's
+ * model id. Absent → empty, so the feature is off and the walk is unchanged. A
+ * non-array is inert with ONE diagnostic; each entry must be a non-empty string
+ * (trimmed), an invalid entry is dropped and named by index, and duplicates are
+ * dropped because a repeated id could only be asked twice. Order is preserved
+ * because it is the owner's preference order.
+ */
+export function resolveModelFallback(raw: unknown): {
+  value: string[];
+  diagnostics: string[];
+} {
+  if (raw === undefined) return { value: [], diagnostics: [] };
+  if (!Array.isArray(raw)) {
+    return {
+      value: [],
+      diagnostics: ["modelFallback: must be an array of model ids"],
+    };
+  }
+  const value: string[] = [];
+  const diagnostics: string[] = [];
+  raw.forEach((entry, index) => {
+    if (typeof entry !== "string" || !entry.trim()) {
+      diagnostics.push(`modelFallback[${index}]: must be a non-empty model id`);
+      return;
+    }
+    const id = entry.trim();
+    if (!value.includes(id)) value.push(id);
+  });
+  return { value, diagnostics };
 }
 
 /**
@@ -590,8 +630,9 @@ function emptyProvidersSettings(): ProvidersSettings {
  *   - routes absent → the legacy blocks resolve exactly as before, plus ONE
  *     diagnostic naming the replacement routes shape when any legacy key is
  *     set (nothing to migrate ⇒ no warning).
- * `braid.providers.probeFreshnessMs` is a sibling scalar, resolved in both
- * branches: an unusable value leaves the default in place plus ONE diagnostic.
+ * `braid.providers.probeFreshnessMs` and `braid.providers.modelFallback` are
+ * sibling keys, resolved in both branches: an unusable value leaves the
+ * default in place plus ONE diagnostic.
  * Emission is deliberately NOT done here: this reader runs before the notify
  * sink is bound, so the extension emits `diagnostics` at session_start (see
  * emitProvidersSettingsDiagnostics).
@@ -618,6 +659,7 @@ export function readProvidersSettingsFromSettings(): ProvidersSettings {
         : undefined;
     const routesConfigured = !!providers && "routes" in providers;
     const probeFreshness = resolveProbeFreshnessMs(providers?.probeFreshnessMs);
+    const modelFallback = resolveModelFallback(providers?.modelFallback);
     if (routesConfigured && providers) {
       const resolved = resolveRoutesConfig(providers.routes);
       const ignored: string[] = [];
@@ -628,6 +670,7 @@ export function readProvidersSettingsFromSettings(): ProvidersSettings {
       const diagnostics = [...resolved.diagnostics];
       if (probeFreshness.diagnostic)
         diagnostics.push(probeFreshness.diagnostic);
+      diagnostics.push(...modelFallback.diagnostics);
       if (ignored.length > 0) {
         diagnostics.unshift(
           `braid.providers.routes is set — ignoring legacy ${ignored.join(" and ")}; ` +
@@ -639,6 +682,7 @@ export function readProvidersSettingsFromSettings(): ProvidersSettings {
         lastResort: new Map(),
         routes: resolved.routes,
         routesConfigured: true,
+        modelFallback: modelFallback.value,
         defaultModel,
         probeFreshnessMs: probeFreshness.value,
         diagnostics,
@@ -655,11 +699,13 @@ export function readProvidersSettingsFromSettings(): ProvidersSettings {
       );
     }
     if (probeFreshness.diagnostic) diagnostics.push(probeFreshness.diagnostic);
+    diagnostics.push(...modelFallback.diagnostics);
     return {
       fallback,
       lastResort,
       routes: [],
       routesConfigured: false,
+      modelFallback: modelFallback.value,
       defaultModel,
       probeFreshnessMs: probeFreshness.value,
       diagnostics,
@@ -1410,6 +1456,14 @@ interface RotationPlan {
   capacitySkipped: string[];
   /** Candidates that were attempted and whose engage returned false. */
   failed: string[];
+  /**
+   * The configured fallback model id the walk moved the turn to, when no
+   * route served the dead turn's model id; null when no fallback was needed
+   * or none could be served. Read by onEngaged to name both ids.
+   */
+  fallbackModelId: string | null;
+  /** Fallback model ids consulted and not served, in list order (diagnostics). */
+  fallbackTried: string[];
   /** The candidate the engage selected (set by apply, read by onEngaged). */
   engaged?: RotationCandidate;
 }
@@ -1510,12 +1564,19 @@ export function createRotationEngine(deps: {
    * held to minutes.
    */
   modelCapacityFreshnessMs?: number;
+  /**
+   * Ordered model ids a key-class death may move the turn to when no route
+   * serves the dead turn's model id; absent/empty ⇒ the walk is unchanged.
+   * Never consulted for the shape, WAF or capacity classes.
+   */
+  modelFallback?: readonly string[];
 }): RotationEngine {
   const order = deps.order;
   const now = deps.now ?? Date.now;
   const probeFreshnessMs = deps.probeFreshnessMs ?? DEFAULT_PROBE_FRESHNESS_MS;
   const modelCapacityFreshnessMs =
     deps.modelCapacityFreshnessMs ?? MODEL_CAPACITY_FRESHNESS_MS;
+  const modelFallback = deps.modelFallback ?? [];
   /** The bound as the diagnostics state it. */
   const capacityMinutes = `${Math.max(1, Math.round(modelCapacityFreshnessMs / 60_000))}`;
 
@@ -1542,115 +1603,179 @@ export function createRotationEngine(deps: {
     // the request. Silence is the answer here; the connectivity watchdog owns
     // the route pause and pi-core owns the turn retry.
     if (signal.class === "transport") return null;
-    const candidates: RotationCandidate[] = [];
-    const skipped: string[] = [];
-    const probeSkipped: string[] = [];
-    const shapeSkipped: string[] = [];
-    const capacitySkipped: string[] = [];
     // One verdict snapshot per engage, one clock reading: the whole walk judges
     // every candidate against the same instant.
     const at = now();
     const probeStates = probeFreshnessMs > 0 ? deps.probeStates?.() : undefined;
     const deaths = probeFreshnessMs > 0 ? deps.routeDeaths?.() : undefined;
-    for (const routeId of order) {
-      if (routeId === providerId) continue; // the dead route is never re-engaged
-      // One engage per route per episode: a route this episode already engaged
-      // is not stepped back onto (the bound that makes a walk terminate even
-      // when another route's ring still has keys).
-      if (episode?.visited.has(routeId)) {
-        skipped.push(routeId);
-        continue;
+
+    /**
+     * The ordered scan for ONE model id: every route judged by the same rules,
+     * in table order. `collect` records the pass-overs (and their throttled
+     * lines) for the plan's diagnostics: true for the dead turn's own model id,
+     * false for a fallback model, which is tried quietly.
+     */
+    const scan = (
+      targetModelId: string,
+      collect: boolean,
+    ): {
+      candidates: RotationCandidate[];
+      skipped: string[];
+      probeSkipped: string[];
+      shapeSkipped: string[];
+      capacitySkipped: string[];
+    } => {
+      const found: RotationCandidate[] = [];
+      const skipped: string[] = [];
+      const probeSkipped: string[] = [];
+      const shapeSkipped: string[] = [];
+      const capacitySkipped: string[] = [];
+      for (const routeId of order) {
+        if (routeId === providerId) continue; // the dead route is never re-engaged
+        // One engage per route per episode: a route this episode already engaged
+        // is not stepped back onto (the bound that makes a walk terminate even
+        // when another route's ring still has keys).
+        if (episode?.visited.has(routeId)) {
+          if (collect) skipped.push(routeId);
+          continue;
+        }
+        // The walk is one-directional within an episode: the route whose death
+        // opened it is the fail-back target, never a candidate, or the walk could
+        // step back onto a route that already refused this request and the
+        // episode would not stay inside |order| - 1 engages.
+        if (routeId === episode?.primary) {
+          if (collect) skipped.push(routeId);
+          continue;
+        }
+        const route = registeredRoutes.get(routeId);
+        if (!route) {
+          if (collect) skipped.push(routeId); // not registered this build
+          continue;
+        }
+        // The ring's own selection answer, not its strict health count: a key
+        // whose backoff window elapsed is servable (getActiveKey would
+        // re-enable it), so a route must never be passed over only because it
+        // sits inside a window that has already ended. An unconfigured ring
+        // (total === 0) answers false the same way.
+        if (!route.ring.canServeNow()) {
+          if (collect) skipped.push(routeId);
+          continue;
+        }
+        const providerModelId = resolveRouteModel(route, targetModelId);
+        if (!providerModelId) {
+          if (collect) skipped.push(routeId); // cannot serve this model id
+          continue;
+        }
+        // The route is otherwise eligible; skip it only when its cell refused
+        // THIS model id recently. Scoped to the id on purpose: the same route may
+        // still serve another model id from its map, and a death past the (short)
+        // capacity bound says the cell has had time to recover.
+        const capacityDeath = deaths?.get(routeId);
+        if (
+          signal.class === "capacity" &&
+          isFreshCapacityDeath(
+            capacityDeath,
+            at,
+            modelCapacityFreshnessMs,
+            targetModelId,
+          )
+        ) {
+          if (collect) {
+            capacitySkipped.push(routeId);
+            reportCapacitySkip(
+              routeId,
+              capacityDeath,
+              at,
+              modelCapacityFreshnessMs,
+            );
+          }
+          continue;
+        }
+        // The route is otherwise eligible; skip it only when it recently refused
+        // this same request. Recorded so the no-route diagnostic still fires
+        // when this leaves nothing to engage.
+        const death = deaths?.get(routeId);
+        if (
+          signal.class === "shape" &&
+          signal.status !== null &&
+          isFreshShapeDeath(
+            death,
+            at,
+            probeFreshnessMs,
+            targetModelId,
+            signal.status,
+          )
+        ) {
+          if (collect) {
+            shapeSkipped.push(routeId);
+            reportShapeSkip(routeId, death, at, probeFreshnessMs);
+          }
+          continue;
+        }
+        // The route is otherwise eligible; skip it only when a fresh probe
+        // says it cannot serve. Recorded so the no-route diagnostic still fires
+        // when probe steering leaves nothing to engage.
+        const verdict = probeStates?.get(routeId);
+        if (isMeasuredUnavailable(verdict, at, probeFreshnessMs)) {
+          if (collect) {
+            probeSkipped.push(routeId);
+            reportProbeSkip(routeId, verdict, at, probeFreshnessMs);
+          }
+          continue;
+        }
+        found.push({ routeId, providerModelId });
       }
-      // The walk is one-directional within an episode: the route whose death
-      // opened it is the fail-back target, never a candidate, or the walk could
-      // step back onto a route that already refused this request and the
-      // episode would not stay inside |order| - 1 engages.
-      if (routeId === episode?.primary) {
-        skipped.push(routeId);
-        continue;
+      return {
+        candidates: found,
+        skipped,
+        probeSkipped,
+        shapeSkipped,
+        capacitySkipped,
+      };
+    };
+
+    const primary = scan(modelId, true);
+    let candidates = primary.candidates;
+    // Cross-model fallback: a key-class death that leaves nothing serving the
+    // dead turn's model id may move the turn to another model the owner listed,
+    // in list order, on the first route that serves it with a key available
+    // now. The other classes are facts about the request or the cell, and they
+    // never consult it.
+    let fallbackModelId: string | null = null;
+    const fallbackTried: string[] = [];
+    if (candidates.length === 0 && signal.class === "key") {
+      for (const id of modelFallback) {
+        if (id === modelId || fallbackTried.includes(id)) continue;
+        fallbackTried.push(id);
+        const alt = scan(id, false);
+        if (alt.candidates.length > 0) {
+          candidates = alt.candidates;
+          fallbackModelId = id;
+          break;
+        }
       }
-      const route = registeredRoutes.get(routeId);
-      if (!route) {
-        skipped.push(routeId); // not registered this build
-        continue;
-      }
-      // A ring with total === 0 is unconfigured; usable === 0 means every key
-      // is spent/backing off. Either way the route is not engageable now.
-      if (route.ring.health().usable <= 0) {
-        skipped.push(routeId);
-        continue;
-      }
-      const providerModelId = resolveRouteModel(route, modelId);
-      if (!providerModelId) {
-        skipped.push(routeId); // cannot serve this model id
-        continue;
-      }
-      // The route is otherwise eligible; skip it only when its cell refused
-      // THIS model id recently. Scoped to the id on purpose: the same route may
-      // still serve another model id from its map, and a death past the (short)
-      // capacity bound says the cell has had time to recover.
-      const capacityDeath = deaths?.get(routeId);
-      if (
-        signal.class === "capacity" &&
-        isFreshCapacityDeath(
-          capacityDeath,
-          at,
-          modelCapacityFreshnessMs,
-          modelId,
-        )
-      ) {
-        capacitySkipped.push(routeId);
-        reportCapacitySkip(
-          routeId,
-          capacityDeath,
-          at,
-          modelCapacityFreshnessMs,
-        );
-        continue;
-      }
-      // The route is otherwise eligible; skip it only when it recently refused
-      // this same request. Recorded so the no-route diagnostic still fires
-      // when this leaves nothing to engage.
-      const death = deaths?.get(routeId);
-      if (
-        signal.class === "shape" &&
-        signal.status !== null &&
-        isFreshShapeDeath(death, at, probeFreshnessMs, modelId, signal.status)
-      ) {
-        shapeSkipped.push(routeId);
-        reportShapeSkip(routeId, death, at, probeFreshnessMs);
-        continue;
-      }
-      // The route is otherwise eligible; skip it only when a fresh probe
-      // says it cannot serve. Recorded so the no-route diagnostic still fires
-      // when probe steering leaves nothing to engage.
-      const verdict = probeStates?.get(routeId);
-      if (isMeasuredUnavailable(verdict, at, probeFreshnessMs)) {
-        probeSkipped.push(routeId);
-        reportProbeSkip(routeId, verdict, at, probeFreshnessMs);
-        continue;
-      }
-      candidates.push({ routeId, providerModelId });
     }
     // No other route exists at all → nothing is configured to rotate to:
     // byte-identical silent inert.
     if (
       candidates.length === 0 &&
-      skipped.length === 0 &&
-      probeSkipped.length === 0 &&
-      shapeSkipped.length === 0 &&
-      capacitySkipped.length === 0
+      primary.skipped.length === 0 &&
+      primary.probeSkipped.length === 0 &&
+      primary.shapeSkipped.length === 0 &&
+      primary.capacitySkipped.length === 0
     )
       return null;
     return {
       from: providerId,
       modelId,
       candidates,
-      skipped,
-      probeSkipped,
-      shapeSkipped,
-      capacitySkipped,
+      skipped: primary.skipped,
+      probeSkipped: primary.probeSkipped,
+      shapeSkipped: primary.shapeSkipped,
+      capacitySkipped: primary.capacitySkipped,
       failed: [],
+      fallbackModelId,
+      fallbackTried,
     };
   };
 
@@ -1728,6 +1853,22 @@ export function createRotationEngine(deps: {
         );
         return capacityRetryMarker(signal.status);
       }
+      if (plan.fallbackModelId) {
+        // Cross-model fallback: the dead route's ring is spent AND no
+        // configured route serves the dead turn's model id, so the turn moves
+        // to a model the owner listed. One notice, naming both ids.
+        const fallbackMapped =
+          target.providerModelId !== plan.fallbackModelId
+            ? ` as ${target.providerModelId}`
+            : "";
+        engage.notify(
+          `[pi-braid-providers] ${plan.from} route ring exhausted (no usable key; quota/auth-class denial) ` +
+            `and no configured route serves ${plan.modelId} — moved the turn from ${plan.modelId} to ` +
+            `${plan.fallbackModelId}: rotated to ${target.routeId} serving ${plan.fallbackModelId}${fallbackMapped}. ` +
+            `The failed turn is retrying there; a bounded fail-back probe re-checks ${plan.from} at turn boundaries.`,
+        );
+        return ROTATION_RETRY_MARKER;
+      }
       // The classifier saw only the error text, never the reason behind it: a
       // spent subscription allowance and a dead key both arrive here, so the
       // notice states the fact the ring reports (this route has no usable key),
@@ -1753,6 +1894,9 @@ export function createRotationEngine(deps: {
           : "",
         plan.capacitySkipped.length > 0
           ? `cell at capacity for this model (fresh): ${plan.capacitySkipped.join(", ")}`
+          : "",
+        plan.fallbackTried.length > 0
+          ? `model fallback tried: ${plan.fallbackTried.join(", ")}`
           : "",
         plan.failed.length > 0
           ? `engage failed: ${plan.failed.join(", ")}`
@@ -2717,12 +2861,13 @@ export function isBackendUnavailable(errText: string): boolean {
 export function isKeyRotationError(errText: string): boolean {
   // WAF / infra-block pages are NEVER key-rotation — they carry a stray
   // 403/402 status on an HTML edge page and must not exhaust a healthy key.
-  // Check first so the `includes("403")` guard below can't fire on an edge page.
+  // Check first so the 403 arm below can't fire on an edge page.
   if (isWafBlockError(errText)) return false;
   // A capacity refusal is a statement about the serving cell. No key rotation
   // changes how full it is, so whatever status (`403`, `402`) or quota idiom
   // rides along with the sentence, the key is innocent.
   if (isCapacityRefusal(errText)) return false;
+  const status = httpStatusOf(errText);
   const isQuota =
     errText.includes("402") ||
     /no quota|quota left|insufficient.{0,24}(credit|balance)|billing|out of budget|quota|balance/.test(
@@ -2732,7 +2877,14 @@ export function isKeyRotationError(errText: string): boolean {
   const isAuth =
     errText.includes("401") ||
     /invalid.{0,24}api.?key|invalid.?credentials|unauthorized/.test(errText);
-  const isForbidden = errText.includes("403");
+  // 403 is forbidden as a STATUS, not as a substring: a byte count
+  // ("expected 4032 bytes"), a size bound ("<= 1403") or a request id
+  // ("403-abc") carries the digits inside a larger token and says nothing
+  // about the credential. When the text frames no status at all, the old
+  // answer is kept through a boundary-aware token test, so a bare
+  // "403 Forbidden" still rotates and "1403" still does not.
+  const isForbidden =
+    status === 403 || (status === null && /\b403\b/.test(errText));
   return isQuota || isAuth || isForbidden;
 }
 
@@ -3055,9 +3207,11 @@ export function routeUsable(
   // serves. The seam has nothing to say, so the call proceeds as before.
   if (!route) return true;
   if (!routeServesModelId(route, modelId)) return true;
-  // The ring's own health: a route with every key spent is unusable for the
-  // next auxiliary call exactly as it is for the next turn.
-  if (route.ring.health().usable <= 0) return false;
+  // The ring's own selection answer: a route with no key servable now (every
+  // key spent and still inside its backoff window) is unusable for the next
+  // auxiliary call exactly as it is for the next turn, and a key whose window
+  // has elapsed keeps the route usable.
+  if (!route.ring.canServeNow()) return false;
   // The recorded request-shape death, on the same bound the walk consumes.
   // `<= 0` is the explicit off switch shared with probe steering, so the death
   // leg is ignored and only the ring's health decides.

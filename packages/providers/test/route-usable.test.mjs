@@ -37,6 +37,7 @@
  */
 import { spawnSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -116,7 +117,8 @@ async function run() {
   const buildDir = mkdtempSync(join(tmpdir(), "pi-braid-route-usable-build-"));
   try {
     process.env.HOME = scratch;
-    const owned = /^(ALPHA_KEY|BETA_KEY|DELTA_KEY|EPSILON_KEY)(_P\d+)?$/;
+    const owned =
+      /^(ALPHA_KEY|BETA_KEY|DELTA_KEY|EPSILON_KEY|WINDOW_KEY|ZETA_KEY)(_P\d+)?$/;
     for (const key of Object.keys(process.env)) {
       if (owned.test(key)) delete process.env[key];
     }
@@ -124,6 +126,8 @@ async function run() {
     process.env.BETA_KEY = "beta-key-0";
     process.env.DELTA_KEY = "delta-key-0";
     process.env.EPSILON_KEY = "epsilon-key-0";
+    process.env.WINDOW_KEY = "window-key-0";
+    process.env.ZETA_KEY = "zeta-key-0";
 
     const { rl, keyRing, log, rs } = loadModules(buildDir);
     const agentDir = join(scratch, ".pi", "agent");
@@ -211,6 +215,47 @@ async function run() {
       check(
         "a route whose every key is spent answers false",
         ask(MODEL, "alpha") === false,
+      );
+    }
+
+    // ── 4b. Eligibility reads the backoff window, not the strict count ────
+    // The ring re-enables a key whose backoff elapsed inside getActiveKey, but
+    // health().usable keeps counting it exhausted. A route passed over on that
+    // count never serves, so its key never heals. The walk's question must be
+    // the selection question: inside the window no, past it yes.
+    {
+      let windowNow = NOW;
+      const windowRing = keyRing.createKeyRing({
+        prefix: "WINDOW_KEY",
+        stateFile: "window",
+        now: () => windowNow,
+      });
+      rl.registerRoute({
+        providerId: "window",
+        keys: "WINDOW_KEY",
+        modelIds: [MODEL],
+        ring: windowRing,
+      });
+      windowRing.exhaustActiveKey();
+      windowNow = NOW + 1_000; // 1s into the 10s initial backoff
+      check(
+        "a key 1s into its backoff window is not engageable",
+        ask(MODEL, "window") === false,
+      );
+      check(
+        "the strict health count still reads zero inside the window (the base reading)",
+        windowRing.health().usable === 0,
+        JSON.stringify(windowRing.health()),
+      );
+      windowNow = NOW + 60_000; // past the 10s initial backoff
+      check(
+        "60s later the strict count is still zero, yet the route is engageable",
+        windowRing.health().usable === 0 && ask(MODEL, "window") === true,
+        `${JSON.stringify(windowRing.health())} ask=${ask(MODEL, "window")}`,
+      );
+      check(
+        "and selection agrees: getActiveKey serves the key",
+        windowRing.getActiveKey() === "window-key-0",
       );
     }
 
@@ -308,6 +353,59 @@ async function run() {
           JSON.stringify(rl.getKeyRingStatusForTest("delta")) ===
             JSON.stringify(ringBefore),
         JSON.stringify(rl.getKeyRingStatusForTest("delta")),
+      );
+    }
+
+    // ── 7b. A "403" inside a number is not a forbidden status ────────────
+    // Measured rows: the substring test retired a healthy key on a byte
+    // count, a size bound and a request id. Each must return false and leave
+    // the ring and its state file untouched; a genuine 403 and the quota texts
+    // still retire one.
+    {
+      const ringFile = ringStatePath("delta");
+      const fileBefore = existsSync(ringFile)
+        ? readFileSync(ringFile, "utf8")
+        : null;
+      const statusBefore = rl.getKeyRingStatusForTest("delta");
+      for (const text of [
+        "400 Bad Request: expected 4032 bytes, got 8100",
+        "400 Bad Request: field 'size' must be <= 1403",
+        "500 Internal Server Error: upstream request id 403-abc",
+      ]) {
+        check(
+          `a 403 inside a number does not retire a key: ${text}`,
+          rl.reportKeyRingFailure(MODEL, "delta", text) === false &&
+            JSON.stringify(rl.getKeyRingStatusForTest("delta")) ===
+              JSON.stringify(statusBefore) &&
+            (existsSync(ringFile) ? readFileSync(ringFile, "utf8") : null) ===
+              fileBefore,
+          JSON.stringify(rl.getKeyRingStatusForTest("delta")),
+        );
+      }
+      rl.registerRoute({
+        providerId: "zeta",
+        keys: "ZETA_KEY",
+        modelIds: [MODEL],
+        ring: keyRing.createKeyRing({
+          prefix: "ZETA_KEY",
+          stateFile: "zeta",
+        }),
+      });
+      check(
+        "a genuine 403 Forbidden still retires the key",
+        rl.reportKeyRingFailure(MODEL, "zeta", "403 Forbidden") === true &&
+          rl.getKeyRingStatusForTest("zeta").usable === 0,
+        JSON.stringify(rl.getKeyRingStatusForTest("zeta")),
+      );
+      rl.reportKeyRingSuccess(MODEL, "zeta");
+      check(
+        "agent-zero's quota text still retires the key",
+        rl.reportKeyRingFailure(
+          MODEL,
+          "zeta",
+          '403: {"message":"Insufficient quota for request cost"}',
+        ) === true && rl.getKeyRingStatusForTest("zeta").usable === 0,
+        JSON.stringify(rl.getKeyRingStatusForTest("zeta")),
       );
     }
 

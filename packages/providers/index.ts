@@ -867,6 +867,7 @@ export default async function (pi: ExtensionAPI) {
   const engine = createRotationEngine({
     order: routes.map((route) => route.provider),
     probeFreshnessMs: providersSettings.probeFreshnessMs,
+    modelFallback: providersSettings.modelFallback,
     probeStates: () => {
       const states = new Map<string, RouteProbeVerdict>();
       for (const [routeId, entry] of Object.entries(readRouteState().routes)) {

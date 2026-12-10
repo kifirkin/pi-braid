@@ -116,8 +116,20 @@ export interface KeyRing {
   exhaustActiveKey(): boolean;
   /** Mark the active key as successful — resets its retry count and un-exhausts it. */
   markSuccess(): void;
-  /** True when every key is exhausted and none are past their backoff window. */
+  /**
+   * True when every key is exhausted, ignoring the backoff window (a key past
+   * it still counts here). The strict configuration view; selection's own
+   * question is canServeNow.
+   */
   isFullyExhausted(): boolean;
+  /**
+   * True when a request now would be served a key: some key is not exhausted,
+   * or an exhausted one is past its backoff window. Read-only, unlike
+   * getActiveKey: it neither re-enables a key nor persists the expiry, so a
+   * caller that only asks (the route walk's eligibility test) can never spend
+   * state to learn the answer.
+   */
+  canServeNow(): boolean;
   /** Snapshot of key ring health for diagnostics. */
   getStatus(): { usable: number; total: number; nextRetryMs: number | null };
   /** Rotation health snapshot: keys remaining / exhausted + active index. */
@@ -521,6 +533,21 @@ export function createKeyRing(config: KeyRingConfig): KeyRing {
     return countUsable(state.entries) === 0;
   }
 
+  /**
+   * The question getActiveKey() answers, without its side effects: a key is
+   * available when one is not exhausted, or one is exhausted but its backoff
+   * window has elapsed. Same in-memory state and same clock as selection; the
+   * disk merge and the re-enable stay getActiveKey's job at selection time.
+   */
+  function canServeNow(): boolean {
+    const at = now();
+    return state.entries.some(
+      (entry) =>
+        !entry.exhausted ||
+        at - entry.exhaustedAt >= backoffMs(entry.retryCount),
+    );
+  }
+
   function health(): RingHealth {
     const total = state.entries.length;
     const usable = countUsable(state.entries);
@@ -653,6 +680,7 @@ export function createKeyRing(config: KeyRingConfig): KeyRing {
     exhaustActiveKey,
     markSuccess,
     isFullyExhausted,
+    canServeNow,
     getStatus,
     health,
     get size() {
