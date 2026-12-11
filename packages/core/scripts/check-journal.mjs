@@ -28,20 +28,23 @@
  * The journal is a population, not a file. Rotation moves a prefix of the live
  * journal into `journal-<year>.jsonl` beside it (the name is stated once, in
  * the path helper both this program and the writer import), so a reference is
- * resolved across the live file and every rotated sibling. Three readings are
+ * resolved across the live file and every rotated sibling. Four readings are
  * informational and never fail a run on their own, because none of them
  * proves an entry false:
  *   ROTATED     a `supersedes` target lives in a rotated sibling
- *   UNRESOLVED  an evidence reference cannot be resolved from this root: it is
- *               absolute, it climbs above the root, or its first component
- *               does not exist here. The root is not the base the entry was
- *               written against, so this tree cannot say the file is gone; it
- *               can only say it cannot read the reference from here
+ *   ELSEWHERE   an evidence reference resolves, but in a root other than the
+ *               working one; the line names that root, and it never counts as
+ *               resolved-at-the-working-root
+ *   UNRESOLVED  an evidence reference cannot be resolved from any root: it is
+ *               absolute and outside them all, it climbs above them, or its
+ *               first component does not exist. The roots are not the base the
+ *               entry was written against, so no tree can say the file is gone;
+ *               they can only say the reference cannot be read from here
  *   MOVED       the newest entry records a successor journal file, and currency
  *               is read from there
  * A run that exits 0 with UNRESOLVED lines has not shown the entries true; it
- * has shown only that this root cannot adjudicate them. `ABSENT` is the class
- * that would, and it keeps failing the run.
+ * has shown only that no supplied root can adjudicate them. `ABSENT` is the
+ * class that would, and it keeps failing the run.
  *
  * Every run ends with one instrument line counting findings by class, so two
  * runs compare directly and a checker that got quieter instead of more honest
@@ -62,14 +65,14 @@
  * finding.
  *
  * Usage:
- *   node scripts/check-journal.mjs [--cwd <dir>] [--project <slug>] [--digest]
+ *   node scripts/check-journal.mjs [--cwd <dir>] [--project <slug>] [--root <dir>]... [--digest]
  *
  * The journal is the project's, not the checkout's: with no --project the slot
  * comes from the directory the run is rooted at, and a linked worktree resolves
  * to the checkout it was branched from, because `git worktree` puts the tree
  * somewhere else and keeps one repository. Evidence references are resolved
- * from the directory the run was given, which is the tree the entries were read
- * in.
+ * against a list of roots -- the trees a seat may have written them in -- with
+ * the directory the run was given always among them; see the root list below.
  *
  * Exit: 0 clean (informational readings may still print; --digest prints the
  *       open program instead), 2 at least one finding from the list above, 1 an
@@ -77,9 +80,9 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -137,17 +140,19 @@ const args = process.argv.slice(2);
 let cwd = process.cwd();
 let project = "";
 let digest = false;
+const rootArgs = [];
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
   if (arg === "--cwd") cwd = resolve(args[++i] ?? "");
   else if (arg === "--project") project = args[++i] ?? "";
+  else if (arg === "--root") rootArgs.push(args[++i] ?? "");
   else if (arg === "--digest") digest = true;
   else if (arg === "--help" || arg === "-h") {
     process.stdout.write(
-      "usage: check-journal [--cwd <dir>] [--project <slug>] [--digest]\n" +
+      "usage: check-journal [--cwd <dir>] [--project <slug>] [--root <dir>]... [--digest]\n" +
         "exit 0 clean, 2 findings " +
         "(LINE|FIELDS|TIME|DUP|ORDER|DANGLING|FORK|ABSENT|EVIDENCE|ARCHIVE|STALE)\n" +
-        "informational, never an exit code: ROTATED, UNRESOLVED, MOVED\n",
+        "informational, never an exit code: ROTATED, ELSEWHERE, UNRESOLVED, MOVED\n",
     );
     process.exit(0);
   } else die(2, `check-journal: unknown argument ${JSON.stringify(arg)}`);
@@ -192,6 +197,61 @@ function projectDirectory(dir) {
   const commonDir = resolve(toplevel, common);
   if (basename(commonDir) !== ".git") return toplevel;
   return dirname(commonDir);
+}
+
+// ── The roots evidence is read against ────────────────────────────────────
+//
+// An evidence reference is relative, and the seat that wrote it was working in
+// some tree; the journal outlives that tree. One root cannot answer for all of
+// them, so the set is data rather than a literal:
+//
+//   --root <dir>          the caller's own answer, tried first
+//   BRAID_JOURNAL_ROOTS   colon-separated; the machine's list, the layer outside
+//                         the repository
+//   $PWD                  the run's working root, always present
+//   this file's package and checkout    so a run from inside a checkout reads it
+//   the checkouts beside that checkout   found by layout, never by name: the
+//                         companion trees a project's work is recorded in are
+//                         checkouts next to it, and naming one would put a
+//                         machine's project into a shipped script
+//   the agent's installed skills        a seat working on a skill writes
+//                         evidence relative to the skill's own tree
+//
+// A root that does not exist is still a root: the walk over it reports the
+// first component it cannot read, exactly as a stale path should.
+const roots = [];
+const seenRoots = new Set();
+function addRoot(dir) {
+  if (typeof dir !== "string" || !dir.trim()) return;
+  const full = resolve(dir.trim());
+  if (seenRoots.has(full)) return;
+  seenRoots.add(full);
+  roots.push(full);
+}
+for (const dir of rootArgs) addRoot(dir);
+for (const dir of (process.env.BRAID_JOURNAL_ROOTS ?? "").split(delimiter)) addRoot(dir);
+addRoot(cwd);
+addRoot(ROOT);
+const ownCheckout = git(import.meta.dirname, ["rev-parse", "--show-toplevel"]);
+if (ownCheckout !== null) {
+  addRoot(ownCheckout);
+  try {
+    for (const name of readdirSync(dirname(ownCheckout))) {
+      const beside = join(dirname(ownCheckout), name);
+      if (existsSync(join(beside, ".git"))) addRoot(beside);
+    }
+  } catch {
+    /* no neighbourhood to read */
+  }
+}
+const agentDir = process.env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".pi", "agent");
+try {
+  for (const name of readdirSync(join(agentDir, "skills"))) {
+    const skill = join(agentDir, "skills", name);
+    if (existsSync(join(skill, "SKILL.md"))) addRoot(skill);
+  }
+} catch {
+  /* no skills tree to read */
 }
 
 const slug = project || projectSlugFromCwd(projectDirectory(cwd));
@@ -248,6 +308,21 @@ const DECLARED_LEGACY = [
     seq: 285,
     shape: "FIELDS",
     why: "a decision written before the writer required a reason",
+  },
+  {
+    seq: 300,
+    shape: "FIELDS",
+    why: 'an entry of kind "wave", which the writer no longer emits',
+  },
+  {
+    seq: 301,
+    shape: "FIELDS",
+    why: 'an entry of kind "wave", which the writer no longer emits',
+  },
+  {
+    seq: 302,
+    shape: "FIELDS",
+    why: 'an entry of kind "release", which the writer no longer emits',
   },
   {
     seq: 333,
@@ -440,21 +515,26 @@ for (const { entry } of entries) {
   }
 }
 
-// ── Evidence: what this root can and cannot adjudicate ────────────────────
+// ── Evidence: what the roots can and cannot adjudicate ────────────────────
 //
-// An evidence reference is a claim about the tree this run is rooted at, and
-// resolving one is a walk from that root down its components. Where the walk
-// stops is the whole distinction:
+// An evidence reference is a claim about the tree it was written in, and the
+// root list above is this run's set of candidate trees. Resolving one is a walk
+// from a root down its components. Where the walk stops is the whole
+// distinction:
 //
-//   resolved    every component exists: nothing to report.
-//   ABSENT      every component above the missing one exists, so this tree is
-//               the base the entry was written against and the file it names is
-//               gone. This class fails the run.
-//   UNRESOLVED  the walk stops at the first component, or the reference is
-//               absolute or climbs above the root. The root is not the base, so
-//               the tree cannot say the file is missing; it says only that it
-//               cannot read the reference from here, and names the root it
-//               tried and the raw string it was given.
+//   resolved    every component exists under the working root: nothing to report.
+//   ELSEWHERE   it resolves under a root that is not the working root. The file
+//               is real, but not where this run reads; the line names the root
+//               that holds it, never the working one, and it does not fail the
+//               run.
+//   ABSENT      every component above the missing one exists under the working
+//               root, so that tree is the base the entry was written against
+//               and the file it names is gone. This class fails the run.
+//   UNRESOLVED  no root resolves it and the working root stops at the first
+//               component, or the reference is absolute outside every root, or
+//               it climbs above them. No root is the base, so none can say the
+//               file is missing; the run says only that it cannot read the
+//               reference from here. It does not fail.
 //
 // A command, a sentence or a revision is not a path and is left alone:
 // inventing a resolution rule for shapes the journal does not define would fail
@@ -470,29 +550,20 @@ function pathOf(reference) {
   return PATH_LIKE.test(withoutLines) ? withoutLines : null;
 }
 
-/** Where one path stands against the root this run was given. */
-function evidenceVerdict(path) {
-  if (path.startsWith("/") || path.startsWith("~")) {
-    const full = path.startsWith("~") ? join(homedir(), path.slice(1)) : path;
-    if (existsSync(full)) return { resolved: true };
-    // An absolute reference that lands inside this root is this tree's claim
-    // after all, so a missing file there is absent rather than unreadable. One
-    // that lands outside it is not this root's to judge, and staying silent
-    // about the difference would let an entry escape ABSENT by writing the
-    // root's own path in full.
-    const inside = relative(cwd, full);
-    if (inside && inside !== ".." && !inside.startsWith(`..${sep}`)) return { absent: true };
-    return {
-      reason: path.startsWith("~")
-        ? "home-relative and not on this machine"
-        : "absolute and outside this root",
-    };
-  }
+/** Whether an absolute path is inside a root. The root itself is not a file,
+ *  so an empty relative answer is not inside. */
+function within(root, full) {
+  const inside = relative(root, full);
+  return inside !== "" && inside !== ".." && !inside.startsWith(`..${sep}`);
+}
+
+/** Where one relative path stands against one root. */
+function verdictAt(path, root) {
   const parts = path.split("/").filter((part) => part && part !== ".");
   if (parts.length === 0 || parts.includes("..")) {
     return { reason: "climbs above the root" };
   }
-  let cursor = cwd;
+  let cursor = root;
   for (let index = 0; index < parts.length; index++) {
     cursor = resolve(cursor, parts[index]);
     if (existsSync(cursor)) continue;
@@ -500,6 +571,42 @@ function evidenceVerdict(path) {
     return { absent: true };
   }
   return { resolved: true };
+}
+
+/** Where one path stands across the whole root list. The first root that
+ *  resolves it wins; the working root decides ABSENT, because it is the one
+ *  base the run was given rather than inferred; and a reference no root can
+ *  read is UNRESOLVED. */
+function evidenceVerdict(path) {
+  const working = resolve(cwd);
+  if (path.startsWith("/") || path.startsWith("~")) {
+    const full = path.startsWith("~") ? join(homedir(), path.slice(1)) : path;
+    if (existsSync(full)) {
+      const holder = roots.find((root) => within(root, full));
+      if (holder === undefined || holder === working) return { resolved: true };
+      return { resolvedAt: holder };
+    }
+    // An absolute reference that lands inside a root is that tree's claim
+    // after all, so a missing file there is absent rather than unreadable. One
+    // that lands outside every root is not the roots' to judge, and staying
+    // silent about the difference would let an entry escape ABSENT by writing
+    // the root's own path in full.
+    const holder = roots.find((root) => within(root, full));
+    if (holder !== undefined) return { absent: true, root: holder };
+    return {
+      reason: path.startsWith("~")
+        ? "home-relative and not on this machine"
+        : "absolute and outside every root",
+    };
+  }
+  let atWorking = null;
+  for (const root of roots) {
+    const verdict = verdictAt(path, root);
+    if (verdict.resolved) return root === working ? { resolved: true } : { resolvedAt: root };
+    if (root === working) atWorking = verdict;
+  }
+  if (atWorking?.absent) return { absent: true, root: working };
+  return { reason: atWorking?.reason ?? "no root to read it from" };
 }
 
 for (const { entry } of entries) {
@@ -511,7 +618,9 @@ for (const { entry } of entries) {
     if (verdict.resolved) continue;
     const raw = reference.trim();
     if (verdict.absent) {
-      finding("ABSENT", `seq ${entry.seq} names ${raw}, missing under ${cwd} (no unverified flag)`);
+      finding("ABSENT", `seq ${entry.seq} names ${raw}, missing under ${verdict.root} (no unverified flag)`);
+    } else if (verdict.resolvedAt !== undefined) {
+      warning("ELSEWHERE", `seq ${entry.seq} names ${raw}, resolved at ${verdict.resolvedAt}`);
     } else {
       warning(
         "UNRESOLVED",
@@ -682,7 +791,7 @@ function classOf(line) {
   return line.split(/[:\s]/, 1)[0];
 }
 
-const CENSUS = ["ABSENT", "UNRESOLVED", "ROTATED", "DANGLING"];
+const CENSUS = ["ABSENT", "UNRESOLVED", "ROTATED", "DANGLING", "ELSEWHERE"];
 
 /** The seq a problem is about, or null when it is about no single entry.
  *

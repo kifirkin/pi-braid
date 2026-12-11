@@ -32,6 +32,7 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CHECK = join(__dirname, "..", "..", "..", "scripts", "check-journal.mjs");
+const APPEND = join(__dirname, "..", "..", "..", "scripts", "journal-append.mjs");
 
 console.log("check-journal test\n");
 
@@ -71,7 +72,7 @@ function entry(seq, over = {}) {
   };
 }
 
-function run({ lines, outcomes, archives = {}, digest = false, home, files = {} }) {
+function run({ lines, outcomes, archives = {}, digest = false, home, files = {}, roots = [] }) {
   const braidHome = home ?? mkdtempSync(join(tmpdir(), "journal-check-braid-"));
   const project = mkdtempSync(join(tmpdir(), "journal-check-proj-"));
   writeFileSync(join(project, "README.md"), "# fixture project\n");
@@ -98,7 +99,15 @@ function run({ lines, outcomes, archives = {}, digest = false, home, files = {} 
   }
   const result = spawnSync(
     process.execPath,
-    [CHECK, "--cwd", project, "--project", "check", ...(digest ? ["--digest"] : [])],
+    [
+      CHECK,
+      "--cwd",
+      project,
+      "--project",
+      "check",
+      ...roots.flatMap((root) => ["--root", root]),
+      ...(digest ? ["--digest"] : []),
+    ],
     { env: { ...process.env, BRAID_HOME: braidHome }, encoding: "utf8" },
   );
   return result;
@@ -227,6 +236,63 @@ test("the same reference with no directory to resolve through is UNRESOLVED and 
     result.stdout,
     /UNRESOLVED seq 1 names packages\/core\/src\/nope\.ts, cannot resolve from .*: no packages at the root/,
   );
+});
+
+test("a reference that exists only in a second root is ELSEWHERE, and ABSENT without that root", () => {
+  const second = mkdtempSync(join(tmpdir(), "journal-check-second-"));
+  mkdirSync(join(second, "shared"), { recursive: true });
+  writeFileSync(join(second, "shared", "artifact.md"), "# the file lives in the other tree\n");
+  const lines = [entry(1, { evidence: ["shared/artifact.md"] })];
+  const files = { "shared/.keep": "" };
+  const elsewhere = run({ lines, files, roots: [second] });
+  assert.equal(elsewhere.status, 0, elsewhere.stdout + elsewhere.stderr);
+  assert.ok(
+    elsewhere.stdout.includes(`ELSEWHERE seq 1 names shared/artifact.md, resolved at ${second}`),
+    elsewhere.stdout,
+  );
+  const absent = run({ lines, files });
+  expectFinding(
+    absent,
+    /ABSENT seq 1 names shared\/artifact\.md, missing under .* \(no unverified flag\)/,
+    "ABSENT-without-root",
+  );
+});
+
+test("an absolute reference outside every root is UNRESOLVED and exits 0", () => {
+  const result = run({ lines: [entry(1, { evidence: ["/nonexistent-braid-fixture/gone.ts"] })] });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(
+    result.stdout,
+    /UNRESOLVED seq 1 names \/nonexistent-braid-fixture\/gone\.ts, cannot resolve from .*: absolute and outside every root/,
+  );
+});
+
+test("a declared legacy row stops excusing when its seq leaves the fixture: the count falls", () => {
+  const withRow = run({ lines: [entry(300, { kind: "wave" })] });
+  assert.equal(withRow.status, 0, withRow.stdout + withRow.stderr);
+  assert.match(withRow.stdout, /DECLARED seq 300 FIELDS line 1: unknown kind "wave"/);
+  assert.match(withRow.stdout, /declared 1 of \d+/);
+  const withoutRow = run({ lines: [entry(1)] });
+  assert.equal(withoutRow.status, 0, withoutRow.stdout + withoutRow.stderr);
+  assert.match(withoutRow.stdout, /declared 0 of \d+/);
+});
+
+test("the current writer still refuses a wave kind: history is declared, not admitted", () => {
+  const home = mkdtempSync(join(tmpdir(), "journal-check-braid-"));
+  const project = mkdtempSync(join(tmpdir(), "journal-check-proj-"));
+  writeFileSync(join(project, "README.md"), "# fixture project\n");
+  const result = spawnSync(process.execPath, [APPEND, "--cwd", project], {
+    input: JSON.stringify({
+      kind: "wave",
+      subject: "check",
+      text: "A fixture line tries a kind the writer no longer emits.",
+      evidence: ["README.md"],
+    }),
+    env: { ...process.env, BRAID_HOME: home, PI_SESSION_FILE: "", PI_SESSION_ID: "fixture-seat" },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stderr + result.stdout, /unknown kind "wave"/);
 });
 
 test("a supersedes naming an absent seq is DANGLING", () => {

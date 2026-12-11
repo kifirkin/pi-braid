@@ -212,7 +212,7 @@ test("an absolute path outside the root that is gone is UNRESOLVED, and the same
   expectation(
     run(bench({ live: [entry(1, { evidence: [gone] })] })),
     0,
-    /UNRESOLVED seq 1 names \/nonexistent-braid-fixture\/gone\.ts.*absolute and outside this root/,
+    /UNRESOLVED seq 1 names \/nonexistent-braid-fixture\/gone\.ts.*absolute and outside every root/,
     "UNRESOLVED-absolute",
   );
   // An absolute reference carrying this root's own prefix is a claim about this
