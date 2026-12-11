@@ -10,18 +10,18 @@
  *    entry, so the native sections braid replaces must be emptied or they
  * reach the model (project_context, skills, addendum), and caller-supplied
  *    entries must not be left in the map, or each renders a second time.
- * 2. Order: caller-supplied section entries must be read out of the options
- *    map before publication replaces it, or they never reach braid's stable
- *    group. The wiring assertion in test-native-prompt-parity.mjs pins the
- *    handler's order.
+ * 2. Order: caller-supplied section entries and the append text must be read
+ *    out of the options map before publication replaces it, or they never
+ *    reach braid's stable group. `publishLikeHandler` below performs that
+ *    read in the handler's order, so a drop or a double render fails here.
  *
  * Every assertion runs pi's installed builder over the options the production
  * `publishPromptSections` produced, so it fails on the real rendered section
  * set rather than on a hand-mirror.
  *
  * Seam note: pi's exports map blocks subpath imports, so the internal builder
- * is imported by file URL resolved from the package entry (same seam as
- * test-native-prompt-parity.mjs). It fails loudly if pi relocates the module.
+ * is imported by file URL resolved from the package entry. It fails loudly if
+ * pi relocates the module.
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -40,7 +40,7 @@ const { composeSections, composeSectionMap, simpleSection } = await import(
 const { customSectionsFrom } = await import(
   join(ROOT, "dist", "extensions", "core", "prompt-builder", "custom-sections.js")
 );
-const { piReferenceSection } = await import(
+const { piReferenceSection, PI_REFERENCE_POINTER } = await import(
   join(ROOT, "dist", "extensions", "core", "prompt-builder", "pi-reference-section.js")
 );
 
@@ -73,6 +73,9 @@ function baseOptions(overrides = {}) {
       },
     ],
     sections: { [PROBE_SECTION]: PROBE_BODY },
+    // A real session names the model the next request goes to; pi renders a
+    // section for it when the option is present.
+    model: { id: "probe-model", name: "Probe Model", provider: "probe" },
     ...overrides,
   });
 }
@@ -84,7 +87,12 @@ function baseOptions(overrides = {}) {
 async function publishLikeHandler(options) {
   const dedupSet = new Set();
   const stablePrompt = await composeSections(
-    [simpleSection("identity", STABLE), piReferenceSection(), ...customSectionsFrom(options)],
+    [
+      simpleSection("identity", STABLE),
+      piReferenceSection(),
+      ...customSectionsFrom(options),
+      ...(options.appendSystemPrompt ? [simpleSection("append", options.appendSystemPrompt)] : []),
+    ],
     "\n\n",
     dedupSet,
   );
@@ -97,6 +105,42 @@ async function publishLikeHandler(options) {
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────
+
+describe("pi docs pointer", () => {
+  it("renders a compact pointer to the pi-reference skill, not pi's path list", () => {
+    const section = piReferenceSection();
+    const text = section.render();
+    assert.equal(section.name, "pi-docs");
+    assert.equal(text, PI_REFERENCE_POINTER);
+    assert.ok(text.includes("read the pi-reference skill"), "pointer must name the skill to read");
+    assert.ok(text.includes("list_skills"), "pointer must name the discovery tool");
+    assert.ok(!text.includes("<docs>") && !text.includes("</docs>"), "the native region tags must be gone");
+    assert.ok(
+      !/README\.md|docs\/|examples\//.test(text),
+      "the pointer must not re-author pi's path list",
+    );
+    assert.ok(text.split("\n").length <= 2, "the pointer must stay 1-2 lines");
+  });
+
+  it("the composed stable group carries the pointer and not the native docs region", async () => {
+    // Precondition: pi's builder still renders the docs region upstream;
+    // braid replaces it with the pointer section.
+    const native = pi.buildSystemPrompt(baseOptions());
+    assert.ok(native.includes("<docs>"), "pi's native prompt must still carry the docs region");
+
+    const braid = await composeSections(
+      [simpleSection("head", "head"), piReferenceSection()],
+      "\n\n",
+      new Set(),
+    );
+    assert.equal(braid.split("pi-reference").length - 1, 1, "the pointer must appear exactly once");
+    assert.ok(!braid.includes("<docs>"), "braid's stable group must not carry the native region");
+    assert.ok(
+      !braid.includes("Pi documentation (read only when the user asks about pi itself"),
+      "the native docs text must be gone",
+    );
+  });
+});
 
 describe("prompt section publication", () => {
   it("publishes the stable group as the preamble and the volatile text as named sections", async () => {
@@ -113,12 +157,11 @@ describe("prompt section publication", () => {
     assert.equal(sections.context, `<context>\n${CONTEXT}\n</context>`);
     assert.equal(sections.instance, `<instance>\n${INSTANCE}\n</instance>`);
     assert.equal(sections.cwd, "<cwd>\n/virtual/proj\n</cwd>");
-    // pi adds cwd unconditionally; braid's sections follow it.
-    assert.deepEqual(
-      Object.keys(sections),
-      ["preamble", "cwd", "context", "instance"],
-      "the rendered key set is exactly braid's sections plus pi's cwd",
-    );
+    // pi adds cwd unconditionally; braid's sections follow it. The regions
+    // braid replaces must not render, whatever else pi adds for a session.
+    for (const replaced of ["docs", "tools", "rules", "project_context", "skills", "addendum"]) {
+      assert.ok(!(replaced in sections), `the native ${replaced} region must not render`);
+    }
   });
 
   it("neutralizes the native sections braid replaces", async () => {
@@ -137,7 +180,7 @@ describe("prompt section publication", () => {
     assert.ok(!rendered.includes("probe-skill"), "the skill catalog must not reach the prompt");
   });
 
-  it("renders caller-supplied entries once, inside the stable group", async () => {
+  it("renders caller-supplied entries and the append text once, inside the stable group", async () => {
     const options = baseOptions();
     const { stablePrompt } = await publishLikeHandler(options);
     const sections = pi.buildSystemPromptSections(options);
@@ -150,6 +193,7 @@ describe("prompt section publication", () => {
       1,
       "the caller entry must reach the prompt exactly once",
     );
+    assert.equal(rendered.split(APPEND).length - 1, 1, "the append text must reach the prompt exactly once");
   });
 
   it("a changed volatile section patches that section alone", async () => {
