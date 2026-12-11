@@ -1444,6 +1444,7 @@ function registerAdvancedTools(pi: ExtensionAPI): void {
   const r = makeBrowserRenderer;
   pi.registerTool({
     name: "browser_cookies",
+    exposure: "deferred",
     label: "Browser Cookies",
     description: "List all cookies for the current browser page.",
     parameters: cookiesParams,
@@ -1457,6 +1458,7 @@ function registerAdvancedTools(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "browser_content",
+    exposure: "deferred",
     label: "Browser Content",
     description:
       "Extract readable text from a live web page (current tab or given URL) as markdown. " +
@@ -1471,6 +1473,7 @@ function registerAdvancedTools(pi: ExtensionAPI): void {
   // Tab management
   pi.registerTool({
     name: "browser_tabs_list",
+    exposure: "deferred",
     label: "Browser Tabs List",
     description:
       "List all open browser tabs with their IDs, URLs, and active status.",
@@ -1508,6 +1511,7 @@ function registerAdvancedTools(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "browser_tabs_switch",
+    exposure: "deferred",
     label: "Browser Tabs Switch",
     description:
       "Switch browser focus to a specific tab by ID. Subsequent tools operate on the switched tab.",
@@ -1536,6 +1540,7 @@ function registerAdvancedTools(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "browser_tabs_close",
+    exposure: "deferred",
     label: "Browser Tabs Close",
     description:
       "Close a browser tab by ID. If closing the active tab, switches to the most recent remaining tab.",
@@ -1564,6 +1569,7 @@ function registerAdvancedTools(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "browser_tabs_create",
+    exposure: "deferred",
     label: "Browser Tabs Create",
     description:
       "Open a URL in a new browser tab. Optionally switches to it (default: true).",
@@ -1597,6 +1603,7 @@ function registerAdvancedTools(pi: ExtensionAPI): void {
   });
   pi.registerTool({
     name: "browser_tabs_wait",
+    exposure: "deferred",
     label: "Browser Tabs Wait",
     description:
       "Wait for a browser tab to finish loading or match a URL pattern.",

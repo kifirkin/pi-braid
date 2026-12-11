@@ -133,6 +133,7 @@ You aim for proper, well-designed solutions - not quick patches or workarounds.$
 export function createHypothesizeTool(): ToolDefinition<any, any, any> {
   return {
     name: "hypothesize" as const,
+    exposure: "deferred",
     label: "Hypothesize",
     promptSnippet: "Generate hypotheses about root causes of a problem",
     description:

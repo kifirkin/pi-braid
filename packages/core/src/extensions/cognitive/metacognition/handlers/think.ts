@@ -210,6 +210,7 @@ export function stepConsistencyCheck(
 export function createThinkTool(): ToolDefinition<any, any, any> {
   return {
     name: "think" as const,
+    exposure: "deferred",
     label: "Think",
     description: "Think deeply with structured reasoning before making high-stakes decisions.",
     promptSnippet: "Think deeply with structured reasoning before decisions",

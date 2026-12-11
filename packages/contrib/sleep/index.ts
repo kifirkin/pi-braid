@@ -63,6 +63,7 @@ export default function sleepExtension(pi: ExtensionAPI): void {
 
   pi.registerTool({
     name: "sleep",
+    exposure: "deferred",
     label: "Sleep",
     promptSnippet:
       "Pause agent execution for a duration — use when you need to wait",

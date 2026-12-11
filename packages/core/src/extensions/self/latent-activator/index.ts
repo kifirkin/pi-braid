@@ -63,6 +63,7 @@ export default function latentActivatorExtension(pi: ExtensionAPI) {
 
   pi.registerTool({
     name: "behavior",
+    exposure: "deferred",
     label: "Behavior",
     description: "Manage behavior patterns: activate, deactivate, list, or mix scenario combos.",
     promptSnippet: "manage behavior patterns for different problem-solving modes",

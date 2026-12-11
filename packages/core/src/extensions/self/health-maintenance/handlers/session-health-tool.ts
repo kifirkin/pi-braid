@@ -94,6 +94,7 @@ function formatCategoryCounts(state: SessionHealthState): string {
 export function registerSessionHealthTool(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "session_health",
+    exposure: "deferred",
     label: "Session Health",
     promptSnippet: "Read or reset session health (LLM provider state)",
     description:

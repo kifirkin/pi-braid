@@ -88,49 +88,102 @@ const DISCOVERY_TOOL = "tool_search";
  * without adding the name fails; so does a name added without deferring it.
  */
 const DEFERRED_TOOLS = [
+  "behavior",
+  "browser_content",
+  "browser_cookies",
   "browser_eval",
   "browser_navigate",
   "browser_screenshot",
   "browser_snapshot",
+  "browser_tabs_close",
+  "browser_tabs_create",
+  "browser_tabs_list",
+  "browser_tabs_switch",
+  "browser_tabs_wait",
   "codebase",
   "context_inspect",
   "context_proposals",
   "file_diff",
+  "health_maintenance",
   "healthcheck",
+  "hypothesize",
   "observatory",
   "offload_recover",
+  "orchestrate",
+  "prompt_inspect",
   "repl",
+  "ring_health",
+  "session_health",
   "skill_stats",
+  "sleep",
+  "system_info",
   "system_monitor",
+  "think",
   "topic_drift",
   "tunnel_reconnect",
   "tunnel_status",
   "v2raytun_reconnect",
   "v2raytun_status",
+  "verify",
+  "verify_claim",
+];
+
+/**
+ * Deferred by registration but not registered in this test runtime, with the
+ * reason. The runtime loads the core entry and contrib with empty settings, so
+ * an opt-in module and a tool from a separately loaded package are absent by
+ * construction; the inventory assert treats them as such instead of silently
+ * dropping them.
+ */
+const NOT_REGISTERED_HERE = new Map([
+  ["browser_content", "browser advanced tools are opt-in"],
+  ["browser_cookies", "browser advanced tools are opt-in"],
+  ["browser_tabs_close", "browser advanced tools are opt-in"],
+  ["browser_tabs_create", "browser advanced tools are opt-in"],
+  ["browser_tabs_list", "browser advanced tools are opt-in"],
+  ["browser_tabs_switch", "browser advanced tools are opt-in"],
+  ["browser_tabs_wait", "browser advanced tools are opt-in"],
+  ["health_maintenance", "health-maintenance is an opt-in module"],
+  ["session_health", "health-maintenance is an opt-in module"],
+  ["ring_health", "registered by packages/providers, not loaded in this runtime"],
+]);
+
+/**
+ * The seat's role family: deferred at registration, declared again by the seat
+ * profile at session start. A worker never carries them, so each is one
+ * search away instead of a permanent declaration.
+ */
+const SEAT_FAMILY = [
+  "health_maintenance",
+  "orchestrate",
+  "prompt_inspect",
+  "ring_health",
+  "session_health",
+  "sleep",
+  "system_info",
+  "think",
+  "verify",
 ];
 
 /**
  * Tools the deferral must never touch: the owner channel's liveness tools (the
- * seat's boot contract opens the poller first), the dispatch and memory
- * families, and the reasoning core. Named so a widened deferral reads as the
- * regression it is instead of only breaking a count.
+ * seat's boot contract opens the poller first), the work and memory families,
+ * and the reasoning core that every role calls. Named so a widened deferral
+ * reads as the regression it is instead of only breaking a count.
  */
 const NEVER_DEFERRED = [
   "read",
   "edit",
   "write",
   "bash",
-  "think",
-  "verify",
   "finalize",
   "scratchpad",
   "memory",
   "memory_store",
   "list_skills",
-  "orchestrate",
   "set_tool_profile",
-  "context_navigate",
   "context_compress",
+  "context_navigate",
 ];
 
 /** pi-native builtins (settings.md, "Available built-in tools"). */
@@ -156,12 +209,13 @@ function undeclaredAtBirth(tool) {
  * every extension tool that activates on registration (pi leaves nothing else
  * undeclared at birth), and (the guard's own claim) the discovery tool.
  */
-function expectedBootSet(registered, tools) {
+function expectedBootSet(registered, tools, role = "seat") {
   const undeclared = new Set(tools.filter(undeclaredAtBirth).map((tool) => tool.name));
+  const roleFamily = role === "seat" ? SEAT_FAMILY : [];
   return registered.filter(
     (name) =>
-      !undeclared.has(name) &&
-      (!PI_BUILTINS.includes(name) || PI_DEFAULT_BUILTINS.includes(name)),
+      (!undeclared.has(name) && (!PI_BUILTINS.includes(name) || PI_DEFAULT_BUILTINS.includes(name))) ||
+      roleFamily.includes(name),
   );
 }
 
@@ -189,10 +243,13 @@ function writeSettings(settings) {
  * agent's package list, pi's built-in tool-search extension over its own
  * `builtin:` path, the runtime built, then bindExtensions -> session_start.
  */
-async function buildSession({ withContrib = true, withToolSearch = true } = {}) {
+async function buildSession({ withContrib = true, withToolSearch = true, withCodemode = false, role } = {}) {
+  if (role === undefined) delete process.env.BRAID_SESSION_ROLE;
+  else process.env.BRAID_SESSION_ROLE = role;
   const settingsManager = SettingsManager.create(CWD, AGENT_DIR);
   const extensionPaths = [join(REPO_DIST, "index.js")];
   if (withToolSearch) extensionPaths.push("builtin:tool-search");
+  if (withCodemode) extensionPaths.push("builtin:codemode");
   if (withContrib) extensionPaths.push(CONTRIB_ENTRY);
 
   const loader = new DefaultResourceLoader({
@@ -264,13 +321,24 @@ await test("the deferred inventory is registered, undeclared, and exactly the li
     .filter((t) => t.exposure === "deferred")
     .map((t) => t.name)
     .sort();
+  const expected = DEFERRED_TOOLS.filter((name) => !NOT_REGISTERED_HERE.has(name)).sort();
   assert.deepEqual(
     deferred,
-    [...DEFERRED_TOOLS].sort(),
-    "the deferred set in the registry must equal the inventory",
+    expected,
+    "the deferred set in the registry must equal the inventory minus the names this runtime cannot register",
   );
   for (const name of DEFERRED_TOOLS) {
+    if (NOT_REGISTERED_HERE.has(name)) {
+      assert.ok(
+        !boot.registered.includes(name),
+        `${name} is not registered here, so its reason (${NOT_REGISTERED_HERE.get(name)}) must explain it`,
+      );
+      continue;
+    }
     assert.ok(boot.registered.includes(name), `${name} must be registered`);
+    // The seat family is deferred at registration and declared again by the
+    // seat profile; the seat-family test asserts that half.
+    if (SEAT_FAMILY.includes(name)) continue;
     assert.ok(
       !boot.active.includes(name),
       `${name} is deferred, so it must not be active (and therefore not declared)`,
@@ -300,7 +368,77 @@ await test("a fresh session carries the discovery tool (the guard activated it)"
     boot.active.includes(DISCOVERY_TOOL),
     `${DISCOVERY_TOOL} must be active or no deferred tool is reachable`,
   );
-  assertSameSet(boot.active, expectedBootSet(boot.registered, boot.tools), "born set");
+  assertSameSet(boot.active, expectedBootSet(boot.registered, boot.tools), "seat born set");
+});
+
+await test("the seat profile declares the seat family", async () => {
+  for (const name of SEAT_FAMILY) {
+    if (!boot.registered.includes(name)) {
+      assert.ok(
+        NOT_REGISTERED_HERE.has(name),
+        `${name} is in the seat family but neither registered nor explained`,
+      );
+      continue;
+    }
+    const tool = boot.tools.find((t) => t.name === name);
+    assert.equal(tool.exposure, "deferred", `${name} is deferred at registration`);
+    assert.ok(boot.active.includes(name), `${name} must be declared in a seat session`);
+  }
+});
+
+await test("a worker session comes up without the seat family", async () => {
+  writeSettings({});
+  const worker = await buildSession({ role: "worker" });
+  assertSameSet(worker.active, expectedBootSet(worker.registered, worker.tools, "worker"), "worker born set");
+  for (const name of SEAT_FAMILY) {
+    assert.ok(
+      !worker.active.includes(name),
+      `${name} is seat-only and must stay undeclared for a worker (one search away)`,
+    );
+  }
+  console.log(`   worker active ${worker.active.length}, seat active ${boot.active.length}`);
+});
+
+await test("the owner's six are declared in both role profiles", async () => {
+  writeSettings({ braid: { modules: { codemode: true } } });
+  const ownerSix = ["codemode", "run", "filter", "sink", "feed", "git"];
+  const seat = await buildSession({ withCodemode: true });
+  const worker = await buildSession({ withCodemode: true, role: "worker" });
+  for (const name of ownerSix) {
+    assert.ok(seat.registered.includes(name), `${name} must be registered`);
+    assert.ok(seat.active.includes(name), `${name} must be declared in a seat session`);
+    assert.ok(worker.registered.includes(name), `${name} must be registered for a worker`);
+    assert.ok(worker.active.includes(name), `${name} must be declared in a worker session`);
+  }
+  writeSettings({});
+});
+
+await test("a deferred tool is found by tool_search and declared on the next request", async () => {
+  writeSettings({});
+  const { session } = await buildSession();
+  const search = session.getToolDefinition("tool_search");
+  assert.ok(search?.execute, "tool_search is registered with an execute");
+  const name = "hypothesize";
+  assert.ok(!session.getActiveToolNames().includes(name), `precondition: ${name} is not declared`);
+  const result = await search.execute("control", { query: name, limit: 8 });
+  const loaded = result.details?.loaded ?? [];
+  assert.ok(loaded.includes(name), `${name} must appear in a tool_search result`);
+  assert.ok(
+    session.getActiveToolNames().includes(name),
+    `${name} must be declared on the next request after the search`,
+  );
+});
+
+await test("a tool the worker profile excludes is callable after one search turn", async () => {
+  writeSettings({});
+  const { session } = await buildSession({ role: "worker" });
+  const name = "orchestrate";
+  assert.ok(!session.getActiveToolNames().includes(name), `precondition: ${name} is excluded`);
+  const search = session.getToolDefinition("tool_search");
+  const result = await search.execute("control", { query: name, limit: 8 });
+  assert.ok((result.details?.loaded ?? []).includes(name), `${name} is one search away`);
+  assert.ok(session.getActiveToolNames().includes(name), `${name} is declared after the search`);
+  assert.ok(session.getToolDefinition(name)?.execute, `${name} is callable once declared`);
 });
 
 await test("the guard is additive when the tool is missing", async () => {

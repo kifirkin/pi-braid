@@ -193,8 +193,20 @@ function registeredContextTools(files) {
   return names;
 }
 
+/** `const NAME = "value"` declarations, so a tool named by a constant resolves. */
+function stringConstants(files) {
+  const constants = new Map();
+  for (const file of files) {
+    const src = stripComments(readFileSync(file, "utf8"));
+    for (const match of src.matchAll(/\bconst\s+([A-Z][A-Z0-9_]*)\s*=\s*"([a-z][a-z_0-9]*)"/g)) {
+      constants.set(match[1], match[2]);
+    }
+  }
+  return constants;
+}
+
 /** Tools declared with `exposure: "deferred"` - the cold set. */
-function deferredTools(files) {
+function deferredTools(files, constants) {
   const names = new Set();
   for (const file of files) {
     // Comments are stripped first: a doc line that explains the deferral is not
@@ -203,12 +215,16 @@ function deferredTools(files) {
     const src = stripComments(readFileSync(file, "utf8"));
     for (const match of src.matchAll(/exposure:\s*"deferred"/g)) {
       const head = src.slice(Math.max(0, match.index - 400), match.index);
-      const declared = [...head.matchAll(/\bname:\s*"([a-z][a-z_0-9]*)"/g)].pop();
+      const literal = [...head.matchAll(/\bname:\s*"([a-z][a-z_0-9]*)"/g)].pop();
+      const identifier = literal
+        ? undefined
+        : [...head.matchAll(/\bname:\s*([A-Z][A-Z0-9_]*)/g)].pop();
+      const declared = literal?.[1] ?? (identifier ? constants.get(identifier[1]) : undefined);
       assert.ok(
         declared,
-        `${relative(SRC, file)}: an exposure:"deferred" without a name before it - the cold set cannot be derived`,
+        `${relative(SRC, file)}: an exposure:"deferred" without a resolvable name before it - the cold set cannot be derived`,
       );
-      names.add(declared[1]);
+      names.add(declared);
     }
   }
   return names;
@@ -216,7 +232,7 @@ function deferredTools(files) {
 
 const ALL_FILES = sourceFiles();
 const CONTEXT_TOOLS = registeredContextTools(ALL_FILES);
-const COLD_TOOLS = deferredTools(ALL_FILES);
+const COLD_TOOLS = deferredTools(ALL_FILES, stringConstants(ALL_FILES));
 const DISCOVERY = "tool_search";
 
 /** Rule R: a prose string naming a cold context tool must name the discovery path. */

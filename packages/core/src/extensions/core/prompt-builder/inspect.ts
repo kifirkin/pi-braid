@@ -99,6 +99,7 @@ export function excludeSkillsBlock(prompt: string): {
 export function createPromptInspectTool() {
   return {
     name: "prompt_inspect" as const,
+    exposure: "deferred" as const,
     label: "Prompt Inspect",
     promptSnippet: "Show the current system prompt from runtime",
     description:
