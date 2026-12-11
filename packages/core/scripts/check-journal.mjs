@@ -57,12 +57,17 @@
  *
  * Instrument B: currency. The newest outcome line's timestamp must not be
  * later than the newest journal entry's: a task closed with no journal entry
- * for it is the failure the journal exists to prevent. It reports STALE. A
- * journal that moved to a successor is the exception the rule has to read: an
- * entry records the successor by naming a journal file in its evidence, and
- * currency is then read from the later of the two files. A successor that is
- * missing or unreadable excuses nothing, which is the direction that keeps the
- * finding.
+ * for it is the failure the journal exists to prevent. It reports STALE. The
+ * outcomes log is one file for the machine while a journal is one file per
+ * project, so the comparison is made against every project's journal, not only
+ * this run's: an outcome any journal covers is not this project's failure, and
+ * the run names the journal that holds it. When no journal covers it, the
+ * outcome is attributed to the newest journal below it, so exactly one run
+ * reports STALE and every other names where it was attributed. A journal that
+ * moved to a successor is one more journal the rule reads: an entry records
+ * the successor by naming a journal file in its evidence, and currency is then
+ * read from it too. A successor that is missing or unreadable excuses nothing,
+ * which is the direction that keeps the finding.
  *
  * Usage:
  *   node scripts/check-journal.mjs [--cwd <dir>] [--project <slug>] [--root <dir>]... [--digest]
@@ -105,9 +110,8 @@ async function loadDist(relative) {
   return import(pathToFileURL(file).href);
 }
 
-const { braidDir, journalFilePath, journalRotatedFiles, ROTATED_JOURNAL_NAME } = await loadDist(
-  join("lib", "config", "braid-paths.js"),
-);
+const { braidDir, journalDir, journalFilePath, journalRotatedFiles, ROTATED_JOURNAL_NAME } =
+  await loadDist(join("lib", "config", "braid-paths.js"));
 const { projectSlugFromCwd } = await loadDist(
   join("extensions", "memory", "scratchpad", "persistence.js"),
 );
@@ -152,7 +156,7 @@ for (let i = 0; i < args.length; i++) {
       "usage: check-journal [--cwd <dir>] [--project <slug>] [--root <dir>]... [--digest]\n" +
         "exit 0 clean, 2 findings " +
         "(LINE|FIELDS|TIME|DUP|ORDER|DANGLING|FORK|ABSENT|EVIDENCE|ARCHIVE|STALE)\n" +
-        "informational, never an exit code: ROTATED, ELSEWHERE, UNRESOLVED, MOVED\n",
+        "informational, never an exit code: ROTATED, ELSEWHERE, UNRESOLVED, MOVED, COVERED, ATTRIBUTED\n",
     );
     process.exit(0);
   } else die(2, `check-journal: unknown argument ${JSON.stringify(arg)}`);
@@ -718,6 +722,38 @@ function successorOf(entry) {
   return null;
 }
 
+/** Every project journal under the journal root: one child directory per
+ *  project, each holding a live journal file. The directory is the registry
+ *  the writer already uses, so no project name is spelled here. */
+function projectJournals() {
+  let children;
+  try {
+    children = readdirSync(journalDir(), { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const files = [];
+  for (const child of children) {
+    if (!child.isDirectory()) continue;
+    const file = join(journalDir(), child.name, basename(journalFile));
+    if (existsSync(file)) files.push(file);
+  }
+  return files;
+}
+
+/** The newest entry of one project journal, across its live file and every
+ *  rotated sibling: rotation moves a prefix, so the live file can be empty
+ *  while the chain still holds the newest entry. */
+function newestOfJournal(file) {
+  let newest = newestIn(file);
+  for (const sibling of journalRotatedFiles(file)) {
+    const candidate = newestIn(sibling);
+    if (candidate === null) continue;
+    if (newest === null || Date.parse(candidate.at) > Date.parse(newest.at)) newest = candidate;
+  }
+  return newest;
+}
+
 const newestEntry = entries.reduce((best, item) => {
   const when = Date.parse(item.entry.at);
   if (Number.isNaN(when)) return best;
@@ -734,24 +770,87 @@ if (successor !== null) {
         : `seq ${successorNewest.seq} at ${successorNewest.at}`),
   );
 }
-/** The entry the outcome log is compared against: the later of the live file's
- *  newest and a recorded successor's, and the live file alone when no successor
- *  is recorded or it cannot be read. A successor that cannot be read excuses
- *  nothing, which is the direction that keeps the finding. */
-const horizon =
-  successorNewest !== null && Date.parse(successorNewest.at) > Date.parse(newestEntry.at)
-    ? successorNewest
-    : newestEntry;
+
+// The outcome log is machine-wide, so the journal that can answer for one is
+// any project's, not only this run's. This run's own journal is read first, so
+// an exact tie between two equally new journals is reported here rather than
+// in another project: silence on a tie would lose the finding in both.
+const census = [];
+const censusFiles = new Set();
+function addCensus(file, newest) {
+  const full = resolve(file);
+  if (censusFiles.has(full)) return;
+  censusFiles.add(full);
+  census.push({ file: full, newest });
+}
+addCensus(journalFile, newestEntry);
+for (const file of projectJournals()) {
+  if (censusFiles.has(resolve(file))) continue;
+  addCensus(file, newestOfJournal(file));
+}
+if (successor !== null) addCensus(successor, successorNewest);
+const newestJournal = census.reduce(
+  (best, item) =>
+    item.newest !== null &&
+    (best === null || Date.parse(item.newest.at) > Date.parse(best.newest.at))
+      ? item
+      : best,
+  null,
+);
+const ownJournal = resolve(journalFile);
+const searched = census.filter((item) => existsSync(item.file)).length;
+const censusNote =
+  `; searched ${searched} journal${searched === 1 ? "" : "s"}, newest ` +
+  (newestJournal === null
+    ? "none"
+    : `ends seq ${newestJournal.newest.seq} at ${newestJournal.newest.at}`);
+
+/** The journal that covers an outcome: one holding an entry at or after it.
+ *  The closest such entry wins, because it is the one most likely written for
+ *  the outcome rather than for later work. */
+function coveringJournal(outcome) {
+  let covering = null;
+  for (const item of census) {
+    if (item.newest === null) continue;
+    if (Date.parse(item.newest.at) < Date.parse(outcome)) continue;
+    if (covering === null || Date.parse(item.newest.at) < Date.parse(covering.newest.at)) {
+      covering = item;
+    }
+  }
+  return covering;
+}
+
 const newestOutcome = newestOutcomeAt();
 if (newestOutcome !== null) {
-  if (newestEntry === null) {
-    finding("STALE:", `outcome appended ${newestOutcome} with no journal entry (journal empty)`);
-  } else if (Date.parse(newestOutcome) > Date.parse(horizon.at)) {
+  const covering = coveringJournal(newestOutcome);
+  if (covering !== null) {
+    // An outcome this run's own journal covers needs no line: the summary
+    // already reports it current. One covered elsewhere is named, because a
+    // seat reading a green run should know which journal answered for it.
+    if (covering.file !== ownJournal) {
+      warning(
+        "COVERED",
+        `outcome appended ${newestOutcome} is covered by ${covering.file}, whose newest entry is seq ${covering.newest.seq} at ${covering.newest.at}`,
+      );
+    }
+  } else if (newestJournal !== null && newestJournal.file !== ownJournal) {
+    // No journal covers it: attribute it to the newest one, so one run reports
+    // the finding and every other names where it was attributed.
+    warning(
+      "ATTRIBUTED",
+      `outcome appended ${newestOutcome} is attributed to ${newestJournal.file}, whose newest entry is seq ${newestJournal.newest.seq} at ${newestJournal.newest.at}`,
+    );
+  } else if (newestEntry === null) {
+    finding(
+      "STALE:",
+      `outcome appended ${newestOutcome} with no journal entry (journal empty)${censusNote}`,
+    );
+  } else {
     finding(
       "STALE:",
       successorNewest === null
-        ? `outcome appended ${newestOutcome} with no journal entry since seq ${newestEntry.seq} at ${newestEntry.at}`
-        : `outcome appended ${newestOutcome} with no journal entry since seq ${newestEntry.seq} at ${newestEntry.at} or in ${successor}, whose newest is seq ${successorNewest.seq} at ${successorNewest.at}`,
+        ? `outcome appended ${newestOutcome} with no journal entry since seq ${newestEntry.seq} at ${newestEntry.at}${censusNote}`
+        : `outcome appended ${newestOutcome} with no journal entry since seq ${newestEntry.seq} at ${newestEntry.at} or in ${successor}, whose newest is seq ${successorNewest.seq} at ${successorNewest.at}${censusNote}`,
     );
   }
 }
@@ -908,7 +1007,7 @@ const maxSeq = entries.reduce((max, item) => Math.max(max, item.entry.seq ?? 0),
 process.stdout.write(
   `journal ${journalFile}: ${entries.length} entr${entries.length === 1 ? "y" : "ies"}, ` +
     `seq to ${maxSeq}, ${bySubject.size} subject${bySubject.size === 1 ? "" : "s"}; ` +
-    `outcomes ${newestOutcome === null ? "absent" : `current as of ${newestOutcome}`}\n`,
+    `outcomes ${newestOutcome === null ? "absent" : `current as of ${newestOutcome} (${searched} journals read)`}\n`,
 );
 emit([instrumentLine()]);
 process.exit(0);

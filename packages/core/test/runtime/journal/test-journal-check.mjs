@@ -72,7 +72,17 @@ function entry(seq, over = {}) {
   };
 }
 
-function run({ lines, outcomes, archives = {}, digest = false, home, files = {}, roots = [] }) {
+function run({
+  lines,
+  outcomes,
+  journals = {},
+  project: slug = "check",
+  archives = {},
+  digest = false,
+  home,
+  files = {},
+  roots = [],
+}) {
   const braidHome = home ?? mkdtempSync(join(tmpdir(), "journal-check-braid-"));
   const project = mkdtempSync(join(tmpdir(), "journal-check-proj-"));
   writeFileSync(join(project, "README.md"), "# fixture project\n");
@@ -81,13 +91,15 @@ function run({ lines, outcomes, archives = {}, digest = false, home, files = {},
     mkdirSync(dirname(full), { recursive: true });
     writeFileSync(full, body);
   }
-  const dir = join(braidHome, "journal", "check");
+  const serialize = (rows) =>
+    `${rows.map((line) => (typeof line === "string" ? line : JSON.stringify(line))).join("\n")}\n`;
+  const dir = join(braidHome, "journal", slug);
   mkdirSync(dir, { recursive: true });
-  if (lines) {
-    const body = lines
-      .map((line) => (typeof line === "string" ? line : JSON.stringify(line)))
-      .join("\n");
-    writeFileSync(join(dir, "journal.jsonl"), `${body}\n`);
+  if (lines) writeFileSync(join(dir, "journal.jsonl"), serialize(lines));
+  for (const [other, rows] of Object.entries(journals)) {
+    const otherDir = join(braidHome, "journal", other);
+    mkdirSync(otherDir, { recursive: true });
+    writeFileSync(join(otherDir, "journal.jsonl"), serialize(rows));
   }
   for (const [name, body] of Object.entries(archives)) writeFileSync(join(dir, name), body);
   if (outcomes) {
@@ -104,7 +116,7 @@ function run({ lines, outcomes, archives = {}, digest = false, home, files = {},
       "--cwd",
       project,
       "--project",
-      "check",
+      slug,
       ...roots.flatMap((root) => ["--root", root]),
       ...(digest ? ["--digest"] : []),
     ],
@@ -339,12 +351,60 @@ test("an archive whose last seq reaches the live file is ARCHIVE", () => {
 
 // ── Instrument B ──────────────────────────────────────────────────────────
 
-test("an outcome newer than every journal entry is STALE", () => {
+test("an outcome newer than every journal entry is STALE, and the line counts the journals searched", () => {
   const result = run({
     lines: [entry(1)],
     outcomes: [{ at: stamp(2), date: "x", task: "a task closed with no journal entry for it" }],
   });
-  expectFinding(result, /STALE: outcome appended .* with no journal entry since seq 1 at .*/, "STALE");
+  expectFinding(
+    result,
+    /STALE: outcome appended .* with no journal entry since seq 1 at .*; searched 1 journal, newest ends seq 1 at /,
+    "STALE",
+  );
+});
+
+test("an outcome a second project's journal covers is green here and names that journal", () => {
+  const outcomes = [{ at: stamp(2), date: "x", task: "a task closed in another project" }];
+  expectFinding(run({ lines: [entry(1)], outcomes }), /STALE: outcome appended .*/, "STALE-before-cover");
+  const covered = run({ lines: [entry(1)], outcomes, journals: { next: [entry(1, { at: stamp(2) })] } });
+  assert.equal(covered.status, 0, covered.stdout + covered.stderr);
+  assert.match(
+    covered.stdout,
+    /COVERED outcome appended .* is covered by .*next\/journal\.jsonl, whose newest entry is seq 1 at /,
+    covered.stdout,
+  );
+});
+
+test("an outcome exactly at the newest entry's time is not stale", () => {
+  const result = run({
+    lines: [entry(1)],
+    outcomes: [{ at: stamp(1), date: "x", task: "a task closed at the same instant as the entry" }],
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.doesNotMatch(result.stdout, /STALE/);
+});
+
+test("an outcome no journal covers is attributed to the newest journal, and only that project reports it", () => {
+  const outcomes = [{ at: stamp(3), date: "x", task: "a task no journal recorded" }];
+  const here = run({ lines: [entry(1)], outcomes, journals: { next: [entry(1, { at: stamp(2) })] } });
+  assert.equal(here.status, 0, here.stdout + here.stderr);
+  assert.match(
+    here.stdout,
+    /ATTRIBUTED outcome appended .* is attributed to .*next\/journal\.jsonl, whose newest entry is seq 1 at /,
+    here.stdout,
+  );
+  // The attributed project is the one run that must report the unrecorded close.
+  const attributed = run({
+    project: "next",
+    lines: [entry(1, { at: stamp(2) })],
+    outcomes,
+    journals: { check: [entry(1)] },
+  });
+  expectFinding(
+    attributed,
+    /STALE: outcome appended .*; searched 2 journals, newest ends seq 1 at /,
+    "STALE-attributed",
+  );
 });
 
 test("an outcome older than the newest entry is current", () => {
