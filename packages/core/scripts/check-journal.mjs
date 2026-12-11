@@ -316,12 +316,12 @@ const DECLARED_LEGACY = [
   {
     seq: 300,
     shape: "FIELDS",
-    why: 'an entry of kind "wave", which the writer no longer emits',
+    why: "an entry of a kind the writer no longer emits",
   },
   {
     seq: 301,
     shape: "FIELDS",
-    why: 'an entry of kind "wave", which the writer no longer emits',
+    why: "an entry of a kind the writer no longer emits",
   },
   {
     seq: 302,

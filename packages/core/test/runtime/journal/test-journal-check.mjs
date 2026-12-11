@@ -280,22 +280,22 @@ test("an absolute reference outside every root is UNRESOLVED and exits 0", () =>
 });
 
 test("a declared legacy row stops excusing when its seq leaves the fixture: the count falls", () => {
-  const withRow = run({ lines: [entry(300, { kind: "wave" })] });
+  const withRow = run({ lines: [entry(300, { kind: "release" })] });
   assert.equal(withRow.status, 0, withRow.stdout + withRow.stderr);
-  assert.match(withRow.stdout, /DECLARED seq 300 FIELDS line 1: unknown kind "wave"/);
+  assert.match(withRow.stdout, /DECLARED seq 300 FIELDS line 1: unknown kind "release"/);
   assert.match(withRow.stdout, /declared 1 of \d+/);
   const withoutRow = run({ lines: [entry(1)] });
   assert.equal(withoutRow.status, 0, withoutRow.stdout + withoutRow.stderr);
   assert.match(withoutRow.stdout, /declared 0 of \d+/);
 });
 
-test("the current writer still refuses a wave kind: history is declared, not admitted", () => {
+test("the current writer still refuses a release kind: history is declared, not admitted", () => {
   const home = mkdtempSync(join(tmpdir(), "journal-check-braid-"));
   const project = mkdtempSync(join(tmpdir(), "journal-check-proj-"));
   writeFileSync(join(project, "README.md"), "# fixture project\n");
   const result = spawnSync(process.execPath, [APPEND, "--cwd", project], {
     input: JSON.stringify({
-      kind: "wave",
+      kind: "release",
       subject: "check",
       text: "A fixture line tries a kind the writer no longer emits.",
       evidence: ["README.md"],
@@ -304,7 +304,7 @@ test("the current writer still refuses a wave kind: history is declared, not adm
     encoding: "utf8",
   });
   assert.equal(result.status, 2, result.stdout + result.stderr);
-  assert.match(result.stderr + result.stdout, /unknown kind "wave"/);
+  assert.match(result.stderr + result.stdout, /unknown kind "release"/);
 });
 
 test("a supersedes naming an absent seq is DANGLING", () => {
