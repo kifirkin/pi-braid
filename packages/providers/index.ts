@@ -564,6 +564,7 @@ export default async function (pi: ExtensionAPI) {
   // router is built with, and the age rule is the router's own predicate.
   pi.registerTool({
     name: "ring_health",
+    exposure: "deferred",
     label: "Ring health",
     promptSnippet: "Show key-ring and route health (read-only)",
     description:

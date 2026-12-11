@@ -286,7 +286,7 @@ export const MANIFEST: ManifestEntry[] = [
     id: "context-management",
     fn: contextManagementFn,
     alwaysOn: true,
-    desc: "Tool profile switching via pi.setActiveTools() — a curated active set (about a dozen tools) by default",
+    desc: "Owns the active tool set: the seat/worker role default and on-request tool profiles via pi.setActiveTools()",
   },
 
   {

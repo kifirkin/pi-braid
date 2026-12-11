@@ -200,6 +200,7 @@ export default function healthMaintenanceExtension(pi: ExtensionAPI) {
 
   pi.registerTool({
     name: "health_maintenance",
+    exposure: "deferred",
     label: "Health Maintenance",
     promptSnippet: "Health maintenance commands for agent self-improvement",
     description:

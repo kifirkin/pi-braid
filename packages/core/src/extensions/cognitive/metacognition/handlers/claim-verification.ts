@@ -149,6 +149,7 @@ async function checkOverconfidence(
 export function createVerifyClaimTool(): ToolDefinition<any, any, any> {
   return {
     name: "verify_claim",
+    exposure: "deferred",
     label: "Verify Claim",
     promptSnippet: "Verify agent claims against retrieved context",
     description:

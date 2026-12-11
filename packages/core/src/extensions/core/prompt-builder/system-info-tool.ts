@@ -29,6 +29,7 @@ const systemInfoSchema = Type.Object({
 export function createSystemInfoTool(pi: ExtensionAPI) {
   return {
     name: "system_info" as const,
+    exposure: "deferred" as const,
     label: "System Info",
     promptSnippet: "Show the runtime environment: versions, paths, session stats, extensions",
     description:

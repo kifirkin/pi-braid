@@ -42,7 +42,7 @@ import { createLogger } from "../../lib/core/logger.js";
 import { TURN_END } from "../../lib/core/event-names.js";
 import { readSettingsFileOutcome } from "../../lib/config/per-tool-settings.js";
 import { getExtensionState, getSessionIdSafe } from "../../lib/state/extension-state.js";
-import { getTimerExtensionFactoryState } from "../../lib/state/global-state.js";
+import { getTimerExtensionFactoryState, publishSessionRole } from "../../lib/state/global-state.js";
 import {
   paneIsClear,
   reapWorkerPane,
@@ -1356,6 +1356,7 @@ function renderStatusLayers(): string {
 
 const orchestrateTool: ToolDefinition<any, any, any> = {
   name: ORCHESTRATE_TOOL,
+  exposure: "deferred",
   label: "Orchestrate",
   promptSnippet: "Coordinate parallel agent workers (spawn/check/merge, locks)",
   description:
@@ -2191,6 +2192,12 @@ Register the worker (orchestrate action=register-worker) for a structured verdic
 // Extension Factory
 
 export default function orchestratorExtension(pi: ExtensionAPI): void {
+  // The launch-time role is this extension's fact (it exports the marker into a
+  // worker's pane); the tool-profile owner reads it from the published slot.
+  publishSessionRole(
+    process.env[ENV_SESSION_ROLE]?.trim().toLowerCase() === "worker" ? "worker" : "seat",
+  );
+
   // A script may not end or land another agent's work; the words for that live
   // in `script-policy.ts`, and the codemode guard reads the registration.
   registerScriptCallPolicy(ORCHESTRATE_TOOL, (input) => orchestrateScriptRefusal(input?.action));

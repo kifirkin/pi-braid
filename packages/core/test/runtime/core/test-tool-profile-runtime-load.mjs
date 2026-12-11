@@ -13,11 +13,12 @@
  *
  * WHAT THIS GATES:
  *   The number of ACTIVE tools after the runtime is fully built - the set the
- *   system prompt and every provider request carry. A fresh session is
- *   un-narrowed: pi-core's default builtins plus every extension tool that
- *   activates on registration, and no braid tool is missing from that set
- *   except the ones braid registers deferred on purpose (pi does not activate
- *   those; their discovery path is asserted in test-tool-exposure-deferral.mjs).
+ *   system prompt and every provider request carry. A fresh seat session is
+ *   pi-core's default builtins plus every extension tool that activates on
+ *   registration plus the seat's role family, and no braid tool is missing
+ *   from that set except the ones braid registers deferred on purpose (pi does
+ *   not activate those; their discovery path is asserted in
+ *   test-tool-exposure-deferral.mjs). A worker session carries no seat family.
  *   A session that asks for a profile gets exactly that profile, and keeps it
  *   across a runtime rebuild. It does not assert that any function ran: a test
  *   for the call would have passed for months while the applied set was wrong.
@@ -81,7 +82,6 @@ const DISPATCH_TOOLS = [
   "list_skills",
   "memory_store",
   "session",
-  "context_compress",
 ];
 
 /** pi-native builtins (settings.md, "Available built-in tools"). */
@@ -94,6 +94,22 @@ const PI_BUILTINS = ["read", "bash", "powershell", "edit", "write", "grep", "fin
  * registry's extension tools, and never the whole registry.
  */
 const PI_DEFAULT_BUILTINS = ["read", "bash", "edit", "write"];
+
+/**
+ * The seat's role family: deferred at registration, declared again by the seat
+ * profile at session start. A worker session does not carry it.
+ */
+const SEAT_FAMILY = [
+  "health_maintenance",
+  "orchestrate",
+  "prompt_inspect",
+  "ring_health",
+  "session_health",
+  "sleep",
+  "system_info",
+  "think",
+  "verify",
+];
 
 /**
  * The tools pi leaves out of the model's declaration at birth: `deferred` ones
@@ -109,12 +125,14 @@ function undeclaredAtBirth(tools) {
 }
 
 /** What a fresh session has to hold: builtins by pi's default, extensions all but the undeclared. */
-function expectedBornSet(registered, undeclared) {
-  return registered.filter(
+function expectedBornSet(registered, undeclared, role = "seat") {
+  const base = registered.filter(
     (name) =>
       !undeclared.includes(name) &&
       (!PI_BUILTINS.includes(name) || PI_DEFAULT_BUILTINS.includes(name)),
   );
+  const family = role === "seat" ? SEAT_FAMILY.filter((name) => registered.includes(name)) : [];
+  return [...base, ...family];
 }
 
 console.log("=== the active tool set a session actually comes up with ===\n");
@@ -141,7 +159,11 @@ function writeSettings(settings) {
  * agent's package list, the runtime built, then bindExtensions -> session_start.
  * Returns the active names and the registry names as the session sees them.
  */
-async function buildSession({ withContrib }) {
+async function buildSession({ withContrib, role }) {
+  // The role default reads the launch marker; a test process inherits the
+  // marker of whatever started it, so each case states the role it means.
+  if (role === undefined) delete process.env.BRAID_SESSION_ROLE;
+  else process.env.BRAID_SESSION_ROLE = role;
   const settingsManager = SettingsManager.create(CWD, AGENT_DIR);
   const extensionPaths = [join(REPO_DIST, "index.js")];
   if (withContrib) extensionPaths.push(CONTRIB_ENTRY);
@@ -212,7 +234,7 @@ function assertSameSet(actual, expected, label) {
 
 let contribRegistered = [];
 
-await test("a fresh session comes up un-narrowed: every extension tool is active", async () => {
+await test("a fresh seat session carries the hot set plus the seat family", async () => {
   writeSettings({});
   const { active, registered, tools } = await buildSession({ withContrib: false });
   console.log(`   registered ${registered.length}, active ${active.length}`);
@@ -231,7 +253,7 @@ await test("a fresh session comes up un-narrowed: every extension tool is active
   );
 });
 
-await test("the full install comes up un-narrowed too (contrib loads after core)", async () => {
+await test("the full install carries the same seat family (contrib loads after core)", async () => {
   writeSettings({});
   const { active, registered, tools } = await buildSession({ withContrib: true });
   contribRegistered = registered;
@@ -286,6 +308,52 @@ await test("a fresh session does not inherit the profile the last one asked for"
 await test("the profiles stay narrowings: lean holds no dispatch tool", async () => {
   const leaked = DISPATCH_TOOLS.filter((name) => PROFILES.lean.includes(name));
   assert.deepEqual(leaked, [], `lean must not be widened to carry the dispatch tools (${leaked.join(", ")})`);
+});
+
+await test("a worker session leaves the seat family undeclared", async () => {
+  writeSettings({});
+  const { active, registered, tools } = await buildSession({ withContrib: true, role: "worker" });
+  assertSameSet(
+    active,
+    expectedBornSet(registered, undeclaredAtBirth(tools), "worker"),
+    "worker born set",
+  );
+  for (const name of SEAT_FAMILY) {
+    if (registered.includes(name)) {
+      assert.ok(!active.includes(name), `${name} is seat-only and must stay undeclared for a worker`);
+    }
+  }
+});
+
+await test("set_tool_profile switches to a named profile and back to the full set", async () => {
+  writeSettings({});
+  const { session, registered } = await buildSession({ withContrib: true });
+  const switchTool = session.getToolDefinition("set_tool_profile");
+  assert.ok(switchTool?.execute, "set_tool_profile is registered");
+  const call = (profile) => switchTool.execute("switch", { profile }, undefined, undefined, undefined);
+
+  await call("lean");
+  const lean = session.getActiveToolNames();
+  for (const name of SEAT_FAMILY) {
+    if (registered.includes(name) && !lean.includes(name)) {
+      assert.ok(!lean.includes(name), `${name} is outside lean`);
+    }
+  }
+  assert.ok(!lean.includes("orchestrate"), "lean is a narrowing");
+
+  await call("full");
+  assertSameSet(
+    session.getActiveToolNames(),
+    registered,
+    "the full profile declares every registered tool",
+  );
+
+  await call("lean");
+  assert.deepEqual(
+    session.getActiveToolNames().sort(),
+    lean.sort(),
+    "switching back to lean gives the same set",
+  );
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

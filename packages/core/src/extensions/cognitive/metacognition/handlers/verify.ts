@@ -280,6 +280,7 @@ export function getLastVerification(ctx: ExtensionContext): VerificationRecord |
 export function createVerifyTool(): ToolDefinition<any, any, any> {
   return {
     name: "verify",
+    exposure: "deferred",
     label: "Verify",
     promptSnippet: "Verify code, reasoning, or tool results before finalization",
     description:

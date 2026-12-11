@@ -1,8 +1,10 @@
 /**
- * Context Management Extension — Tool Profile Switching.
+ * Context Management Extension — Tool Profiles and the Role Default.
  *
  * A profile is a named narrowing of the active tool set, taken through
- * `pi.setActiveTools()` when the session asks for one.
+ * `pi.setActiveTools()` when the session asks for one. Separately, the session
+ * starts on a role profile (seat or dispatched), read from the launch-time
+ * role marker and applied at session start.
  *
  * Profiles:
  *   lean      — general-purpose coding & reasoning (~12 tools)
@@ -22,14 +24,14 @@
  * Discovery Guard section).
  *
  * A session is born with pi-core's default tool selection plus every tool the
- * extensions register; this extension narrows the set only when the session
- * asks. A list applied at session start guesses what the session was started
- * to do, and a wrong guess is a silent loss: a curated dozen cannot hold the
- * families a dispatch session needs (orchestration, Telegram), which then
- * cannot follow its own boot contract. Nothing readable at session start
- * separates the sessions a narrowing suits from the ones it breaks (same
- * registry, same install, same settings), so narrowing stays a request, made
- * by the layer that knows the session's role.
+ * extensions register, and the role default then declares what its role uses:
+ * the seat's protocol family, the dispatched role's work family. The role
+ * profile is
+ * additive and only ever names tools registered `deferred` - a direct tool
+ * removed from the active set is invisible to `tool_search` (pi filters its
+ * candidates by exposure, not by activity), so removing one would remove the
+ * capability, not defer it. An operator's `--tools`/`/tools` choice outranks
+ * the role default; `set_tool_profile` still narrows on request.
  *
  * The tool name is `set_tool_profile` (not `tool_profile` or `profile`) to
  * keep it discoverable and unambiguous in the active tool list.
@@ -45,6 +47,7 @@ import type { Static } from "typebox";
 import { createLogger } from "../../lib/core/logger.js";
 import { registerSessionStartHandler, SessionPhase } from "../../lib/state/session-start-queue.js";
 import { readGlobalEnabledTools } from "../../lib/config/per-tool-settings.js";
+import { getPublishedSessionRole } from "../../lib/state/global-state.js";
 
 const log = createLogger("context-management");
 
@@ -190,6 +193,40 @@ const PROFILES: Record<string, string[]> = {
 const PROFILE_NAMES = Object.keys(PROFILES);
 
 /**
+ * The role default: the deferred tools each role declares at session start.
+ *
+ * Only a tool registered `deferred` may appear here. The role profile is
+ * additive - it declares the role's family on top of the born set and never
+ * removes a direct tool, because `tool_search` filters its candidates by
+ * exposure and cannot find a direct tool again once it is inactive.
+ *
+ * The lists are read from the toolset adoption census over real sessions, not
+ * chosen: a name under `seat` is a tool the seat called and the dispatched
+ * role never did, so the dispatched role keeps it one search away instead of
+ * carrying its declaration on every request. There is no entry for the other
+ * role on purpose - every tool it called is declared by its registration, and
+ * it needs no deferred family to start work. The role itself is published by
+ * the layer that owns the launch marker; absent means the default role.
+ */
+const ROLE_FAMILY: Record<string, string[]> = {
+  seat: [
+    // dispatch: the seat's own protocol
+    "orchestrate",
+    // reasoning and verification the seat runs on
+    "think",
+    "verify",
+    // self-observation and introspection
+    "ring_health",
+    "prompt_inspect",
+    "system_info",
+    "session_health",
+    "health_maintenance",
+    // waiting
+    "sleep",
+  ],
+};
+
+/**
  * The profile this session asked for, or null while it has asked for none.
  *
  * null is the born state, not a profile: the active set is left as pi-core,
@@ -197,6 +234,13 @@ const PROFILE_NAMES = Object.keys(PROFILES);
  * `set_tool_profile` moves this off null.
  */
 let _currentProfile: string | null = null;
+
+/**
+ * The role default this session is on, or null once an explicit profile was
+ * asked for. A role default and a named profile are alternatives: the named
+ * one is an exact set, so re-asserting a role on top of it would widen it.
+ */
+let _currentRole: string | null = null;
 
 /**
  * The tools of `profileName` that the registry currently holds.
@@ -225,9 +269,70 @@ function applyProfile(pi: ExtensionAPI, profileName: string): string[] {
 
   pi.setActiveTools(tools);
   _currentProfile = profileName;
+  _currentRole = null;
   log.info(`[context-management] switched to profile "${profileName}" (${tools.length} tools)`);
   log.debug(`[context-management] active tools: ${tools.join(", ")}`);
 
+  return tools;
+}
+
+/** The registered names of a role's deferred family. */
+function resolveRole(pi: ExtensionAPI, role: string): string[] {
+  const registered = new Set(pi.getAllTools().map((t) => t.name));
+  return (ROLE_FAMILY[role] ?? []).filter((name) => registered.has(name));
+}
+
+/**
+ * Apply the role default.
+ *
+ * Additive: the born set is the input and only the role's missing names are
+ * appended. That is why it is safe to re-assert - a tool the agent loaded
+ * through `tool_search` is never taken away again - and why it never removes
+ * a direct tool.
+ *
+ * Returns the names it added.
+ */
+function applyRole(pi: ExtensionAPI, role: string): string[] {
+  const base = [...(pi.getActiveTools() ?? [])];
+  const added: string[] = [];
+  for (const name of resolveRole(pi, role)) {
+    if (!base.includes(name)) {
+      base.push(name);
+      added.push(name);
+    }
+  }
+  if (added.length > 0) pi.setActiveTools(base);
+  _currentRole = role;
+  _currentProfile = null;
+  log.info(`[context-management] role "${role}" declares ${added.length} deferred tool(s)`);
+  return added;
+}
+
+/**
+ * Put back the role family when the active set lost it (a runtime rebuild
+ * re-activates the registry and drops deferred tools). Additive: nothing is
+ * removed, so a `tool_search` load survives the re-assertion.
+ */
+function assertRole(pi: ExtensionAPI, reason: string): void {
+  if (_currentRole === null) return;
+  const role = _currentRole;
+  const active = pi.getActiveTools() ?? [];
+  const missing = resolveRole(pi, role).filter((name) => !active.includes(name));
+  if (missing.length === 0) return;
+  if (operatorChoseTools()) return;
+  log.info(
+    `[context-management] role "${role}" drifted (${reason}) - re-declaring ${missing.length} tool(s)`,
+  );
+  pi.setActiveTools([...active, ...missing]);
+}
+
+/** The full set: every registered tool, declared. The explicit escape hatch. */
+function applyFullProfile(pi: ExtensionAPI): string[] {
+  const tools = pi.getAllTools().map((t) => t.name);
+  pi.setActiveTools(tools);
+  _currentProfile = "full";
+  _currentRole = null;
+  log.info(`[context-management] switched to profile "full" (${tools.length} tools)`);
   return tools;
 }
 
@@ -320,18 +425,12 @@ function createSetToolProfileTool(pi: ExtensionAPI): ToolDefinition<any, any, an
   return {
     name: "set_tool_profile",
     label: "Set Tool Profile",
-    promptSnippet: "Switch tool profiles: lean, research, debugging, browser, deep",
+    promptSnippet: `Switch tool profiles: ${[...PROFILE_NAMES, "full"].join(", ")}`,
     description:
-      "Switch between curated tool profiles that cut the active tool set to ~12; takes effect immediately, prompt rebuilt.",
+      "Switch between curated tool profiles that cut the active tool set to ~12, or the full registered set; takes effect immediately, prompt rebuilt.",
     parameters: Type.Object({
       profile: Type.Union(
-        [
-          Type.Literal("lean"),
-          Type.Literal("research"),
-          Type.Literal("debugging"),
-          Type.Literal("browser"),
-          Type.Literal("deep"),
-        ],
+        [...PROFILE_NAMES, "full"].map((name) => Type.Literal(name)),
         {
           description: "Tool profile to activate",
         },
@@ -346,7 +445,7 @@ function createSetToolProfileTool(pi: ExtensionAPI): ToolDefinition<any, any, an
       _ctx: ExtensionContext | undefined,
     ) => {
       const profile = params.profile as string;
-      const tools = applyProfile(pi, profile);
+      const tools = profile === "full" ? applyFullProfile(pi) : applyProfile(pi, profile);
       // The text content is this object serialised, and the same object is what
       // a script receives; the model's text cannot drift from the declaration.
       const payload: Static<typeof setToolProfileOutputSchema> = {
@@ -373,14 +472,20 @@ export default function contextManagementExtension(pi: ExtensionAPI): void {
   pi.registerTool(createSetToolProfileTool(pi));
   log.info("[context-management] registered set_tool_profile tool");
 
-  // A fresh session is born un-narrowed and keeps the profile it later asks
-  // for; resume/fork/reload continue with that profile. The factory itself
-  // cannot apply one: see assertProfile.
+  // A fresh session is born un-narrowed, takes the role default, and keeps
+  // whichever profile it later asks for; resume/fork/reload continue with it.
+  // The factory itself cannot apply one: see assertProfile.
   registerSessionStartHandler(
     pi,
     SessionPhase.CoreInit,
     async (event: { reason?: string }) => {
-      if (event?.reason === "startup" || event?.reason === "new") _currentProfile = null;
+      if (event?.reason === "startup" || event?.reason === "new") {
+        _currentProfile = null;
+        _currentRole = null;
+      }
+      if (_currentProfile === null && _currentRole === null && !operatorChoseTools()) {
+        applyRole(pi, getPublishedSessionRole() ?? "seat");
+      }
       assertProfile(pi, `session_start:${event?.reason ?? "unknown"}`);
       // After the profile assertion, so the discovery tool survives whatever
       // profile was applied. The tool-config restore runs in a later handler
@@ -392,9 +497,20 @@ export default function contextManagementExtension(pi: ExtensionAPI): void {
 
   pi.on("before_agent_start", async () => {
     assertProfile(pi, "before_agent_start");
+    assertRole(pi, "before_agent_start");
   });
 }
 
 // Exports (for testing / programmatic access)
 
-export { PROFILES, PROFILE_NAMES, applyProfile, ensureDiscoveryTool, _currentProfile };
+export {
+  PROFILES,
+  PROFILE_NAMES,
+  ROLE_FAMILY,
+  applyProfile,
+  applyRole,
+  applyFullProfile,
+  ensureDiscoveryTool,
+  _currentProfile,
+  _currentRole,
+};

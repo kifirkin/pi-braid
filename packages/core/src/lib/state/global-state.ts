@@ -63,6 +63,37 @@ export function getPublishedModuleResolution(): ReadonlySet<string> | undefined 
 }
 
 /**
+ * The launch-time session role, published by the extension that owns the
+ * launch marker.
+ *
+ * The role marker belongs to the layer that exports it into a session's
+ * environment, which is where the value is spelled; the tool-profile owner
+ * reads it to pick a role's tool family and never names a role literal
+ * itself. A process-global for the same
+ * cross-bundle reason as the module resolution above. Absent reads as the
+ * default role, not as a guess.
+ */
+const sessionRoleSlot = defineSlot<string>({
+  key: "__braid_session_role",
+  version: 1,
+  owner: "the launch-marker publisher",
+  parse: (value) =>
+    typeof value === "string" && value.length > 0
+      ? value
+      : { refuse: `expected a non-empty role string, found ${describeValue(value)}` },
+});
+
+/** Publish the role the process was launched in. */
+export function publishSessionRole(role: string): void {
+  sessionRoleSlot.set(role);
+}
+
+/** The published role, or undefined when nothing published one. */
+export function getPublishedSessionRole(): string | undefined {
+  return sessionRoleSlot.tryGet();
+}
+
+/**
  * Refusals a domain registers for its own tool, keyed by tool name.
  *
  * The codemode guard is generic: it names capabilities (shells, outbound
