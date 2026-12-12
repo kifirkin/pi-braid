@@ -154,6 +154,34 @@ export function catalogRows(skills: CatalogEntry[]): string[] {
   });
 }
 
+/** Tokens whose trailing period does not end a sentence. */
+const NOT_A_SENTENCE_END = new Set(["e.g.", "i.e.", "etc.", "vs.", "cf.", "approx.", "no."]);
+
+/**
+ * A description cut to its first sentence: the sentence that names what the
+ * skill does, without the elaboration that follows. Used by the catalog probe's
+ * first-sentence arm; `catalogRows` keeps the whole description until a probe
+ * decides otherwise. A period that ends an abbreviation or a decimal is not a
+ * boundary, and a description with no sentence end comes back whole. Pure.
+ */
+export function firstSentence(description: string): string {
+  const text = (description ?? "").replace(/\s+/g, " ").trim();
+  if (!text) return "";
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (char !== "." && char !== "!" && char !== "?") continue;
+    if (text[i + 1] !== undefined && text[i + 1] !== " ") continue;
+    const word =
+      text
+        .slice(0, i + 1)
+        .split(" ")
+        .pop() ?? "";
+    if (NOT_A_SENTENCE_END.has(word.toLowerCase())) continue;
+    return text.slice(0, i + 1).trim();
+  }
+  return text;
+}
+
 /**
  * Worked examples for the mechanical trigger, derived from the live inputs.
  *

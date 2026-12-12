@@ -184,3 +184,23 @@ test("(d) rank: relevance still answers the ranked view, with its verdict", asyn
   assert.equal(typeof payload.ranking.basis, "string", "the verdict is stated");
   assert.equal(payload.skills.length, ROWS.length, "a ranked read is still the whole catalog");
 });
+
+// ── (e) the first-sentence arm's cut ───────────────────────────────────────
+
+test("(e) firstSentence keeps the sentence that names the skill and drops the rest", async () => {
+  const { firstSentence } = await import(
+    join(ROOT, "dist", "extensions", "core", "skills-tool", "loading-guidance.js")
+  );
+  assert.equal(
+    firstSentence("Use when a page looks flat. Covers colour and type."),
+    "Use when a page looks flat.",
+    "the elaboration after the first stop is dropped",
+  );
+  assert.equal(firstSentence("One sentence only"), "One sentence only", "no stop, whole text");
+  assert.equal(firstSentence("Covers e.g. colour and type. Then more."), "Covers e.g. colour and type.", "e.g. is not a boundary");
+  assert.equal(firstSentence("Pi is 3.14 and that is fine. Done."), "Pi is 3.14 and that is fine.", "a decimal is not a boundary");
+  assert.equal(firstSentence("  spaced   out.  More.  "), "spaced out.", "whitespace collapses first");
+  assert.equal(firstSentence("Question? Answer."), "Question?", "a question mark ends it too");
+  assert.equal(firstSentence(""), "", "empty stays empty");
+  assert.equal(firstSentence(undefined), "", "missing stays empty");
+});
