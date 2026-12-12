@@ -12,7 +12,13 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { CdpClient, isBrowserAvailable, spawnChrome } from "../browser/cdp.js";
+import {
+  CdpClient,
+  isBrowserAvailable,
+  killStaleScrapingChrome,
+  spawnChrome,
+} from "../browser/cdp.js";
+import { browserProfileDir } from "../state-paths.js";
 import type { Snapshot } from "./audit.js";
 
 const PORT = 9222;
@@ -22,6 +28,46 @@ const SETTLE_TIMEOUT_MS = 30000;
 /** Upper bound on one readiness probe, so a silent socket cannot outlive the wait. */
 const READY_ATTEMPT_MS = 2000;
 const READY_TIMEOUT_MS = 45000;
+/**
+ * How long the scraping Chrome is kept after the last capture. A board renders
+ * its variants back to back, so one job reuses one browser; a browser left
+ * running past the job is a process nobody owns, and the owner finds it hours
+ * later. Two minutes is longer than a variant sequence and shorter than the gap
+ * between two tasks.
+ */
+export const BROWSER_IDLE_CLOSE_MS = 120_000;
+
+let idleClose: ReturnType<typeof setTimeout> | null = null;
+
+/** Best effort: the profile may be underivable, and a browser that already
+ *  exited is the goal, not an error. */
+function closeScrapingChrome(): void {
+  const profileDir = browserProfileDir();
+  if (profileDir === null) return;
+  try {
+    killStaleScrapingChrome({ port: PORT, profileDir });
+  } catch {
+    // The next spawn replaces it anyway.
+  }
+}
+
+/**
+ * Close the scraping Chrome once no capture has run for `ms`. A later capture
+ * pushes the close out instead of racing it; the timer is unref'd so it never
+ * holds the process open. Exported so a test can drive it with mock timers and
+ * a fake close, and so the close can be replaced by one that is observable.
+ */
+export function scheduleBrowserIdleClose(
+  close: () => void = closeScrapingChrome,
+  ms: number = BROWSER_IDLE_CLOSE_MS,
+): void {
+  if (idleClose !== null) clearTimeout(idleClose);
+  idleClose = setTimeout(() => {
+    idleClose = null;
+    close();
+  }, ms);
+  idleClose.unref?.();
+}
 
 interface Target {
   url: string;
@@ -453,6 +499,7 @@ export async function capturePage(
     }
   } finally {
     await closeTab(client, port, id);
+    scheduleBrowserIdleClose();
   }
 
   return { target: resolved.url, widths: captured };
