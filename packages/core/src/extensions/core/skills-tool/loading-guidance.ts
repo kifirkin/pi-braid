@@ -236,18 +236,30 @@ export function mechanicalTriggerExamples(toolNames: string[], skillNames: strin
  *
  * One pack renders its root in the rule; several packs render a directory
  * heading before each group of rows, because no single root describes them.
+ *
+ * `catalogFirstSentence` (braid.prompt.catalogFirstSentence) cuts each row's
+ * description to its first sentence before the rows render; the read path,
+ * the pointer rule and the trigger are not row text and are never cut. Off
+ * (the default) leaves the section byte-identical to a call without the lever.
  */
-export function skillsLoadingText(toolNames: string[], skills: CatalogEntry[]): string {
+export function skillsLoadingText(
+  toolNames: string[],
+  skills: CatalogEntry[],
+  catalogFirstSentence = false,
+): string {
   if (!skills.length) return "";
+  const entries = catalogFirstSentence
+    ? skills.map((s) => ({ ...s, description: firstSentence(s.description ?? "") }))
+    : skills;
   const examples = mechanicalTriggerExamples(
     toolNames,
-    skills.map((s) => s.name),
+    entries.map((s) => s.name),
   );
   const trigger =
     examples.length > 0
       ? `${MECHANICAL_TRIGGER_LEAD} (${examples.join(", ")}) ${MECHANICAL_TRIGGER_TAIL}`
       : `${MECHANICAL_TRIGGER_LEAD} ${MECHANICAL_TRIGGER_TAIL}`;
-  const groups = catalogGroups(skills);
+  const groups = catalogGroups(entries);
   const grouped = groups.length > 1;
   const rows = grouped
     ? groups
@@ -258,7 +270,7 @@ export function skillsLoadingText(toolNames: string[], skills: CatalogEntry[]): 
         )
         .join("\n\n")
     : catalogRows(groups[0].skills).join("\n");
-  return `${skillsCatalogRule(skillReadRoot(skills), grouped)}\n\n${SKILLS_POINTER_RULE}\n\n${rows}\n\n${trigger}\n`;
+  return `${skillsCatalogRule(skillReadRoot(entries), grouped)}\n\n${SKILLS_POINTER_RULE}\n\n${rows}\n\n${trigger}\n`;
 }
 
 // Drift trigger

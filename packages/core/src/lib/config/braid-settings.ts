@@ -102,6 +102,19 @@ interface BraidConfig {
     inform?: string;
   };
   /**
+   * Prompt-layer size levers. Both trim only the row text of one section and
+   * both are OFF by default: `catalogFirstSentence` cuts each skills-catalog
+   * row to its first sentence, `toolsGuidanceCompact` cuts each Available
+   * tools row to at most half its resolved length. Only the literal boolean
+   * `true` enables a lever; any other value renders the section unchanged.
+   *
+   * Example: "braid": { "prompt": { "catalogFirstSentence": true } }
+   */
+  prompt?: {
+    catalogFirstSentence?: boolean;
+    toolsGuidanceCompact?: boolean;
+  };
+  /**
    * Memory-layer config. Review-before-write quality gate on durable episode
    * writes: `writeGate` controls the per-site policies (repair/dedupe/reject)
    * and the heartbeat cooldown. Defaults live in
@@ -733,6 +746,21 @@ export function resolveSkillsInformMode(raw: unknown): SkillsInformMode {
 /** Read braid.skills.inform from settings.json (default: "off"). */
 export function getSkillsInformMode(): SkillsInformMode {
   return resolveSkillsInformMode(readSettings().braid?.skills?.inform);
+}
+
+// ── prompt prefix trims (braid.prompt.catalogFirstSentence / toolsGuidanceCompact) ──
+// Two opt-in size levers over the seat prefix, both shipped OFF. Only the
+// literal boolean true enables a lever: a string "true" is a typo, not a
+// decision, and a typo must never move prompt text.
+
+/** Whether the skills catalog renders each row's first sentence only. */
+export function getCatalogFirstSentence(): boolean {
+  return readSettings().braid?.prompt?.catalogFirstSentence === true;
+}
+
+/** Whether the Available tools inventory renders each row at half length. */
+export function getToolsGuidanceCompact(): boolean {
+  return readSettings().braid?.prompt?.toolsGuidanceCompact === true;
 }
 
 // ── stale toolResult offload (braid.context.staleToolResultOffload) ────
