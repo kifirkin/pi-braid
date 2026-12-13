@@ -8,8 +8,9 @@
  * tag describe shortlog ls-files ls-tree cat-file rev-list merge-base
  * for-each-ref name-rev show-ref, and the `--get` / `--list` shapes of config.
  * Any other subcommand needs `write: true`, and a write also needs a clean tree
- * (`git status --porcelain` empty); a mutating call on a dirty tree is refused
- * naming the paths.
+ * (`git status --porcelain` empty), except `add` and `commit`, which are how a
+ * dirty tree becomes clean; a mutating call on a dirty tree is refused naming
+ * the paths and the way out.
  *
  * Refused before anything runs: push --force / -f, reset --hard, clean -fd and
  * -fdx, reflog expire, gc --prune=now, filter-branch, filter-repo, and branch -D
@@ -36,6 +37,7 @@ import {
   MAX_MAX_OUTPUT_BYTES,
   MAX_TIMEOUT_MS,
   branchMergedProbeArgv,
+  needsCleanTree,
   planCall,
   probeShowsBranch,
   resolveCwd,
@@ -284,8 +286,11 @@ function dirtyTreeMessage(
     `refused: "${sub}" changes the repository, and the tree at ${cwd} carries ` +
     `${paths.length} uncommitted path(s): ${shown}${rest}. ` +
     `A mutating call runs only on a clean tree, because that is the state where a ` +
-    `tidy-up becomes someone's lost work. Commit or stash these paths first, then ` +
-    `retry with write: true.`
+    `tidy-up becomes someone's lost work. ` +
+    `Stage and commit them first - { sub: "add", args: ["-A"], write: true } and ` +
+    `{ sub: "commit", args: ["-m", "<message>"], write: true } run on a dirty tree - ` +
+    `or set them aside with the run tool: argv ["git", "stash", "push", "-u"]. ` +
+    `Then retry with write: true.`
   );
 }
 
@@ -311,8 +316,8 @@ const gitSchema = Type.Object({
   write: Type.Optional(
     Type.Boolean({
       description:
-        "Allow a subcommand outside the read set. Also requires a clean tree. " +
-        "Defaults to false.",
+        "Allow a subcommand outside the read set. Also requires a clean tree, " +
+        "except for add and commit, which a dirty tree allows. Defaults to false.",
     }),
   ),
   max_output_bytes: Type.Optional(
@@ -348,7 +353,8 @@ export default function gitExtension(pi: ExtensionAPI): void {
       "Read subcommands (status, log, diff, show, blame, rev-parse, branch, remote, " +
       "tag, describe, shortlog, ls-files, ls-tree, cat-file, rev-list, merge-base, " +
       "for-each-ref, name-rev, show-ref, config --get) run as they are; anything " +
-      "else needs write: true and a clean tree. Force-push, reset --hard, clean -fd, " +
+      "else needs write: true and a clean tree (add and commit excepted, since they " +
+      "clean it). Force-push, reset --hard, clean -fd, " +
       "reflog expire, gc --prune=now, filter-branch, filter-repo and branch -D on an " +
       "unmerged branch are refused. Returns exit status, stdout, stderr, and " +
       "whether the output was truncated.",
@@ -397,7 +403,7 @@ export default function gitExtension(pi: ExtensionAPI): void {
         return refusal(plan.code, plan.message, call, null);
       }
 
-      if (plan.wrote) {
+      if (plan.wrote && needsCleanTree(plan.argv[0])) {
         const status = await runGit(
           ["status", "--porcelain"],
           plan.cwd,

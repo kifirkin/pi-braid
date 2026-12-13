@@ -370,7 +370,7 @@ describe("run: refusals (each fixture reddens when its rule is removed)", () => 
     assert.match(textOf(result), /command string/);
   });
 
-  it("refuses a glob-shaped path argument and points at find and grep", async () => {
+  it("refuses a glob-shaped path argument and points at find and codemode", async () => {
     const { ctx } = workspace("glob-refusal");
     const result = await call(
       { argv: ["ls", "*.md"], timeout_ms: 10_000 },
@@ -379,7 +379,10 @@ describe("run: refusals (each fixture reddens when its rule is removed)", () => 
     assert.equal(result.isError, true);
     assert.equal(result.details.refused, "glob");
     assert.match(textOf(result), /does not expand globs/);
-    assert.match(textOf(result), /find or grep/);
+    // Both ways forward must be named: a refusal that only says "no" costs the
+    // caller the next turn too.
+    assert.match(textOf(result), /find/);
+    assert.match(textOf(result), /codemode/);
   });
 
   it("refuses a missing timeout, because no call may hang a session", async () => {

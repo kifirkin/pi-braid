@@ -169,11 +169,11 @@ describe("git tool", () => {
     );
   });
 
-  it("refuses a write on a dirty tree and names the path", async () => {
+  it("refuses a destructive write on a dirty tree and names the way out", async () => {
     const before = gitIn(repos.dirty, ["rev-list", "--count", "HEAD"]).trim();
     const result = await call({
-      sub: "commit",
-      args: ["-m", "committed over a dirty tree"],
+      sub: "checkout",
+      args: ["--", "dirty.txt"],
       cwd: repos.dirty,
       write: true,
     });
@@ -181,10 +181,58 @@ describe("git tool", () => {
     assert.equal(result.details.refused, "dirty-tree");
     assert.equal(result.details.wrote, false);
     assert.match(textOf(result), /dirty\.txt/);
+    // The ways out must be ones the tool allows: the old "commit or stash" was
+    // a deadlock, because every write was gated on the same clean tree.
+    assert.match(textOf(result), /sub: "add"/);
+    assert.match(textOf(result), /sub: "commit"/);
+    assert.match(textOf(result), /"git", "stash", "push"/);
     assert.equal(
       gitIn(repos.dirty, ["rev-list", "--count", "HEAD"]).trim(),
       before,
-      "the refused commit must not have landed",
+      "the refused checkout must not have landed",
+    );
+    assert.match(
+      gitIn(repos.dirty, ["status", "--porcelain"]),
+      /dirty\.txt/,
+      "the refused call must leave the worktree change in place",
+    );
+  });
+
+  it("add and commit run on a dirty tree and leave it clean", async () => {
+    const repo = seedRepo("stageable");
+    writeFileSync(join(repo, "work.txt"), "work\n");
+    const before = Number(gitIn(repo, ["rev-list", "--count", "HEAD"]).trim());
+    assert.notEqual(
+      gitIn(repo, ["status", "--porcelain"]).trim(),
+      "",
+      "the fixture must start dirty",
+    );
+
+    const added = await call({
+      sub: "add",
+      args: ["-A"],
+      cwd: repo,
+      write: true,
+    });
+    assert.equal(added.details.exit, 0, textOf(added));
+    assert.equal(added.details.wrote, true);
+
+    const committed = await call({
+      sub: "commit",
+      args: ["-m", "fixture: stage and commit"],
+      cwd: repo,
+      write: true,
+    });
+    assert.equal(committed.details.exit, 0, textOf(committed));
+    assert.equal(
+      gitIn(repo, ["status", "--porcelain"]).trim(),
+      "",
+      "add then commit is how a dirty tree becomes clean, so the gate must allow both",
+    );
+    assert.equal(
+      Number(gitIn(repo, ["rev-list", "--count", "HEAD"]).trim()),
+      before + 1,
+      "the commit must be the one that consumed the dirty path",
     );
   });
 

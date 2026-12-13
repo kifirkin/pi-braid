@@ -13,22 +13,22 @@ pi install npm:pi-braid-contrib
 
 14 extensions, each loadable individually. One line per extension:
 
-| Extension         | What it adds                                                                                                                                                                       |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `browser`         | Native CDP browser automation: navigate, DOM snapshot, JS eval, screenshot, plus 7 advanced tools (cookies, readable content, tabs) opt-in via `braid.contrib.browserAdvanced`     |
-| `codebase`        | Repo explorer: directory tree with stats, import and export graph (dead ends, orphans, hubs, cycles), per-file impact analysis                                                     |
-| `design`          | Render a page at declared widths and measure it: contrast, colour coverage, type and space values, tap targets, overflow, and DESIGN.md token verdicts                             |
-| `diff`            | Structured file and git-revision diffing: hunks with line numbers, change types, stats                                                                                             |
-| `git`             | One git subcommand from an argv array, read-only by default: a refusal list for the destructive shapes, `write: true` gated on a clean tree, capped output reported when truncated |
-| `healthcheck`     | Self-diagnostic: tools, extensions, shell, system resources, with recommendations                                                                                                  |
-| `network-monitor` | Probes a local tunnel client and reconnects it without root; an autonomous watcher toggles only after repeated failed probes                                                       |
-| `observatory`     | Session inspector: pi session status, registered tools, recorded lifecycle events                                                                                                  |
-| `path-security`   | Tiered classification of tool calls; warns by default, optional hard block of dangerous bash and write calls                                                                       |
-| `rate-limiter`    | Per-provider RPM and TPM limits with defaults and a fallback chain                                                                                                                 |
-| `repl`            | Persistent JavaScript with chunk, search, map and reduce over large data                                                                                                           |
-| `sleep`           | Pause N seconds, then resume on its own                                                                                                                                            |
-| `system-monitor`  | CPU, memory, disk and top processes                                                                                                                                                |
-| `tool-config`     | Per-tool enable and disable lists behind `/tools`                                                                                                                                  |
+| Extension         | What it adds                                                                                                                                                                                                                          |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `browser`         | Native CDP browser automation: navigate, DOM snapshot, JS eval, screenshot, plus 7 advanced tools (cookies, readable content, tabs) opt-in via `braid.contrib.browserAdvanced`                                                        |
+| `codebase`        | Repo explorer: directory tree with stats, import and export graph (dead ends, orphans, hubs, cycles), per-file impact analysis                                                                                                        |
+| `design`          | Render a page at declared widths and measure it: contrast, colour coverage, type and space values, tap targets, overflow, and DESIGN.md token verdicts                                                                                |
+| `diff`            | Structured file and git-revision diffing: hunks with line numbers, change types, stats                                                                                                                                                |
+| `git`             | One git subcommand from an argv array, read-only by default: a refusal list for the destructive shapes, `write: true` gated on a clean tree (`add` and `commit` excepted, since they clean it), capped output reported when truncated |
+| `healthcheck`     | Self-diagnostic: tools, extensions, shell, system resources, with recommendations                                                                                                                                                     |
+| `network-monitor` | Probes a local tunnel client and reconnects it without root; an autonomous watcher toggles only after repeated failed probes                                                                                                          |
+| `observatory`     | Session inspector: pi session status, registered tools, recorded lifecycle events                                                                                                                                                     |
+| `path-security`   | Tiered classification of tool calls; warns by default, optional hard block of dangerous bash and write calls                                                                                                                          |
+| `rate-limiter`    | Per-provider RPM and TPM limits with defaults and a fallback chain                                                                                                                                                                    |
+| `repl`            | Persistent JavaScript with chunk, search, map and reduce over large data                                                                                                                                                              |
+| `sleep`           | Pause N seconds, then resume on its own                                                                                                                                                                                               |
+| `system-monitor`  | CPU, memory, disk and top processes                                                                                                                                                                                                   |
+| `tool-config`     | Per-tool enable and disable lists behind `/tools`                                                                                                                                                                                     |
 
 ## Configuration
 

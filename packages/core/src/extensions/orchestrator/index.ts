@@ -1412,7 +1412,13 @@ const orchestrateTool: ToolDefinition<any, any, any> = {
       }),
     ),
     cwd: Type.Optional(
-      Type.String({ description: "Git repo root (auto-detected from files if omitted)." }),
+      Type.String({
+        description:
+          "Git repo root (auto-detected from files if omitted). register-worker names no files " +
+          "for a root to be detected from, so it must pass it: the root of the repository that " +
+          "owns the project's worker registry, not a subdirectory - the registry is keyed by " +
+          "this path.",
+      }),
     ),
     spec: Type.Optional(
       Type.String({
@@ -1776,7 +1782,11 @@ When the worker signals completion, use orchestrate action=verify-and-merge to r
 
       case "register-worker": {
         if (!workerId || !spec || !explicitCwd) {
-          throw new Error("register-worker requires workerId, spec, and cwd");
+          throw new Error(
+            "register-worker requires workerId, spec, and cwd: cwd is the git repo root of the " +
+              "project whose worker registry the row belongs to (register-worker names no files " +
+              "for the root to be detected from).",
+          );
         }
 
         // A live entry refuses re-registration; surface the canonical refusal
