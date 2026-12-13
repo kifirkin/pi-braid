@@ -37,6 +37,9 @@
  *   node scripts/journal-append.mjs [--cwd <dir>] [--project <slug>]
  *                                   [--seat-label <label>] [--dry-run]
  *
+ * `text` and `reason` are at most 400 characters each: one entry is one fact,
+ * and the long form belongs in the report the entry points at.
+ *
  * Exit: 0 the line was written (printed on stdout as one JSON line),
  *       2 the entry was refused (nothing written), 1 an operational error
  *         (lock timeout, unreadable journal, missing build).
