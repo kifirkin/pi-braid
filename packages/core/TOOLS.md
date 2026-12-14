@@ -161,7 +161,7 @@ Tool families it registers:
 - **codebase** - analyze a codebase's structure or module dependency graph (tree/graph/impact).
 - **design** - `design_audit`: render a page at declared widths and measure contrast, colour coverage, type and space values, tap targets, overflow, and DESIGN.md token verdicts.
 - **diff** - `file_diff`: compare two files or git revisions (unified hunks and stats).
-- **git** - `git`: one git subcommand from an argv array, read-only by default; `write: true` needs a clean tree and a fixed refusal list for the destructive shapes.
+- **git** - `git`: one git subcommand from an argv array, read-only by default; `write: true` needs a clean tree (`add` and `commit` excepted, since they clean it) and a fixed refusal list for the destructive shapes.
 - **healthcheck** - comprehensive health checks on tools, extensions, and system resources.
 - **observatory** - inspect the current pi session (status, registered tools, recorded events).
 - **repl** - execute JavaScript code with context (RLM mode for chunk/search/map/reduce).

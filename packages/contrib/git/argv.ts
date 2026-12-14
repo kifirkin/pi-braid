@@ -396,6 +396,19 @@ export function requiresWrite(sub: string, args: readonly string[]): boolean {
   );
 }
 
+/**
+ * The clean-tree gate's policy: subcommands that only record the dirty state in
+ * git's own storage are exempt, because they are the way a dirty tree becomes
+ * clean. Every other write still needs a clean tree, because that is the state
+ * where a tidy-up cannot become someone's lost work.
+ */
+export const CLEAN_TREE_EXEMPT_SUBS: readonly string[] = ["add", "commit"];
+
+/** True when a write subcommand needs the tree clean before it runs. */
+export function needsCleanTree(sub: string): boolean {
+  return !CLEAN_TREE_EXEMPT_SUBS.includes(sub);
+}
+
 // ── cwd containment ────────────────────────────────────────────────────────
 
 function realpathOrResolved(path: string): string {

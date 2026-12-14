@@ -248,7 +248,7 @@ export function findRefusal(request: RunRequest, context: RunContext): RunRefusa
       kind: "glob",
       message:
         `refused: "${quote(glob)}" is a glob, and ${tool} does not expand globs. ` +
-        "Pass the paths the glob would have matched, or use find or grep, which take patterns themselves.",
+        "Expand it first with find and pass the matched paths, or run the loop in one codemode script.",
     };
   }
 

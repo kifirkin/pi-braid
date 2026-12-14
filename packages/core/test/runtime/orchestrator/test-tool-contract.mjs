@@ -298,6 +298,22 @@ await testAsync("T8 the tool description publishes each contract", async () => {
   const sessionParam = orchestrateTool.parameters.properties.workerSession.description;
   assert.match(sessionParam, /mtime/, sessionParam);
   assert.match(sessionParam, /register-worker/, sessionParam);
+  const cwdParam = orchestrateTool.parameters.properties.cwd.description;
+  assert.match(cwdParam, /Git repo root/, cwdParam);
+  assert.match(cwdParam, /register-worker/, `cwd must say register-worker needs it: ${cwdParam}`);
+  assert.match(cwdParam, /not a subdirectory/, `cwd must say which root it wants: ${cwdParam}`);
+});
+
+await testAsync("T9 register-worker without cwd names cwd's meaning and how to supply it", async () => {
+  await assert.rejects(
+    () => runTool({ action: "register-worker", workerId: "nc1", spec: "impl" }),
+    (error) => {
+      assert.match(error.message, /register-worker requires workerId, spec, and cwd/);
+      assert.match(error.message, /git repo root/, `the refusal must say which root cwd is: ${error.message}`);
+      assert.match(error.message, /detected/, `the refusal must say why it cannot be inferred: ${error.message}`);
+      return true;
+    },
+  );
 });
 
 // ── summary ────────────────────────────────────────────────────────────────
