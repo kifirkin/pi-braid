@@ -102,6 +102,19 @@ interface BraidConfig {
     inform?: string;
   };
   /**
+   * Prompt-assembly config. `codemodeCompact` shortens the codemode section
+   * when `codemode.mode` is "only": each listed tool keeps its name and a
+   * one-line purpose, and the full signature is left to `api()` /
+   * `describeTool()` inside a script. Default OFF - the section is pi's text
+   * and only a measured saving should change what the model reads.
+   *
+   * Example: "braid": { "prompt": { "codemodeCompact": true } }
+   */
+  prompt?: {
+    /** true compacts; absent, false or a non-boolean keeps pi's section. */
+    codemodeCompact?: boolean;
+  };
+  /**
    * Memory-layer config. Review-before-write quality gate on durable episode
    * writes: `writeGate` controls the per-site policies (repair/dedupe/reject)
    * and the heartbeat cooldown. Defaults live in
@@ -733,6 +746,45 @@ export function resolveSkillsInformMode(raw: unknown): SkillsInformMode {
 /** Read braid.skills.inform from settings.json (default: "off"). */
 export function getSkillsInformMode(): SkillsInformMode {
   return resolveSkillsInformMode(readSettings().braid?.skills?.inform);
+}
+
+// ── codemode section compaction (braid.prompt.codemodeCompact) ─────────
+
+/**
+ * Shipped default: off. In only mode pi lists every hidden tool inside the
+ * codemode section as a full script-call declaration, so the declarations
+ * leave the tools channel and return in the prompt. Compacting keeps the
+ * names and a one-line purpose and leaves the signature to `api()` /
+ * `describeTool()`. Off by default because the section is pi's text and a
+ * prompt change is the owner's call, not an extension's.
+ */
+export const CODEMODE_COMPACT_DEFAULT = false;
+
+/** Warned once per process about a non-boolean braid.prompt.codemodeCompact. */
+let _warnedInvalidCodemodeCompact = false;
+
+/**
+ * Pure resolver for braid.prompt.codemodeCompact. Absent -> default OFF; a
+ * boolean passes through; anything else warns once and falls back to OFF, so
+ * a typo can never turn the rewrite on.
+ */
+export function resolveCodemodeCompact(raw: unknown): boolean {
+  if (raw === undefined) return CODEMODE_COMPACT_DEFAULT;
+  if (typeof raw === "boolean") return raw;
+  if (!_warnedInvalidCodemodeCompact) {
+    _warnedInvalidCodemodeCompact = true;
+    _log.warn(
+      "Invalid braid.prompt.codemodeCompact in settings.json - ignoring and " +
+        `using the default (${CODEMODE_COMPACT_DEFAULT}). Expected a boolean.`,
+      { value: raw },
+    );
+  }
+  return CODEMODE_COMPACT_DEFAULT;
+}
+
+/** Read braid.prompt.codemodeCompact from settings.json (default: false). */
+export function getCodemodeCompactEnabled(): boolean {
+  return resolveCodemodeCompact(readSettings().braid?.prompt?.codemodeCompact);
 }
 
 // ── stale toolResult offload (braid.context.staleToolResultOffload) ────

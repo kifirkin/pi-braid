@@ -88,6 +88,7 @@ const CONST_SOURCES = {
   CLOSE_GATE_WELL_FORMEDNESS_DEFAULTS: SETTINGS,
   SKILLS_RANKING_DEFAULT: SETTINGS,
   SKILLS_INFORM_DEFAULT: SETTINGS,
+  CODEMODE_COMPACT_DEFAULT: SETTINGS,
   PRESGUARD_DEFAULT_ENABLED: "packages/providers/presend-guard.ts",
   DEFAULT_PROBE_FRESHNESS_MS: "packages/providers/ring-lifecycle.ts",
   DEFAULT_OUTAGE_CONFIG: "packages/providers/outage-watch.ts",
@@ -299,6 +300,18 @@ const MECHANICAL_ROWS = [
       "At-use line after a completed call in a family a skill's governs: declaration names (off; inform enables).",
     read: { file: SETTINGS, line: 660, evidence: "readSettings().braid?.skills?.inform" },
     mech: { const: "SKILLS_INFORM_DEFAULT", prop: null },
+  },
+  {
+    path: "braid.prompt.codemodeCompact",
+    type: "boolean",
+    description:
+      "In codemode only mode, shorten the codemode section's tool declarations to name + one-line purpose; api() answers the full signature.",
+    read: {
+      file: SETTINGS,
+      line: 787,
+      evidence: "readSettings().braid?.prompt?.codemodeCompact",
+    },
+    mech: { const: "CODEMODE_COMPACT_DEFAULT", prop: null },
   },
   {
     path: "braid.telegram.sendMaxChars",

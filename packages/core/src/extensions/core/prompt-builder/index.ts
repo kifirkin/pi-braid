@@ -34,6 +34,7 @@ import {
   PHILOSOPHY,
 } from "./identity.js";
 import { surfaceDisciplineSection } from "./surface-discipline-section.js";
+import { registerCodemodeCompact } from "./codemode-compact.js";
 import { skillsLoadingText } from "../skills-tool/loading-guidance.js";
 import {
   reconstructProjectDocsSection,
@@ -350,6 +351,12 @@ export default function promptBuilderExtension(pi: ExtensionAPI) {
   // for registered descriptions (mechanism note in tool-description-trim.ts).
   // Returns undefined when nothing changed (runner keeps the payload).
   pi.on("before_provider_request", (event) => trimProviderTools(event.payload));
+  // Codemode section compaction (braid.prompt.codemodeCompact, default OFF):
+  // in only mode the section restates every hidden tool as a full declaration.
+  // Runs at the request seam: pi's codemode handler writes the section in its
+  // own before_agent_start handler and the order between handlers follows
+  // extension load order, which is not a contract (see codemode-compact.ts).
+  registerCodemodeCompact(pi);
 
   // Context: tools, skills, memories, runtime extensions, project docs, memory
   // Fetched once per session, cached afterwards (session-scoped state).
