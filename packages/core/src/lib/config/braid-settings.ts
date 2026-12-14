@@ -102,17 +102,22 @@ interface BraidConfig {
     inform?: string;
   };
   /**
-   * Prompt-assembly config. `codemodeCompact` shortens the codemode section
-   * when `codemode.mode` is "only": each listed tool keeps its name and a
-   * one-line purpose, and the full signature is left to `api()` /
-   * `describeTool()` inside a script. Default OFF - the section is pi's text
-   * and only a measured saving should change what the model reads.
+   * Prompt-layer size levers, all OFF by default. `codemodeCompact` shortens
+   * the codemode section when `codemode.mode` is "only": each listed tool
+   * keeps its name and a one-line purpose, and the full signature is left to
+   * `api()` / `describeTool()` inside a script. `catalogFirstSentence` cuts
+   * each skills-catalog row to its first sentence; `toolsGuidanceCompact`
+   * cuts each Available tools row to at most half its resolved length. Only a
+   * measured saving should change what the model reads.
    *
-   * Example: "braid": { "prompt": { "codemodeCompact": true } }
+   * Example: "braid": { "prompt": { "catalogFirstSentence": true } }
    */
   prompt?: {
     /** true compacts; absent, false or a non-boolean keeps pi's section. */
     codemodeCompact?: boolean;
+    /** only the literal boolean true enables a lever; anything else renders unchanged. */
+    catalogFirstSentence?: boolean;
+    toolsGuidanceCompact?: boolean;
   };
   /**
    * Memory-layer config. Review-before-write quality gate on durable episode
@@ -785,6 +790,21 @@ export function resolveCodemodeCompact(raw: unknown): boolean {
 /** Read braid.prompt.codemodeCompact from settings.json (default: false). */
 export function getCodemodeCompactEnabled(): boolean {
   return resolveCodemodeCompact(readSettings().braid?.prompt?.codemodeCompact);
+}
+
+// ── prompt prefix trims (braid.prompt.catalogFirstSentence / toolsGuidanceCompact) ──
+// Two opt-in size levers over the seat prefix, both shipped OFF. Only the
+// literal boolean true enables a lever: a string "true" is a typo, not a
+// decision, and a typo must never move prompt text.
+
+/** Whether the skills catalog renders each row's first sentence only. */
+export function getCatalogFirstSentence(): boolean {
+  return readSettings().braid?.prompt?.catalogFirstSentence === true;
+}
+
+/** Whether the Available tools inventory renders each row at half length. */
+export function getToolsGuidanceCompact(): boolean {
+  return readSettings().braid?.prompt?.toolsGuidanceCompact === true;
 }
 
 // ── stale toolResult offload (braid.context.staleToolResultOffload) ────

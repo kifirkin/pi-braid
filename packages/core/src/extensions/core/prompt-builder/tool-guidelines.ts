@@ -189,11 +189,22 @@ const PINNED_BUILTIN_OVERRIDES = new Set(["read", "bash", "edit", "write", "powe
  * map) renders no row: its registered description rides the same request via
  * the API tools channel, so a first-sentence one-liner would only restate it.
  * Returns undefined for such tools; the caller skips the row.
+ *
+ * `compact` (braid.prompt.toolsGuidanceCompact) shortens the resolved line to
+ * at most half its length; the row survives, the tool name is the caller's
+ * and is never shortened. Off (the default) returns the line unchanged.
  */
 export function resolveOwnedToolLine(
   name: string,
   promptGuidelines?: readonly string[],
+  compact = false,
 ): string | undefined {
+  const line = resolveOwnedLine(name, promptGuidelines);
+  return line !== undefined && compact ? compactGuidelineLine(line) : line;
+}
+
+/** The ownership-priority resolution behind resolveOwnedToolLine, uncompacted. */
+function resolveOwnedLine(name: string, promptGuidelines?: readonly string[]): string | undefined {
   if (PINNED_BUILTIN_OVERRIDES.has(name)) {
     const curated = TOOL_GUIDELINES[name] ?? EXTERNAL_TOOL_GUIDELINES[name];
     if (curated) return curated;
@@ -201,6 +212,33 @@ export function resolveOwnedToolLine(
   const owned = Array.isArray(promptGuidelines) ? promptGuidelines[0] : undefined;
   if (typeof owned === "string" && owned.trim()) return owned.trim();
   return TOOL_GUIDELINES[name] ?? EXTERNAL_TOOL_GUIDELINES[name];
+}
+
+/**
+ * A guideline line cut to at most half its length, at the best boundary the
+ * budget allows: the last whole sentence when one ends inside it, else the
+ * last clause break, else the last whole word, with an ellipsis marking a cut
+ * that is not a sentence end. A sentence end is a period that starts a
+ * capitalized word, so an abbreviation like "incl." does not pass for one. No
+ * words are invented and no punctuation is left dangling. Pure; a line too
+ * short to cut is returned whole.
+ */
+export function compactGuidelineLine(line: string): string {
+  const budget = Math.floor(line.length / 2);
+  if (budget < 2) return line;
+  const head = line.slice(0, budget);
+  let sentence = -1;
+  for (const match of head.matchAll(/[.!?](?=\s+[A-Z])/g)) sentence = match.index + 1;
+  if (sentence > 0) return line.slice(0, sentence).trimEnd();
+  // The ellipsis is part of the result, so the visible text fits in budget - 1.
+  const limit = budget - 1;
+  const window = line.slice(0, limit);
+  let breakAt = -1;
+  for (const match of window.matchAll(/[;,](?=\s)/g)) breakAt = match.index;
+  const body = (breakAt > 0 ? line.slice(0, breakAt) : window.replace(/\s+\S*$/, ""))
+    .trimEnd()
+    .replace(/[;,:-]+$/, "");
+  return body ? `${body}…` : window.trimEnd();
 }
 
 /** First sentence of a tool description ("what it does" — description-side

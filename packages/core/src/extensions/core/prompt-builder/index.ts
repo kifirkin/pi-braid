@@ -23,6 +23,10 @@ import { publishPromptSections } from "./section-publish.js";
 import { toolPipelineLines } from "./tool-pipelines.js";
 import { TOOL_GUIDELINES, resolveOwnedToolLine } from "./tool-guidelines.js";
 import {
+  getCatalogFirstSentence,
+  getToolsGuidanceCompact,
+} from "../../../lib/config/braid-settings.js";
+import {
   IDENTITY_INTRO,
   DISCOVERY,
   WORK_ETHIC,
@@ -261,7 +265,10 @@ function guidelinesSection(toolNames: string[]): PromptSection {
   return linesSection("guidelines", allLines, { dedup: true });
 }
 
-function toolsSection(tools: ReturnType<ExtensionAPI["getAllTools"]>): PromptSection {
+function toolsSection(
+  tools: ReturnType<ExtensionAPI["getAllTools"]>,
+  compact = false,
+): PromptSection {
   // One line per tool — single rendering. Per-tool line priority
   //  (ownership inversion): the tool's OWNING package declares its
   // guideline via `promptGuidelines` in its own registration (native seam:
@@ -281,6 +288,7 @@ function toolsSection(tools: ReturnType<ExtensionAPI["getAllTools"]>): PromptSec
       const line = resolveOwnedToolLine(
         t.name,
         (t as { promptGuidelines?: unknown }).promptGuidelines as string[] | undefined,
+        compact,
       );
       return line ? `- ${t.name}: ${line}` : null;
     })
@@ -548,7 +556,12 @@ export default function promptBuilderExtension(pi: ExtensionAPI) {
       //    rows and the read root come from the live cache (setCachedSkills
       //    above); an empty catalog renders no section at all.
       ...(hasRead && hasListSkills
-        ? [simpleSection("skills-loading", skillsLoadingText(toolNames, getCachedVisibleSkills()))]
+        ? [
+            simpleSection(
+              "skills-loading",
+              skillsLoadingText(toolNames, getCachedVisibleSkills(), getCatalogFirstSentence()),
+            ),
+          ]
         : []),
 
       // 4. Guidelines (before tools, pi-core native pattern).
@@ -569,7 +582,7 @@ export default function promptBuilderExtension(pi: ExtensionAPI) {
 
     // Available tools, then the pi docs pointer (the pi-reference skill
     //    owns pi's docs index; see pi-reference-section.ts).
-    stableSections.push(toolsSection(tools));
+    stableSections.push(toolsSection(tools, getToolsGuidanceCompact()));
     stableSections.push(piReferenceSection());
 
     // Unified context block (project-docs + memory + runtime context).

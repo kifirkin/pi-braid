@@ -521,6 +521,30 @@ const OVERLAY_ROWS = [
     read: { file: SETTINGS, line: 351, evidence: "settings.braid?.suppressNudges" },
   },
   {
+    path: "braid.prompt.catalogFirstSentence",
+    type: "boolean",
+    default: false,
+    description:
+      "Render each skills-catalog row as its first sentence only; the read path, the pointer rule and the mechanical trigger stay whole. Off renders the section unchanged.",
+    read: {
+      file: SETTINGS,
+      line: 758,
+      evidence: "readSettings().braid?.prompt?.catalogFirstSentence === true",
+    },
+  },
+  {
+    path: "braid.prompt.toolsGuidanceCompact",
+    type: "boolean",
+    default: false,
+    description:
+      "Render each Available tools row at most half its resolved length, one row per tool; the tool name is never cut. Off renders the inventory unchanged.",
+    read: {
+      file: SETTINGS,
+      line: 763,
+      evidence: "readSettings().braid?.prompt?.toolsGuidanceCompact === true",
+    },
+  },
+  {
     path: "braid.enforcement.nudgeConfigs",
     type: "object",
     default: {},
