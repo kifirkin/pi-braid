@@ -48,7 +48,9 @@ distinction.
 | `compaction-failed.ts`         | `session_compact_failed` cleanup, trace, failure routing, and shutdown cleanup.                                          |
 | `compaction-curator.ts`        | What a landed compaction returns: instruction files from the read record, whole or named by path.                        |
 | `compaction-retry.ts`          | Failure routing (threshold/overflow/summary-cap) + turn-end retry reset.                                                 |
-| `compaction-chunked.ts`        | Bounded chunked summarization (range archives, summary-cap recovery).                                                    |
+| `compaction-chunked.ts`        | Entry for bounded chunked summarization: the chunk chain, message serializer, test seam; re-exports the two parts.       |
+| `compaction-chunked-plan.ts`   | Chunk sizing constants, unit grouping, chunk packing, previous-summary lookup.                                           |
+| `compaction-chunked-fold.ts`   | Fold-shrink rung: prompt strings, fold-compression rewrite call, deterministic head-and-tail reduction.                  |
 | `events.ts`                    | agent_end API-error guidance, context pruning. 367L.                                                                     |
 | `navigation.ts`                | Tree navigation + checkout. 98L.                                                                                         |
 | `rotation.ts`                  | Session rotation + shutdown. 363L.                                                                                       |
