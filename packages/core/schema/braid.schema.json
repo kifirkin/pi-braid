@@ -473,18 +473,18 @@
             "fallback": {
               "description": "Legacy fallback provider/model on a ring death; inert when routes are set.",
               "type": "object",
-              "x-source": "packages/providers/ring-lifecycle.ts:673"
+              "x-source": "packages/providers/ring-lifecycle-settings.ts:197"
             },
             "lastResort": {
               "default": {},
               "description": "Legacy source→leg provider map for dead rings; inert when routes are set.",
               "type": "object",
-              "x-source": "packages/providers/ring-lifecycle.ts:675"
+              "x-source": "packages/providers/ring-lifecycle-settings.ts:199"
             },
             "modelFallback": {
               "description": "Ordered model ids the key-class walk may move a turn to when no route serves the dead turn's model id; absent means the walk behaves as without the feature.",
               "type": "array",
-              "x-source": "packages/providers/ring-lifecycle.ts:562"
+              "x-source": "packages/providers/ring-lifecycle-settings.ts:86"
             },
             "outage": {
               "properties": {
@@ -492,43 +492,43 @@
                   "default": true,
                   "description": "Master switch; false makes the outage watcher an inert no-op.",
                   "type": "boolean",
-                  "x-source": "packages/providers/outage-watch.ts:171"
+                  "x-source": "packages/providers/outage-watch.ts:174"
                 },
                 "failures": {
                   "default": 3,
                   "description": "Consecutive connectivity failures needed to open the breaker.",
                   "type": "integer",
-                  "x-source": "packages/providers/outage-watch.ts:171"
+                  "x-source": "packages/providers/outage-watch.ts:174"
                 },
                 "notifyFloorMs": {
                   "default": 60000,
                   "description": "Per-route per-status floor for the machine-global notify record (ms).",
                   "type": "number",
-                  "x-source": "packages/providers/outage-watch.ts:171"
+                  "x-source": "packages/providers/outage-watch.ts:174"
                 },
                 "probeIntervalMs": {
                   "default": 60000,
                   "description": "Probe cadence while open; also the half-open cooldown for real calls.",
                   "type": "number",
-                  "x-source": "packages/providers/outage-watch.ts:171"
+                  "x-source": "packages/providers/outage-watch.ts:174"
                 },
                 "probeTimeoutMs": {
                   "default": 3000,
                   "description": "One probe attempt must answer within this budget (ms).",
                   "type": "number",
-                  "x-source": "packages/providers/outage-watch.ts:171"
+                  "x-source": "packages/providers/outage-watch.ts:174"
                 },
                 "stallMs": {
                   "default": 600000,
                   "description": "A session failing for at least this long gets one stall line.",
                   "type": "number",
-                  "x-source": "packages/providers/outage-watch.ts:171"
+                  "x-source": "packages/providers/outage-watch.ts:174"
                 },
                 "windowMs": {
                   "default": 300000,
                   "description": "The failure streak must fit inside this window (ms), else it restarts.",
                   "type": "number",
-                  "x-source": "packages/providers/outage-watch.ts:171"
+                  "x-source": "packages/providers/outage-watch.ts:174"
                 }
               },
               "type": "object"
@@ -537,12 +537,12 @@
               "default": 900000,
               "description": "How long a recorded route death or probe verdict stays in force; 0 or a negative value is the explicit off switch.",
               "type": "number",
-              "x-source": "packages/providers/ring-lifecycle.ts:668"
+              "x-source": "packages/providers/ring-lifecycle-settings.ts:192"
             },
             "routes": {
               "description": "Ordered provider route table; the only registration-order source when set.",
               "type": "array",
-              "x-source": "packages/providers/ring-lifecycle.ts:667"
+              "x-source": "packages/providers/ring-lifecycle-settings.ts:191"
             }
           },
           "type": "object"

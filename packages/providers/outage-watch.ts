@@ -75,7 +75,10 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { isWafBlockError, isKeyRotationError } from "./ring-lifecycle";
+import {
+  isWafBlockError,
+  isKeyRotationError,
+} from "./ring-lifecycle-predicates";
 import { providerLog, type ProvidersLogLevel } from "./log";
 import { piAgentDir } from "./state-paths";
 

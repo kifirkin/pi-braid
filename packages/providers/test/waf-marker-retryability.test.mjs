@@ -14,9 +14,9 @@
 // @earendil-works/pi-ai/utils/retry (dist/utils/retry.js) — the module
 // pi-core imports through pi-ai/compat in agent-session.
 //
-// Marker constants are PARSED FROM ring-lifecycle.ts source and checked equal
-// to the compiled exports, so the verdicts below always describe the shipped
-// text rather than a copy of it.
+// Marker constants are PARSED FROM the ring-lifecycle module sources and
+// checked equal to the compiled exports, so the verdicts below always describe
+// the shipped text rather than a copy of it.
 //
 // House pattern: compile ring-lifecycle with the package's local tsc (CJS
 // emit) into a temp dir, load via createRequire. HOME is redirected to an
@@ -87,12 +87,14 @@ after(() => {
 
 // The shipped marker text, read from source. Never a typed literal.
 const marker = (() => {
-  const src = readFileSync(join(pkgRoot, "ring-lifecycle.ts"), "utf8");
+  const src = ["ring-lifecycle-markers.ts", "ring-lifecycle-rotation-shared.ts"]
+    .map((file) => readFileSync(join(pkgRoot, file), "utf8"))
+    .join("\n");
   const literal = (name) => {
     const match = new RegExp(`export const ${name} =\\s*"([^"]*)"`).exec(src);
     assert.ok(
       match,
-      `${name}: ring-lifecycle.ts must declare it as a plain string literal`,
+      `${name}: the ring-lifecycle modules must declare it as a plain string literal`,
     );
     return match[1];
   };
