@@ -676,3 +676,22 @@ after(() => {
     /* best-effort */
   }
 });
+
+test("a carried summary that already carries a label unwraps to one label", async () => {
+  const { withCarriedSummary } = await import(
+    join(D, "extensions/memory/context-manager/handlers/compaction-boundary.js")
+  );
+  const base = "## Goal\nkeep the context lossless";
+  let summary = base;
+  for (let generation = 0; generation < 4; generation++) {
+    summary = withCarriedSummary(`cut ${generation}`, summary);
+  }
+  assert.equal(
+    summary.split(CARRIED_LABEL).length - 1,
+    1,
+    "exactly one carry label follows four generations",
+  );
+  assert.ok(summary.startsWith(`${CARRIED_LABEL}\n${base}`), "the oldest carried text is kept verbatim");
+  assert.ok(summary.includes("cut 3"), "the newest cut is present");
+  assert.equal(withCarriedSummary(base, undefined), base);
+});

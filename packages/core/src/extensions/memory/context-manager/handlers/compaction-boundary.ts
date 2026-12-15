@@ -103,7 +103,15 @@ const CARRIED_SUMMARY_LABEL = "Carried from the compaction this entry supersedes
  * text is the only copy of context the branch no longer projects.
  */
 export function withCarriedSummary(summary: string, carried: string | undefined): string {
-  const text = carried?.trim();
+  let text = carried?.trim();
+  if (!text) return summary;
+  // A carried summary is itself the output of an earlier clamp, so it may
+  // begin with the label already. Unwrap every stacked label and re-wrap once:
+  // otherwise each generation adds a line and the summary opens with a column
+  // of identical labels.
+  while (text.startsWith(CARRIED_SUMMARY_LABEL)) {
+    text = text.slice(CARRIED_SUMMARY_LABEL.length).trimStart();
+  }
   if (!text || summary.includes(text)) return summary;
   return `${CARRIED_SUMMARY_LABEL}\n${text}\n\n${summary}`;
 }
