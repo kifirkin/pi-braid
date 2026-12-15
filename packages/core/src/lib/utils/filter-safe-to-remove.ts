@@ -1,6 +1,6 @@
 // Selective Hard Truncation - pre-filters 100%-certain-redundant items before
 // LLM summarization. The compaction summarization path
-// (extensions/memory/context-manager/handlers/compaction.ts) calls
+// (extensions/memory/context-manager/handlers/compaction-guards.ts) calls
 // `filterSafeToRemove` on the messages it is about to summarize;
 // test/runtime/lib/test-lib-modules.mjs covers the filter directly.
 //
