@@ -299,7 +299,7 @@ const ROWS = [
     bound: "49 characters, the longer of the two constants re-measured below",
   },
   {
-    key: "packages/telegram/src/lib/inbound-poller.ts",
+    key: "packages/telegram/src/lib/inbound-poller/poller.ts",
     calls: 1,
     why: "the poller: one ack per paused period, whose text is a module constant unless an embedder overrides the option",
     gate: "exempt:constant",
