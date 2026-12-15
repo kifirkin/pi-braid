@@ -9,11 +9,16 @@ conditions with no model call and escalates them.
 
 ## Files
 
-| File        | Purpose                                                                                                                |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `index.ts`  | Extension surface: per-session state, whisper/tg delivery, engine wiring, turn-progress feeds, session shutdown.       |
-| `engine.ts` | The state machine: condition latches, milestone ladders, escalation budget, stall classification, wake-delivery feed.  |
-| `config.ts` | `broker.watchdog` reader (mode, cadences, thresholds). Defaults live in `engine.ts`; invalid fields fall back to them. |
+| File                      | Purpose                                                                                                                                            |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `index.ts`                | Extension surface: per-session state, whisper/tg delivery, engine wiring, turn-progress feeds, session shutdown.                                   |
+| `engine.ts`               | Entry point: public exports, shared helpers (latch read, escalation action, milestone/budget gates), tracker wiring, detect pass, snapshot.        |
+| `engine-types.ts`         | Shared types and code-constant defaults (`WatchdogConfig`, condition/snapshot records, re-warn and latch constants, `formatWatchdogDuration`).     |
+| `engine-stall.ts`         | Turn-stall episodes: per-session stall map, progress observers, classification gate, resume-marker plus abort remediation, terminal hand-backs.    |
+| `engine-quota.ts`         | Quota-loop and terminal-stop conditions: failure classification, flap latch and re-arm streak, milestone re-warns, unknown-failure ring.           |
+| `engine-tunnel.ts`        | Tunnel-down condition: status/failure sink, threshold plus milestone gate shared by the detect pass and push handler, recovery whisper.            |
+| `engine-wake-delivery.ts` | Wake-delivery condition: dead-wake episode latch and the three timer-to-watchdog fact sinks (outcome timeout, undelivered drop, delivered settle). |
+| `config.ts`               | `broker.watchdog` reader (mode, cadences, thresholds). Defaults live in `engine-types.ts` (re-exported by `engine.ts`); invalid fields fall back.  |
 
 ## Local Contracts
 
