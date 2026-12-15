@@ -255,7 +255,7 @@ const ROWS = [
       "4096 characters per message, 1024 per caption: the API's own cap, enforced by the callers",
   },
   {
-    key: "packages/telegram/src/lib/format.ts",
+    key: "packages/telegram/src/lib/format-split.ts",
     calls: 2,
     why: "the chunk sender under the gate: splits a planned body into API-sized parts and keeps an inline keyboard on the last one",
     gate: "transport",
