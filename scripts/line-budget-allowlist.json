@@ -8,7 +8,6 @@
   "packages/contrib/design/board.ts": 769,
   "packages/contrib/git/argv.ts": 592,
   "packages/contrib/network-monitor/index.ts": 820,
-  "packages/contrib/network-monitor/test.ts": 1847,
   "packages/contrib/network-monitor/tunnel.ts": 770,
   "packages/contrib/repl/index.ts": 693,
   "packages/contrib/state-paths.test.ts": 516,
