@@ -1,6 +1,5 @@
 {
   "packages/contrib/browser/cdp.ts": 505,
-  "packages/contrib/codebase/index.ts": 1133,
   "packages/contrib/design/adapter.ts": 506,
   "packages/contrib/design/audit.ts": 895,
   "packages/contrib/design/board-run.ts": 708,
@@ -58,7 +57,6 @@
   "packages/core/test/runtime/lib/test-timer-wake-retry.mjs": 1657,
   "packages/core/test/runtime/lib/test-worker-registry.mjs": 1468,
   "packages/core/test/runtime/scripts/test-check-result.mjs": 1209,
-  "packages/providers/index.ts": 1114,
   "packages/providers/key-ring.ts": 916,
   "packages/providers/outage-watch.ts": 1026,
   "packages/providers/presend-guard.ts": 683,
