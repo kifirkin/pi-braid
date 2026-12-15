@@ -18,12 +18,12 @@
  * pre-merge semantics, reimplemented below) that matched must still
  * match the canonical matcher. Where only one matched, the canonical
  * still matches (union semantics).
- * 3. Source check: llm-call.ts delegates to isRateLimitText and defines no
- * local RATE_LIMIT_PATTERNS — a reintroduced copy fails this test.
+ * 3. Source check: the llm-call parts delegate to isRateLimitText and define
+ * no local RATE_LIMIT_PATTERNS — a reintroduced copy fails this test.
  */
 
 import { strict as assert } from "node:assert";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -106,14 +106,19 @@ assert.ok(
   llmErrorSrc.includes("export const RATE_LIMIT_PATTERNS"),
   "RATE_LIMIT_PATTERNS must be exported from lib/errors/llm-error.ts",
 );
-const llmCallSrc = await readFile(join(ROOT, "src", "lib", "ai", "llm-call.ts"), "utf-8");
+const aiDir = join(ROOT, "src", "lib", "ai");
+const llmCallParts = (await readdir(aiDir)).filter((name) => /^llm-call.*\.ts$/.test(name));
+for (const name of llmCallParts) {
+  const src = await readFile(join(aiDir, name), "utf-8");
+  assert.ok(
+    !src.includes("RATE_LIMIT_PATTERNS"),
+    `${name} must not define its own RATE_LIMIT_PATTERNS (single source)`,
+  );
+}
+const llmCallRetrySrc = await readFile(join(aiDir, "llm-call-retry.ts"), "utf-8");
 assert.ok(
-  !llmCallSrc.includes("RATE_LIMIT_PATTERNS"),
-  "llm-call.ts must not define its own RATE_LIMIT_PATTERNS (single source)",
-);
-assert.ok(
-  llmCallSrc.includes("isRateLimitText"),
-  "llm-call.ts must delegate to the canonical isRateLimitText",
+  llmCallRetrySrc.includes("isRateLimitText"),
+  "llm-call-retry.ts must delegate to the canonical isRateLimitText",
 );
 
 console.log("PASS test-rate-limit-patterns: parity table + superset proof + delegation");

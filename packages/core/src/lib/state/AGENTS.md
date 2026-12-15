@@ -102,10 +102,10 @@ code with no ctx threading.
 
 ### B. Test-injectable function slots (intentionally mutable for test isolation)
 
-| File                       | Symbol                                      | Justification                                                                                                                                                                                             |
-| -------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lib/ai/llm-call.ts:160`   | `_completionOverride`                       | Stub the completion dispatch for behavioral testing (timeout, signal abort, retry) without a real provider. Reset via `__setCompleteSimpleForTest(null)`. See `test-call-llm-behavior.mjs`.               |
-| `lib/utils/id.ts:28,31,33` | `_randomSuffix`, `_counter`, `_idGenerator` | `setIdGenerator` / `setRandomSuffixFn` are the injection API for deterministic ids; no caller today, in tests or production (resetIdGenerator was removed in a dead-export sweep: no test referenced it). |
+| File                              | Symbol                                      | Justification                                                                                                                                                                                             |
+| --------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lib/ai/llm-call-dispatch.ts:168` | `_completionOverride`                       | Stub the completion dispatch for behavioral testing (timeout, signal abort, retry) without a real provider. Reset via `__setCompleteSimpleForTest(null)`. See `test-call-llm-behavior.mjs`.               |
+| `lib/utils/id.ts:28,31,33`        | `_randomSuffix`, `_counter`, `_idGenerator` | `setIdGenerator` / `setRandomSuffixFn` are the injection API for deterministic ids; no caller today, in tests or production (resetIdGenerator was removed in a dead-export sweep: no test referenced it). |
 
 ### C. Encapsulated process-global state in `global-state.ts` parts (getter pattern)
 
@@ -139,7 +139,7 @@ code with no ctx threading.
 | `context-manager/handlers/shared.ts:125`   | `_fallbackActive`        | Process-global mirror; same single-session-per-process justification.                                   |
 | `lib/detection/degradation-detector.ts:63` | `_global`                | Legacy fallback for tool handlers without ctx.                                                          |
 | `lib/detection/topic-drift-detector.ts:66` | `_ctx`                   | Cached ctx for sync access; `setCriticCtx` is the injection API.                                        |
-| `lib/ai/llm-call.ts:78`                    | `rateLimitCooldownUntil` | Rate-limit timestamp.                                                                                   |
+| `lib/ai/llm-call-retry.ts:36`              | `rateLimitCooldownUntil` | Rate-limit timestamp; read/armed via `rateLimitCooldownRemaining()` / `armRateLimitCooldown()`.         |
 
 ### F. Mutable config values (tunable parameters, intentionally exported)
 

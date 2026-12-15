@@ -31,7 +31,7 @@ The contract (verified by `test/runtime/lib/test-classifier-abort-handling.mjs`)
 1. `tryModelCall` in `src/lib/ai/text-classifier.ts` threads `ctx.signal`
    through to `callLlm`. When `ctx.signal` is set (agent streaming or
    session signal active), ESC aborts parallel braid LLM calls cleanly.
-2. `callLlm` in `src/lib/ai/llm-call.ts` checks `signal?.aborted === true`
+2. `callLlm` in `src/lib/ai/llm-call-core.ts` checks `signal?.aborted === true`
    before logging aborts at ERROR level. External aborts (ESC / shutdown)
    log at debug; provider errors and timeouts still log at ERROR.
 3. `detectPatternWithLLM` in `src/lib/utils/sop-extractor.ts` checks
