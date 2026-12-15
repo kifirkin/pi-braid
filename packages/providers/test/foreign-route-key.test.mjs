@@ -12,7 +12,10 @@
  * Run with node (the module is type-stripped natively on node 24).
  */
 import assert from "node:assert/strict";
-import { bridgeForeignRouteKey, MAX_NUMBERED_KEYS } from "../foreign-route-key.ts";
+import {
+  bridgeForeignRouteKey,
+  MAX_NUMBERED_KEYS,
+} from "../foreign-route-key.ts";
 
 let passed = 0;
 function ok(name, fn) {

@@ -1,7 +1,7 @@
 {
   "name": "pi-braid",
-  "version": "0.53.11",
-  "description": "\ud83e\udd68 Braid - Metacognitive extension suite for pi coding agent: Adds memory, plan tracking, structured cognitive signals and completion checks on top of pi core loop, so long sessions keep their context and stop claiming unfinished work.",
+  "version": "0.53.12",
+  "description": "🥨 Braid - Metacognitive extension suite for pi coding agent: Adds memory, plan tracking, structured cognitive signals and completion checks on top of pi core loop, so long sessions keep their context and stop claiming unfinished work.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
