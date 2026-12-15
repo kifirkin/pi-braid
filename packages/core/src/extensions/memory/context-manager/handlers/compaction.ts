@@ -754,6 +754,72 @@ function forcePersistSession(sm: any): void {
 // the next run's start), and a text confirmed delivered is never delivered
 // again.
 
+/**
+ * Whether two owner texts are the same message edited in place: a queued
+ * steer the owner dequeued to fix a typo and resubmitted. pi clears its queue
+ * on dequeue without an event, so the earlier seat can never be confirmed by
+ * a message_end; the later seat or the delivered message supersedes it by
+ * this test. Whitespace is folded first; the edit budget is 5% of the longer
+ * text, at least 2 characters, so "yes" and "yes!" count but "yes" and "no"
+ * do not. Texts over 4000 characters are not compared (bounded instrument).
+ */
+export function ownerTextSupersedes(earlier: string, later: string): boolean {
+  const a = earlier.replace(/\s+/g, " ").trim();
+  const b = later.replace(/\s+/g, " ").trim();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const longest = Math.max(a.length, b.length);
+  if (longest > 4000) return false;
+  const limit = Math.min(200, Math.max(2, Math.floor(longest * 0.05)));
+  if (Math.abs(a.length - b.length) > limit) return false;
+  return editDistanceWithin(a, b, limit);
+}
+
+/** Banded Levenshtein: true when the edit distance is at most `limit`. */
+function editDistanceWithin(a: string, b: string, limit: number): boolean {
+  const n = a.length;
+  const m = b.length;
+  let prev = new Array<number>(m + 1);
+  for (let j = 0; j <= m; j++) prev[j] = j;
+  for (let i = 1; i <= n; i++) {
+    const cur = new Array<number>(m + 1).fill(limit + 1);
+    cur[0] = i;
+    const from = Math.max(1, i - limit);
+    const to = Math.min(m, i + limit);
+    let rowMin = cur[0];
+    for (let j = from; j <= to; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      if (cur[j] < rowMin) rowMin = cur[j];
+    }
+    if (rowMin > limit) return false;
+    prev = cur;
+  }
+  return prev[m] <= limit;
+}
+
+/**
+ * Drop pending seats whose text is the same message as `text` edited in
+ * place, remembering them so a replay cannot re-seat them. Returns true when
+ * a seat was dropped.
+ */
+function supersedeNearOwnerInputs(ctx: ExtensionContext, text: string): boolean {
+  const st = getInterceptState(ctx);
+  let dropped = false;
+  for (let i = st.pendingOwnerInputs.length - 1; i >= 0; i--) {
+    const item = st.pendingOwnerInputs[i];
+    if (item.text !== text && ownerTextSupersedes(item.text, text)) {
+      st.pendingOwnerInputs.splice(i, 1);
+      st.deliveredOwnerInputs.push(item.text);
+      dropped = true;
+    }
+  }
+  while (st.deliveredOwnerInputs.length > MAX_DELIVERED_OWNER_INPUTS) {
+    st.deliveredOwnerInputs.shift();
+  }
+  return dropped;
+}
+
 /** Record owner text in the durable seat, once per undelivered text. */
 function seatOwnerInput(
   ctx: ExtensionContext,
@@ -764,6 +830,10 @@ function seatOwnerInput(
     const st = getInterceptState(ctx);
     if (st.deliveredOwnerInputs.includes(text)) return;
     if (st.pendingOwnerInputs.some((item) => item.text === text)) return;
+    // A queued steer the owner dequeued and resubmitted as an edited text
+    // leaves the earlier seat undeliverable (pi cleared its queue silently);
+    // the edited text supersedes it.
+    supersedeNearOwnerInputs(ctx, text);
     st.pendingOwnerInputs.push({ text, kind, seatedAt: Date.now() });
     trackInjection({
       type: "context",
@@ -2335,6 +2405,7 @@ export function registerSessionCompactOutcomeHandler(pi: ExtensionAPI): void {
           confirmed = st.pendingOwnerInputs.some((i) => i.text === text);
           parked = st.deliveredOwnerInputs.includes(text);
           if (confirmed) markOwnerInputDelivered(_ctx, text);
+          else supersedeNearOwnerInputs(_ctx, text); // a delivered text edited in place supersedes its seat
         } catch {
           /* state unavailable - confirmation degrades to the settle flush */
         }

@@ -359,6 +359,51 @@ await test("shutdown flushes an undelivered seat into the session", async () => 
   );
 });
 
+await test("a queued steer dequeued and resubmitted with a typo fixed supersedes the earlier seat", async () => {
+  const ctx = makeFakeCtx({ pendingMessages: false });
+  const pi = makeFakePi();
+  registerAll(pi);
+  const draft = "yeah! polish enabledModels so the routes carry the correct odel ids";
+  const fixed = "yeah! polish enabledModels so the routes carry the correct model ids";
+  // pi clears its steering queue on dequeue (app.message.dequeue) with no
+  // event: the owner submitted the draft, edited it, and resubmitted.
+  await fireInput(pi, ctx, draft, "steer");
+  await fireInput(pi, ctx, fixed, "steer");
+  await fireMessageEnd(pi, ctx, fixed);
+  await pi._emit({ type: "session_shutdown" }, ctx);
+  assert.deepEqual(
+    appendedTexts(ctx),
+    [],
+    "the edited-away draft must not be written as a user message at shutdown",
+  );
+});
+
+await test("delivery of an edited text supersedes a still-pending seat of its draft", async () => {
+  const ctx = makeFakeCtx({ pendingMessages: false });
+  const pi = makeFakePi();
+  registerAll(pi);
+  const draft = "fix the commandcode key, it ignores the _P0 sufix";
+  const fixed = "fix the commandcode key, it ignores the _P0 suffix";
+  await fireInput(pi, ctx, draft, "steer");
+  await fireMessageEnd(pi, ctx, fixed);
+  await pi._emit({ type: "session_shutdown" }, ctx);
+  assert.deepEqual(appendedTexts(ctx), [], "the delivered edited text supersedes the draft seat");
+});
+
+await test("control: two unrelated queued steers both survive to shutdown", async () => {
+  const ctx = makeFakeCtx({ pendingMessages: false });
+  const pi = makeFakePi();
+  registerAll(pi);
+  await fireInput(pi, ctx, "run the test suite first", "steer");
+  await fireInput(pi, ctx, "then update the changelog", "steer");
+  await pi._emit({ type: "session_shutdown" }, ctx);
+  assert.deepEqual(
+    appendedTexts(ctx).sort(),
+    ["run the test suite first", "then update the changelog"].sort(),
+    "unrelated seats must not supersede each other",
+  );
+});
+
 // ── 5. Success-path regressions ─────────────────────────────────────────────
 
 await test("manual success: parked once and the flush replay is still swallowed", async () => {
@@ -475,6 +520,16 @@ await test("session replacement: a parked seat is delivered to the live manager"
     appendedTexts(ctx),
     ["compaction text"],
     "the replaced manager must not receive the seat write",
+  );
+});
+
+await test("ownerTextSupersedes: typo edits supersede, unrelated texts do not", () => {
+  assert.equal(cm.ownerTextSupersedes("correct odel ids", "correct model ids"), true);
+  assert.equal(cm.ownerTextSupersedes("yes", "yes!"), true);
+  assert.equal(cm.ownerTextSupersedes("yes", "no"), false);
+  assert.equal(
+    cm.ownerTextSupersedes("run the test suite first", "then update the changelog"),
+    false,
   );
 });
 
