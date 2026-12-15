@@ -48,6 +48,8 @@
  *                                                             read, no curl write flag
  *   exempt "fixture"      test data, no code path           → the reason stands in for
  *                                                             the check
+ *   exempt "type"         type declarations only, no code   → declares a type and has no
+ *                         path                                  call site
  *   exempt "self"         this script's own vocabulary       → the row must name this file
  *
  * A row that no longer holds is a finding too: the gate it names was removed, a
@@ -283,11 +285,18 @@ const ROWS = [
     bound: "the configured sendMaxChars (4096 by default)",
   },
   {
-    key: "packages/telegram/src/lib/notify/live-update.ts",
+    key: "packages/telegram/src/lib/notify/live-update/tracker.ts",
     calls: 3,
     why: "the tracked working message: plans its first body and every edit through the gate, so an edit cannot carry what the first send would have refused",
     gate: "formatter",
     bound: "the gate's: 280 characters plain, chunked when formatted",
+  },
+  {
+    key: "packages/telegram/src/lib/notify/live-update/types.ts",
+    calls: 0,
+    why: "type declarations only: the quoted Bot API names are key literals of the client field in LiveUpdateDeps, and the module has no call site",
+    gate: "exempt:type",
+    bound: "nothing is posted",
   },
   {
     key: "packages/telegram/src/lib/pause-control.ts",
@@ -596,6 +605,17 @@ function verifyRow(row, text, absolute, kind, calls) {
       if (wireCalls(text) > 0)
         problems.push(
           `calls ${wireCalls(text)} write method${wireCalls(text) === 1 ? "" : "s"}: fixture data names calls, it does not make them`,
+        );
+      break;
+    case "exempt:type":
+      // A type may name a method without ever being able to call it.
+      if (wireCalls(text) > 0)
+        problems.push(
+          `calls ${wireCalls(text)} write method${wireCalls(text) === 1 ? "" : "s"}: a type declaration names calls, it does not make them`,
+        );
+      if (!/\b(?:interface|type)\s+[A-Za-z_$]/.test(text))
+        problems.push(
+          "declares no type: this exemption covers type declarations only",
         );
       break;
     case "exempt:self":

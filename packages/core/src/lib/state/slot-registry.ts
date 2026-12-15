@@ -164,7 +164,7 @@ export const LEGACY_GLOBAL_SLOTS: readonly LegacyGlobalSlot[] = [
   },
   {
     key: "__braid_tg_live_holder",
-    file: "packages/telegram/src/lib/notify/live-update.ts",
+    file: "packages/telegram/src/lib/notify/live-update/state.ts",
     reason: "telegram's live-message holder, shared by that package's own modules.",
   },
 ];
