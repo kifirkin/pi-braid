@@ -49,7 +49,9 @@ export {
 
 export type { WorkerStatusLayerRole, WorkerStatusLayer } from "./worker-vocabulary.js";
 
-export { readWorkers, writeWorkers } from "./worker-store.js";
+export { readWorkers, writeWorkers, locateWorker } from "./worker-store.js";
+
+export type { LocatedWorker } from "./worker-store.js";
 
 export { readFleetWorkers } from "./worker-fleet.js";
 

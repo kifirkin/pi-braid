@@ -15,6 +15,7 @@ import {
   runCheckConflicts,
   runListLocks,
   runListWorkers,
+  runLockFiles,
   runReleaseLocks,
 } from "./handlers/listing.js";
 import { runCheckWorker, runCloseWorker, runVerifyAndMerge } from "./handlers/lifecycle.js";
@@ -63,6 +64,8 @@ export const orchestrateTool: ToolDefinition<any, any, any> = {
         return runListLocks(repoRoot);
       case "check-conflicts":
         return runCheckConflicts(params, repoRoot);
+      case "lock-files":
+        return runLockFiles(params, repoRoot);
       default:
         throw new Error(`Unknown action: ${params.action}`);
     }

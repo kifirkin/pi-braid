@@ -296,9 +296,10 @@ code unchanged. A verifier the registry cannot classify is left to the seat's re
 You are on a branch with locked files. Lifecycle:
 
 1. Make changes to locked files
-2. Commit: `git add <files> && git commit -m "<task>: summary"`
-3. Orchestrator calls `verify-and-merge` to review and merge
-4. Branch is deleted and locks released - no need to signal or close
+2. For any file outside your booked `files`, call `orchestrate action=lock-files` first; if the request is refused, do not edit that file
+3. Commit: `git add <files> && git commit -m "<task>: summary"`
+4. Orchestrator calls `verify-and-merge` to review and merge
+5. Branch is deleted and locks released - no need to signal or close
 
 ### For herdr-spawned workers
 

@@ -12,8 +12,9 @@ import type { JsonValue } from "@earendil-works/pi-ai";
  * structuredContent: the details object an action already carries beside its
  * text, or the JSON payload its text serialises (`register-worker`). Actions
  * whose result is text a human reads (`release-locks`, `list-locks`,
- * `check-conflicts`, a listing without stats, and every refusal) publish no
- * structuredContent and keep resolving to their text.
+ * `check-conflicts`, a listing without stats, and refusals from those
+ * text-only actions) publish no structuredContent and keep resolving to their
+ * text.
  *
  * The registry row and the check verdict are modelled by the fields a caller
  * relies on rather than field for field: extra properties are allowed, so a
@@ -65,6 +66,29 @@ export const orchestrateOutputSchema = Type.Union([
     reused: Type.Optional(Type.Boolean()),
     refusedBy: Type.Optional(Type.String()),
     offendingId: Type.Optional(Type.String()),
+  }),
+  // lock-files: the grant, the conflict refusal, and the unknown/closed refusals
+  Type.Object({
+    ok: Type.Boolean(),
+    workerId: Type.Optional(Type.String()),
+    granted: Type.Optional(Type.Array(Type.String())),
+    already: Type.Optional(Type.Array(Type.String())),
+    locks: Type.Optional(
+      Type.Record(
+        Type.String(),
+        Type.Object({
+          workerId: Type.String(),
+          branch: Type.String(),
+          acquiredAt: Type.Number(),
+        }),
+      ),
+    ),
+    refusedBy: Type.Optional(Type.String()),
+    offendingId: Type.Optional(Type.String()),
+    reason: Type.Optional(Type.String()),
+    conflicts: Type.Optional(
+      Type.Array(Type.Object({ file: Type.String(), holder: Type.String() })),
+    ),
   }),
   // list-workers with stats, and the fleet listing
   Type.Object({ stats: workerStatsOutputSchema }),

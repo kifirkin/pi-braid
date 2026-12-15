@@ -1,11 +1,12 @@
 /**
  * Orchestrator extension — read-side action handlers: list-workers and the
- * lock-table actions (release-locks, list-locks, check-conflicts).
+ * lock-table actions (release-locks, list-locks, check-conflicts, lock-files).
  */
 
 import type { OrchestrateParams, ToolResult } from "../types.js";
 import { textResult } from "../output-schema.js";
 import { formatFleetListing, formatWorkerStats, workerListLine } from "../format.js";
+import { bookLockFiles, normalizeLockFiles } from "../lock-helpers.js";
 import {
   computeWorkerStats,
   getConflicts,
@@ -14,7 +15,7 @@ import {
   releaseLock,
   WORKER_STATUSES,
 } from "../../../lib/orchestrator/index.js";
-import { orderWorkerRows } from "../../../lib/orchestrator/workers.js";
+import { locateWorker, orderWorkerRows } from "../../../lib/orchestrator/workers.js";
 
 export function runListWorkers(
   params: OrchestrateParams,
@@ -89,6 +90,69 @@ export function runReleaseLocks(
     ],
     details: {},
   };
+}
+
+export function runLockFiles(params: OrchestrateParams, repoRoot: string | undefined): ToolResult {
+  const { workerId, files } = params;
+
+  if (!workerId) {
+    throw new Error("lock-files requires workerId");
+  }
+  if (!files || files.length === 0) {
+    throw new Error("lock-files requires files: a non-empty array of repo-relative paths");
+  }
+  const normalized = normalizeLockFiles(files);
+
+  const located = locateWorker(workerId, repoRoot);
+  if (!located) {
+    const reason = `No registry entry for worker ${workerId}.`;
+    return textResult(reason, {
+      ok: false,
+      refusedBy: "unknown-worker",
+      offendingId: workerId,
+      reason,
+    });
+  }
+  const entry = located.registry.workers[workerId];
+  if (entry.closedAt) {
+    const reason = `Worker ${workerId} is closed (${entry.status} at ${entry.closedAt}); a closed worker books no locks.`;
+    return textResult(reason, {
+      ok: false,
+      refusedBy: "closed-worker",
+      offendingId: workerId,
+      reason,
+    });
+  }
+
+  // The row's own project key owns the lock table `closeWorker` releases
+  // against, so a mid-run booking is freed by the existing release path.
+  const existingBranch = Object.values(getAllLocks(located.key)).find(
+    (row) => row.workerId === workerId,
+  )?.branch;
+  const branch = entry.branch ?? existingBranch ?? "";
+  const outcome = bookLockFiles(workerId, normalized, branch, located.key);
+
+  if (!outcome.ok) {
+    const payload =
+      outcome.refusedBy === "conflict"
+        ? {
+            ok: false as const,
+            refusedBy: outcome.refusedBy,
+            offendingId: outcome.offendingId,
+            conflicts: outcome.conflicts,
+          }
+        : { ok: false as const, refusedBy: outcome.refusedBy, reason: outcome.reason };
+    return textResult(JSON.stringify(payload, null, 2), payload);
+  }
+
+  const payload = {
+    ok: true as const,
+    workerId,
+    granted: outcome.granted,
+    already: outcome.already,
+    locks: outcome.locks,
+  };
+  return textResult(JSON.stringify(payload, null, 2), payload);
 }
 
 export function runListLocks(repoRoot: string | undefined): ToolResult {
