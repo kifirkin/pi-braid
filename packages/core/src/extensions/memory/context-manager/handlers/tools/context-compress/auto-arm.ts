@@ -1,10 +1,16 @@
 /**
  * Usage-driven auto-arm: arms a deterministic slide when live usage stays
- * above the configured threshold, with a post-fire growth gate.
+ * above the configured threshold, with a post-fire growth gate. The slide's
+ * keep window is chosen by estimated tokens (a share of the resolved window),
+ * not by entry count.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getExtensionState } from "../../../../../../lib/state/extension-state.js";
+import {
+  estimateMessagesTokens,
+  formatTokensK,
+} from "../../../../../../lib/detection/context-usage.js";
 import { isCompactionActive, log } from "../../shared.js";
 import {
   getAutoCompactConfig,
@@ -17,12 +23,12 @@ import { armSlideCompaction } from "./slide-arm.js";
 /**
  * Percent of usage growth since the last auto fire that re-opens the gate.
  *
- * An auto slide keeps the recent half of the branch, so on a session that grows
- * faster than it is cut the post-cut reading lands just under the pre-cut one:
- * usage stays above `armPercent`, the hysteresis counter re-confirms, and the
- * same mass of context buys another fire every couple of ticks (measured: four
- * fires in 47 minutes on one session, each dropping about half a branch that
- * never fell below the arm threshold).
+ * An auto slide keeps the newest tail that fits its token budget (MIN_KEEP
+ * entries at the floor), so a branch whose kept tail alone carries the meter
+ * reads just under its pre-cut value one tick after the fire: usage stays above
+ * `armPercent`, the hysteresis counter re-confirms, and the same mass of context
+ * buys another fire every couple of ticks (measured: four fires in 47 minutes on
+ * one session, each dropping a branch that never fell below the arm threshold).
  *
  * The margin has to sit above the meter's noise, not at zero: appending a turn
  * moves the live percent by a point or two, and re-arming on that would fire on
@@ -46,15 +52,66 @@ interface AutoArmState {
 }
 
 /**
- * Keep window for an auto-armed slide: the recent HALF of the branch, floor
- * 10 kept entries. Entry-proportional because the arming trigger is usage,
- * not size — a fixed keep (the slide tool's 50) refuses on small fat branches
- * and over-cuts relative to a session's own scale; halving a sustained-
- * over-threshold branch lands post-cut usage near the low band, and the
- * dropped span stays recoverable in the session file.
+ * Share of the resolved window an auto-armed slide may keep, in percent. The
+ * keep window is the newest branch suffix whose estimated tokens fit this
+ * budget; no setting (25% of the window the usage percent measures against).
  */
-export function resolveAutoSlideKeep(branchLength: number): number {
-  return Math.max(10, Math.ceil(branchLength / 2));
+const AUTO_SLIDE_KEEP_PERCENT = 25;
+
+/** Minimum entries an auto-armed slide keeps, whatever the token budget says. */
+const MIN_KEEP = 10;
+
+/**
+ * Estimated tokens for one branch entry. Message and custom_message entries go
+ * through the live meter's chars/4 estimator (`estimateMessagesTokens`); a
+ * compaction entry contributes its summary text only (its stored
+ * `systemMessage` is not in model context); any other entry type falls back to
+ * its JSON length / 4. Unserializable entries estimate as 0.
+ */
+function estimateEntryTokens(entry: unknown): number {
+  if (!entry || typeof entry !== "object") return 0;
+  const e = entry as { type?: string; message?: unknown; summary?: unknown; content?: unknown };
+  if (e.type === "message") return estimateMessagesTokens([e.message]);
+  if (e.type === "compaction") {
+    return typeof e.summary === "string" ? Math.ceil(e.summary.length / 4) : 0;
+  }
+  if (e.type === "custom_message") return estimateMessagesTokens([{ content: e.content }]);
+  try {
+    return Math.ceil(JSON.stringify(entry).length / 4);
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Keep window for an auto-armed slide: the newest branch suffix whose
+ * estimated tokens fit AUTO_SLIDE_KEEP_PERCENT of the resolved window, floor
+ * MIN_KEEP entries, at most the whole branch. Token-budgeted rather than
+ * entry-proportional because a long session's recent entries are the fat ones:
+ * halving entries does not halve tokens, so the slide can leave the meter above
+ * the arm threshold. When the whole branch fits the budget (a small session in
+ * tokens) the old half-branch rule applies, so the slide still arms and drops
+ * something.
+ */
+export function resolveAutoSlideKeep(branch: readonly unknown[], windowTokens: number): number {
+  const branchLength = Array.isArray(branch) ? branch.length : 0;
+  const budget =
+    Number.isFinite(windowTokens) && windowTokens > 0
+      ? Math.floor((windowTokens * AUTO_SLIDE_KEEP_PERCENT) / 100)
+      : 0;
+
+  let keep = 0;
+  let keptTokens = 0;
+  for (let i = branchLength - 1; i >= 0; i--) {
+    const entryTokens = estimateEntryTokens(branch[i]);
+    if (keep >= MIN_KEEP && keptTokens + entryTokens > budget) break;
+    keep += 1;
+    keptTokens += entryTokens;
+  }
+  if (keep >= branchLength) {
+    return Math.max(MIN_KEEP, Math.ceil(branchLength / 2));
+  }
+  return Math.max(MIN_KEEP, keep);
 }
 
 function getAutoArmState(ctx: any): AutoArmState {
@@ -103,7 +160,8 @@ export function maybeArmAutoCompaction(
     st.aboveCount = 0;
     return { armed: false, reason: `below-arm-percent (${usage.percent.toFixed(1)}%)` };
   }
-  const branchLength = ctx?.sessionManager?.getBranch?.().length ?? 0;
+  const branch: readonly unknown[] = ctx?.sessionManager?.getBranch?.() ?? [];
+  const branchLength = branch.length;
 
   // Post-fire growth gate. The last fire already cut this branch, so the same
   // mass of context reads as "above the threshold" again one tick later; only
@@ -142,17 +200,20 @@ export function maybeArmAutoCompaction(
   if (st.aboveCount < config.confirmTicks) {
     return { armed: false, reason: `warming ${st.aboveCount}/${config.confirmTicks}` };
   }
-  const keep = resolveAutoSlideKeep(branchLength);
+  const keep = resolveAutoSlideKeep(branch, usage.contextWindow);
   const armed = armSlideCompaction(pi, ctx, keep);
   st.aboveCount = 0;
   if (!armed) return { armed: false, reason: "branch-too-short" };
   st.firedPercent = usage.percent;
   st.firedKept = armed.keptCount;
   st.firedDropped = armed.droppedCount;
+  const budgetTokens = Math.floor((usage.contextWindow * AUTO_SLIDE_KEEP_PERCENT) / 100);
   log.info(
     `[context-compress] Auto-arm: usage sustained at ${usage.percent.toFixed(1)}% ` +
       `(>= ${config.armPercent}% for ${config.confirmTicks} observations) — slide armed ` +
-      `(${armed.droppedCount} entries before the cut), fires when the run settles.`,
+      `(keep ${armed.keptCount} entries, keep target ${AUTO_SLIDE_KEEP_PERCENT}% of ` +
+      `${formatTokensK(usage.contextWindow)} = ${formatTokensK(budgetTokens)} tokens; ` +
+      `${armed.droppedCount} entries before the cut), fires when the run settles.`,
   );
   return { armed: true, reason: `usage ${usage.percent.toFixed(1)}% sustained${repaidBy}` };
 }
