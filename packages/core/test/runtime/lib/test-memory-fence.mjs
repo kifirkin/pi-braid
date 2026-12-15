@@ -219,7 +219,7 @@ const SITE_FILES = [
   "src/lib/utils/sop-suggestion.ts",
   "src/lib/memory/past-insights.ts",
   "src/lib/cognitive/hints.ts",
-  "src/extensions/memory/session-recall/index.ts",
+  "src/extensions/memory/session-recall/mid-task-recall.ts",
 ];
 
 // Write-path sources must stay fence-free: the fence is render-only, never

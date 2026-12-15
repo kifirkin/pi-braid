@@ -8,11 +8,23 @@ session.
 
 ## Architecture
 
-`index.ts` is the extension entry point and the tool surface. Helpers are
-co-located by role, not extracted further:
+`index.ts` is the extension entry point: it registers the tool and dispatches
+each action to its module. Helpers are co-located by role, not extracted
+further:
 
 | File                   | Owns                                                                      |
 | ---------------------- | ------------------------------------------------------------------------- |
+| `index.ts`             | extension entry, tool registration, action dispatch                       |
+| `schema.ts`            | the tool's parameter schema and the optional-limit reader                 |
+| `action-helpers.ts`    | calling-session exclusion, index rebuild command, batch passages          |
+| `search-action.ts`     | the `search` action                                                       |
+| `ask-action.ts`        | the `ask` action                                                          |
+| `query-action.ts`      | the `query` action                                                        |
+| `batch-action.ts`      | the `batch` action                                                        |
+| `analyze-action.ts`    | the `analyze` action                                                      |
+| `context-action.ts`    | the `context` action                                                      |
+| `stats-action.ts`      | the `stats` action                                                        |
+| `mid-task-recall.ts`   | the one-shot turn-end recall pointer                                      |
 | `search.ts`            | live file discovery, the rg/grep/node backends, line hits, project labels |
 | `rank.ts`              | the four-signal file ranking used by `search`                             |
 | `query.ts`             | one session's transcript for the LLM paths                                |
