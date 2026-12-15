@@ -87,8 +87,12 @@ land minutes after the first attempt and the fact can move in between.
 
 ## Failed-wake retry + recovered-fire deferral
 
-`wake-retry.ts` (`WakeRetryQueue`, singleton `wakeRetryQueue`) closes two
-loss modes:
+`wake-retry.ts` is the entry point (recovered-fire flush and the
+redelivery-in-flight accessor). The queue lives in `wake-retry-queue-core.ts`
+(state, wake tracking, retry arming) and `wake-retry-queue.ts` (drain, queries,
+cancel retirement, `wakeRetryQueue` singleton); shared types and error
+classification live in `wake-retry-types.ts`. Together they close two loss
+modes:
 
 1. **Failed wake-fire retry**: every wake fire is tracked (`trackWake`) when
    delivered. `agent_end` records whether the run FAILED (last assistant
