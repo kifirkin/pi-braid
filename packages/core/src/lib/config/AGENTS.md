@@ -6,9 +6,10 @@ Configuration loading and merging for the extension tree.
 
 ## Files
 
-| File   | Purpose                                                      |
-| ------ | ------------------------------------------------------------ |
-| `*.ts` | Config loaders per source (env, settings file, runtime API). |
+| File              | Purpose                                                                   |
+| ----------------- | ------------------------------------------------------------------------- |
+| `*.ts`            | Config loaders per source (env, settings file, runtime API).              |
+| `braid-settings/` | Focused settings.json readers; `braid-settings.ts` re-exports the facade. |
 
 ## Local Contracts
 

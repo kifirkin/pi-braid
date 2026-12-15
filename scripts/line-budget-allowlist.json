@@ -52,7 +52,6 @@
   "packages/core/src/lib/ai/critic-registry.ts": 754,
   "packages/core/src/lib/ai/llm-call.ts": 1154,
   "packages/core/src/lib/ai/text-classifier.ts": 746,
-  "packages/core/src/lib/config/braid-settings.ts": 2091,
   "packages/core/src/lib/detection/degradation-detector.ts": 583,
   "packages/core/src/lib/detection/tool-loop-detector.ts": 508,
   "packages/core/src/lib/enforcement/adherence-meter.ts": 668,
