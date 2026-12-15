@@ -55,6 +55,12 @@ const SURFACE = [
   "extensions/memory/context-lifecycle/signal-detector.ts",
   "extensions/memory/context-manager/handlers/rotation.ts",
   "extensions/memory/context-manager/handlers/tools/context-compress.ts",
+  "extensions/memory/context-manager/handlers/tools/context-compress/register.ts",
+  "extensions/memory/context-manager/handlers/tools/context-compress/schema.ts",
+  "extensions/memory/context-manager/handlers/tools/context-compress/compact-action.ts",
+  "extensions/memory/context-manager/handlers/tools/context-compress/archive-action.ts",
+  "extensions/memory/context-manager/handlers/tools/context-compress/deep-clean-action.ts",
+  "extensions/memory/context-manager/handlers/tools/context-compress/slide-action.ts",
 ];
 
 /** Every production TypeScript file under src/. */

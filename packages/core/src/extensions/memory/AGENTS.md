@@ -63,11 +63,11 @@ All three code paths cancel stale compaction-resume timers to prevent misplaced 
 
 Operator-initiated manual compaction (`/compact`, RPC) with a message queued mid-compaction is a **full stop** (verified 2026-09-16): the compaction's queued message is parked via the context-manager pre-append, and the context-manager input-hook hold (`context-manager/handlers/compaction-before-compact.ts`, armed by `session_compact` in `compaction-parking.ts` with `reason === "manual"`) swallows the TUI flush's replay prompt (`{action: "handled"}`), so no assistant turn starts from pre-compaction input; the operator's next input or a wake (whisper/timer with `triggerTurn: true`) starts the next turn. Auto compactions (`threshold`/`overflow`) keep the flush replay as their resume and are never armed. Fixture: `packages/core/test/runtime/memory/test-manual-compaction-stop.mjs`.
 
-| Path                                  | File                                                 | Cancels tags?           |
-| ------------------------------------- | ---------------------------------------------------- | ----------------------- |
-| Manual `context_compress` tool        | `context-manager/handlers/tools/context-compress.ts` | YES (defensive cleanup) |
-| Auto-compact escalation               | `context-lifecycle/index.ts`                         | YES (defensive cleanup) |
-| `session_compact` enforcement handler | `enforcement/handlers/register-session-compact.ts`   | YES (defensive cleanup) |
+| Path                                  | File                                               | Cancels tags?           |
+| ------------------------------------- | -------------------------------------------------- | ----------------------- |
+| Manual `context_compress` tool        | `context-manager/handlers/tools/context-compress/` | YES (defensive cleanup) |
+| Auto-compact escalation               | `context-lifecycle/index.ts`                       | YES (defensive cleanup) |
+| `session_compact` enforcement handler | `enforcement/handlers/register-session-compact.ts` | YES (defensive cleanup) |
 
 The `cancelTimersByTag` helper from `extensions/scheduling/timer/index.ts` is the shared API. Cancellation is kept as a safety measure to clean up any timers that were scheduled before the removal.
 
@@ -75,7 +75,7 @@ The `cancelTimersByTag` helper from `extensions/scheduling/timer/index.ts` is th
 
 `context_compress` returns its result immediately and defers the actual
 `ctx.compact()` to `agent_settled` (batch-settle scheduler in
-`context-manager/handlers/tools/context-compress.ts`), the one drain where the
+`context-manager/handlers/tools/context-compress/`), the one drain where the
 run cannot dispatch: pi-core emits it after the run-active flag is cleared, so
 `compact()`'s abort is a no-op. A `turn_end` is not a safe drain: the loop
 polls its steering queue AFTER the boundary handlers return, and a single
