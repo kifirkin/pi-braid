@@ -34,7 +34,7 @@ export default [
     // TUI code paths (see packages/core/src/AGENTS.md delivery channels).
     files: [
       "packages/contrib/logger.ts",
-      "packages/contrib/network-monitor/test.ts",
+      "packages/contrib/network-monitor/test/**/*.ts",
       "packages/contrib/test-repl.ts",
     ],
     rules: { "no-console": "off" },

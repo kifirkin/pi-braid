@@ -16,6 +16,7 @@
     "healthcheck/",
     "network-monitor/",
     "!network-monitor/test.ts",
+    "!network-monitor/test/",
     "observatory/",
     "path-security/",
     "rate-limiter/",

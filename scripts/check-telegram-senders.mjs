@@ -322,13 +322,6 @@ const ROWS = [
     bound: "nothing is posted",
   },
   {
-    key: "packages/contrib/network-monitor/test.ts",
-    calls: 0,
-    why: "fixture values for the probe URL; the tunnel's exec is mocked, so no curl runs",
-    gate: "exempt:fixture",
-    bound: "nothing is posted",
-  },
-  {
     key: "scripts/check-telegram-senders.mjs",
     calls: 0,
     why: "this census: it holds the host pattern and the method names it searches for, and posts nothing",
