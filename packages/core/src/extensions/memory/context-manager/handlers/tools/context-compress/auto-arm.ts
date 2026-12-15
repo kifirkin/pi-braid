@@ -7,16 +7,13 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getExtensionState } from "../../../../../../lib/state/extension-state.js";
-import {
-  estimateMessagesTokens,
-  formatTokensK,
-} from "../../../../../../lib/detection/context-usage.js";
+import { formatTokensK } from "../../../../../../lib/detection/context-usage.js";
 import { isCompactionActive, log } from "../../shared.js";
 import {
   getAutoCompactConfig,
   type ResolvedAutoCompactConfig,
 } from "../../../../../../lib/config/braid-settings.js";
-import { captureUsage } from "./helpers.js";
+import { captureUsage, estimateEntryTokens } from "./helpers.js";
 import { readPendingCompactions } from "./batch-settle.js";
 import { armSlideCompaction } from "./slide-arm.js";
 
@@ -60,28 +57,6 @@ const AUTO_SLIDE_KEEP_PERCENT = 25;
 
 /** Minimum entries an auto-armed slide keeps, whatever the token budget says. */
 const MIN_KEEP = 10;
-
-/**
- * Estimated tokens for one branch entry. Message and custom_message entries go
- * through the live meter's chars/4 estimator (`estimateMessagesTokens`); a
- * compaction entry contributes its summary text only (its stored
- * `systemMessage` is not in model context); any other entry type falls back to
- * its JSON length / 4. Unserializable entries estimate as 0.
- */
-function estimateEntryTokens(entry: unknown): number {
-  if (!entry || typeof entry !== "object") return 0;
-  const e = entry as { type?: string; message?: unknown; summary?: unknown; content?: unknown };
-  if (e.type === "message") return estimateMessagesTokens([e.message]);
-  if (e.type === "compaction") {
-    return typeof e.summary === "string" ? Math.ceil(e.summary.length / 4) : 0;
-  }
-  if (e.type === "custom_message") return estimateMessagesTokens([{ content: e.content }]);
-  try {
-    return Math.ceil(JSON.stringify(entry).length / 4);
-  } catch {
-    return 0;
-  }
-}
 
 /**
  * Keep window for an auto-armed slide: the newest branch suffix whose
@@ -203,7 +178,14 @@ export function maybeArmAutoCompaction(
   const keep = resolveAutoSlideKeep(branch, usage.contextWindow);
   const armed = armSlideCompaction(pi, ctx, keep);
   st.aboveCount = 0;
-  if (!armed) return { armed: false, reason: "branch-too-short" };
+  if (!armed.armed) {
+    // A refused slide is not a fire: the growth gate keeps its last-fire record
+    // and the counter resets, so the same refusal is logged once per fresh
+    // confirmTicks window instead of on every heartbeat tick.
+    const reason = `slide-refused (${armed.reason}): ${armed.message}`;
+    log.info(`[context-compress] Auto-arm refused: ${reason}`);
+    return { armed: false, reason };
+  }
   st.firedPercent = usage.percent;
   st.firedKept = armed.keptCount;
   st.firedDropped = armed.droppedCount;

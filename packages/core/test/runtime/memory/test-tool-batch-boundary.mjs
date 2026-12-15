@@ -312,6 +312,16 @@ await test("slide cut landing mid-batch is snapped out of the batch", async () =
   );
   const result = await tool.execute("s-1", { action: "slide", keep: 48 }, undefined, undefined, ctx);
   assert.ok(!result.details?.error, `slide accepted: ${result.content?.[0]?.text ?? ""}`);
+  const geometry = batchGeometry(world);
+  assert.ok(
+    result.content[0].text.includes(
+      `Cut moved: keep=48 asked for index ${rawCutIndex}; the cut landed at index ${geometry.afterBatchIndex} (entry ${geometry.afterBatchId}) to stay outside a tool batch.`,
+    ),
+    `the reply must say the cut moved off the requested index, got:\n${result.content[0].text}`,
+  );
+  assert.equal(result.details?.snapped, true, "details record the tool-batch snap");
+  assert.equal(result.details?.requestedCutIndex, rawCutIndex);
+  assert.equal(result.details?.cutIndex, geometry.afterBatchIndex);
 
   const slide = getCmState(ctx).slideMode;
   assert.ok(slide?.active && slide.cutEntryId, "slideMode persisted for session_before_compact");

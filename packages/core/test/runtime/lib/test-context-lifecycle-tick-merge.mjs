@@ -71,6 +71,10 @@ const { default: contextLifecycleExtension } = await load(
   "extensions/memory/context-lifecycle/index.js",
 );
 const { formatTokensK, tokenArms } = await load("lib/detection/context-usage.js");
+const { scheduleCompactionAtBatchSettle } = await load(
+  "extensions/memory/context-manager/handlers/tools/context-compress/batch-settle.js",
+);
+const { setCompactionActive } = await load("extensions/memory/context-manager/handlers/shared.js");
 
 const ARMS = tokenArms(W);
 /** Above soft, below advisory: the ladder raises exactly one proposal. */
@@ -91,8 +95,8 @@ let seq = 0;
  * One lifecycle session: the real extension over a fake pi/ctx. `tick()` is one
  * `before_agent_start`, which is what the loop boundary emits per turn.
  */
-function makeHarness({ tokens }) {
-  const entries = [];
+function makeHarness({ tokens, messages = [] }) {
+  const entries = [...messages];
   const sent = [];
   const handlers = new Map();
   const tools = new Map();
@@ -147,6 +151,7 @@ function makeHarness({ tokens }) {
     sent,
     entries,
     ctx,
+    pi,
     state: () => _getState(ctx),
     async tick() {
       for (const handler of handlers.get("before_agent_start") ?? []) {
@@ -176,6 +181,46 @@ function makeHarness({ tokens }) {
   _resetForTests();
   clearExtensionState(ctx, "context-lifecycle");
   return harness;
+}
+
+/** One shipped duplicate policy, isolated so the tick raises only that class. */
+function duplicatesPolicy(h) {
+  const policy = h.state().policyEngine.policies.find((p) => p.id === "duplicates-dedup");
+  assert.ok(policy, "the duplicates-dedup policy must be in the default catalog");
+  return policy;
+}
+
+/**
+ * Near-duplicate fixture: 10 unique messages plus 3 repeats of the first one
+ * (duplicates=3, above the >2 signal bar) while density stays above the low
+ * bar, so only the duplicate signal is in play.
+ */
+function duplicateMessages() {
+  const base = Array.from({ length: 10 }, (_, i) => ({
+    id: `m-u${i}`,
+    type: "message",
+    message: {
+      role: "user",
+      content: [{ type: "text", text: `unique fixture message ${i} ${"x".repeat(80)}` }],
+    },
+  }));
+  const repeats = Array.from({ length: 3 }, (_, i) => ({
+    id: `m-dup${i}`,
+    type: "message",
+    message: base[0].message,
+  }));
+  return [...base, ...repeats];
+}
+
+/** Every policy id a tick's proposal entries carried, lead and merged siblings. */
+function duplicateAdvicePolicyIds(h) {
+  return h
+    .proposals()
+    .flatMap((p) => [
+      p.details?.policy_id,
+      ...(p.details?.merged_proposals ?? []).map((m) => m.policy_id),
+    ])
+    .filter((id) => id === "duplicates-dedup");
 }
 
 /** The shipped soft-arm body for a token count, rendered by the policy itself. */
@@ -318,6 +363,45 @@ test("a tick that admits one class prints the single-clause body", async () => {
   );
   assert.ok(!content.includes("grew past"), "the suppressed class is nowhere in the body");
   assert.equal(proposals[1].details.merged_proposals, undefined, "a single admit has no siblings");
+});
+
+test("near-duplicate advice stays silent below the warning arm", async () => {
+  const h = makeHarness({ tokens: 100_000, messages: duplicateMessages() }); // 10% of 1M
+  await h.tick();
+  assert.equal(duplicateAdvicePolicyIds(h).length, 0, "no near-duplicate proposal below the warn arm");
+  assert.ok(
+    !h.proposals().some((p) => String(p.content).includes("near-duplicate messages")),
+    "no near-duplicate body is delivered",
+  );
+});
+
+test("near-duplicate advice at the warning arm names slide first and the LLM compact path only second", async () => {
+  // 500k of 1M: the percent axis is at 50% (below the 65% warning tier) and
+  // the token axis clears the 0.45W warning arm - either arm admits the advice.
+  const h = makeHarness({ tokens: 500_000, messages: duplicateMessages() });
+  h.state().policyEngine.policies = [duplicatesPolicy(h)];
+  await h.tick();
+
+  const proposals = h.proposals();
+  assert.equal(proposals.length, 1, `one duplicate-advice proposal expected: ${JSON.stringify(proposals)}`);
+  const body = String(proposals[0].content);
+  assert.match(body, /3 near-duplicate messages\. Slide first: context_compress\(action="slide"\)/, `slide must be suggested first: ${body}`);
+  assert.match(body, /context_compress\(action="compact"\) is the LLM path/, "compact is named only as the LLM path");
+  assert.equal(proposals[0].details.policy_id, "duplicates-dedup");
+});
+
+test("near-duplicate advice stays silent while a compaction is pending or in flight", async () => {
+  const pending = makeHarness({ tokens: 500_000, messages: duplicateMessages() });
+  pending.state().policyEngine.policies = [duplicatesPolicy(pending)];
+  scheduleCompactionAtBatchSettle(pending.pi, pending.ctx, {}, { kind: "slide", cutEntryId: "leaf-1" });
+  await pending.tick();
+  assert.equal(duplicateAdvicePolicyIds(pending).length, 0, "no duplicate advice while a compaction is pending");
+
+  const active = makeHarness({ tokens: 500_000, messages: duplicateMessages() });
+  active.state().policyEngine.policies = [duplicatesPolicy(active)];
+  setCompactionActive(true, active.ctx);
+  await active.tick();
+  assert.equal(duplicateAdvicePolicyIds(active).length, 0, "no duplicate advice while a compaction is in flight");
 });
 
 test("rejecting a merged proposal declines every class it named", async () => {

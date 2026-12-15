@@ -18,12 +18,12 @@ cap alone. Unset, the provider catalog's true size stands.
 
 ## Usage bands
 
-| Band           | Fires at | Effect                                                 |
-| -------------- | -------- | ------------------------------------------------------ |
-| soft, advisory | 30%, 50% | inspect and start tracking; light pruning, archive     |
-| warning        | 65%      | tag → checkout → archive pipeline                      |
-| critical       | 75%      | immediate hygiene, high priority                       |
-| compact 80/90  | 80%, 90% | auto-compaction, medium then aggressive aggressiveness |
+| Band           | Fires at | Effect                                                            |
+| -------------- | -------- | ----------------------------------------------------------------- |
+| soft, advisory | 30%, 50% | inspect and start tracking; light pruning, archive                |
+| warning        | 65%      | slide first (deterministic); tag → checkout → archive to preserve |
+| critical       | 75%      | immediate hygiene, high priority                                  |
+| compact 80/90  | 80%, 90% | auto-compaction, medium then aggressive aggressiveness            |
 
 Alongside the percent ladder, a token ladder arms at fixed shares of the resolved
 window: 0.18W soft, 0.30W advisory, 0.45W warning, act min(0.60W, 130k), 0.85W
@@ -97,12 +97,12 @@ a path block after the owner's turn count. The counters (`imagesDownscaled`,
 
 ## Archiving and compaction tools
 
-| Tool                | Use                                                                                                                                                                       |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `context_inspect`   | health/usage audit before acting (`quick`, `detailed`, `full`, `prune`)                                                                                                   |
-| `context_compress`  | `compact` (drop obsolete/duplicate entries), `archive` (range → topic summary, tag-based bounds), `deep_clean` (tag + archive + compact), `slide` (deterministic, no LLM) |
-| `context_navigate`  | `tag` before archiving, `log` history, `checkout` to a leaf                                                                                                               |
-| `context_proposals` | list, approve, or reject auto-generated proposals                                                                                                                         |
+| Tool                | Use                                                                                                                                                                                                                                             |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `context_inspect`   | health/usage audit before acting (`quick`, `detailed`, `full`, `prune`)                                                                                                                                                                         |
+| `context_compress`  | `compact` (LLM summarization, expensive), `archive` (LLM range summary; startTag/endTag or range), `deep_clean` (tag + archive + compact), `slide` (deterministic window cut, no LLM, instant); reach for slide first when old mass is obsolete |
+| `context_navigate`  | `tag` before archiving, `log` history, `checkout` to a leaf                                                                                                                                                                                     |
+| `context_proposals` | list, approve, or reject auto-generated proposals                                                                                                                                                                                               |
 
 `context-lifecycle` automates the same tools: on `turn_end` it detects approaching
 limits, evaluates a proposal through its policy engine (token budget, cooldown,

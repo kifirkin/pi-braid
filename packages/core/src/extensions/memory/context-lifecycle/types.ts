@@ -211,6 +211,16 @@ export function isSnapshotEntry(entry: SessionEntry): entry is SessionEntry & { 
   );
 }
 
+/**
+ * Near-duplicate advice: slide first (deterministic, no LLM); compact is the
+ * expensive LLM path for when the range needs a written summary. Rendered only
+ * when the warning arm is reached and no compaction is armed, pending or in
+ * flight (`nearDuplicateAdviceAllowed` in policy-engine.ts); below the arm a
+ * duplicate count is not a call to action.
+ */
+export const NEAR_DUPLICATE_ADVICE_MESSAGE =
+  '{count} near-duplicate messages. Slide first: context_compress(action="slide") drops the oldest entries deterministically; context_compress(action="compact") is the LLM path if the range needs a summary.';
+
 export function createDefaultPolicies(): ContextPolicy[] {
   return [
     // Auto-compaction (no approval needed, governance-validated)
@@ -261,7 +271,7 @@ export function createDefaultPolicies(): ContextPolicy[] {
       action: {
         type: "propose",
         message:
-          'Context at {tokens} tokens ({percent}). Pipeline: context_navigate(action="tag") -> context_navigate(action="checkout") -> context_compress(action="archive") -> context_compress(action="slide").',
+          'Context at {tokens} tokens ({percent}). Slide first (deterministic, no LLM): context_compress(action="slide"); to preserve a summary, context_navigate(action="tag"), context_navigate(action="checkout"), then context_compress(action="archive") or context_compress(action="compact").',
         priority: "medium",
       },
       suggested_action: "context_navigate",
@@ -354,7 +364,7 @@ export function createDefaultPolicies(): ContextPolicy[] {
       trigger: { type: "signal", signal: "context_duplicates" },
       action: {
         type: "propose",
-        message: "{count} near-duplicate messages. context_compress(action='compact') to remove.",
+        message: NEAR_DUPLICATE_ADVICE_MESSAGE,
         priority: "medium",
       },
       suggested_action: "context_compress",

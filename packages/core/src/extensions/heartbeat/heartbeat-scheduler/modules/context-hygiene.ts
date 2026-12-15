@@ -23,7 +23,9 @@ import {
 import {
   generateDensitySignals,
   evaluateDensityPolicies,
+  nearDuplicateAdviceAllowed,
 } from "../../../memory/context-lifecycle/policy-engine.js";
+import { NEAR_DUPLICATE_ADVICE_MESSAGE } from "../../../memory/context-lifecycle/types.js";
 
 const log = createLogger("heartbeat:context-hygiene");
 
@@ -270,17 +272,18 @@ export const contextHygieneModule: CognitiveModule = {
       );
     }
 
-    // Duplicate whisper (cooldown)
+    // Duplicate whisper (cooldown): same admission as the policy-engine path
+    // (warning arm reached, no compaction armed or in flight) and slide-first
+    // wording, so the heartbeat path and the lifecycle path cannot disagree.
     if (
       density.duplicates > 2 &&
+      nearDuplicateAdviceAllowed(ctx) &&
       currentTurn - autoCompactState.lastDuplicateWhisperTurn >=
         HYGIENE_DENSITY_WHISPER_COOLDOWN_TURNS
     ) {
       autoCompactState.lastDuplicateWhisperTurn = currentTurn;
       context.whisper(
-        density.duplicates +
-          " near-duplicate messages in context. " +
-          "Consider: context_compress(action='compact') to remove redundant context.",
+        NEAR_DUPLICATE_ADVICE_MESSAGE.replace("{count}", String(density.duplicates)),
         { category: "cognitive", priority: "medium" },
       );
     }

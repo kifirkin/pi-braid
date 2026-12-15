@@ -10,16 +10,25 @@ import {
   evaluateContextDensity,
   recommendCompressionStrategy,
 } from "../../../lib/detection/context-density.js";
+import { tokenArms } from "../../../lib/detection/context-usage.js";
+import { getContextUsage as extractContextUsage } from "../../../lib/detection/context-tiers.js";
 import { nextId } from "../../../lib/utils/id.js";
 import {
   DENSITY_LOW,
   DENSITY_HIGH,
   TOKEN_RATIO_LARGE_CONTEXT,
+  USAGE_WHISPER_WARNING,
 } from "../../../lib/detection/context-thresholds.js";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isCompactionActive } from "../context-manager/handlers/shared.js";
+import { readPendingCompactions } from "../context-manager/handlers/tools/context-compress/batch-settle.js";
 
 import type { ContextPolicy, GovernanceConstraint, PolicyAction, SemanticSignal } from "./types.js";
-import { createDefaultPolicies, createDefaultGovernance } from "./types.js";
+import {
+  createDefaultPolicies,
+  createDefaultGovernance,
+  NEAR_DUPLICATE_ADVICE_MESSAGE,
+} from "./types.js";
 
 export interface PolicyEngineState {
   cooldowns: Map<string, number>;
@@ -163,6 +172,35 @@ export function evaluatePolicies(state: PolicyEngineState, ctx: PolicyContext): 
   return actions;
 }
 
+/**
+ * Near-duplicate advice admission: only at or above the warning arm and only
+ * while no compaction is armed, pending or in flight.
+ *
+ * The context_duplicates signal is a concrete compression signal, so it
+ * satisfies the proposal real-need gate by itself: ungated, the advice fired at
+ * any usage, and right after a slide dropped the session to 11% it still told
+ * the agent to run the LLM compact path on a branch that had just been cut.
+ * Below the warning arm the duplicate count is not a call to action; while a
+ * compaction is pending the advice fights the cut already queued. The warning
+ * arm is either unit's bar (percent 65% or the 0.45W token arm), the same pair
+ * the nudge ladder measures.
+ */
+export function nearDuplicateAdviceAllowed(ctx: ExtensionContext): boolean {
+  try {
+    const usage = extractContextUsage(ctx);
+    if (!usage) return false;
+    const percent = typeof usage.percent === "number" ? usage.percent : 0;
+    const tokens = typeof usage.tokens === "number" ? usage.tokens : 0;
+    const window = typeof usage.contextWindow === "number" ? usage.contextWindow : undefined;
+    if (percent < USAGE_WHISPER_WARNING && tokens < tokenArms(window).warning) return false;
+    if (isCompactionActive(ctx)) return false;
+    if (readPendingCompactions(ctx).length > 0) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function generateDensitySignals(ctx: ExtensionContext): SemanticSignal[] {
   const signals: SemanticSignal[] = [];
   const density = evaluateContextDensity(ctx);
@@ -192,7 +230,7 @@ export function generateDensitySignals(ctx: ExtensionContext): SemanticSignal[] 
     });
   }
 
-  if (density.duplicates > 2) {
+  if (density.duplicates > 2 && nearDuplicateAdviceAllowed(ctx)) {
     signals.push({
       id: nextId("sig"),
       type: "context_duplicates",
@@ -234,13 +272,17 @@ export interface DensityPolicyProposal {
 }
 
 export function evaluateDensityPolicies(
-  _ctx: ExtensionContext,
+  ctx: ExtensionContext,
   signals: SemanticSignal[],
 ): DensityPolicyProposal[] {
   const proposals: DensityPolicyProposal[] = [];
 
   for (const signal of signals) {
     const signalType = signal.type;
+    // Same admission as generateDensitySignals: a caller that hands in the raw
+    // signal still cannot turn it into advice below the warning arm or while
+    // a compaction is armed.
+    if (signalType === "context_duplicates" && !nearDuplicateAdviceAllowed(ctx)) continue;
 
     const policy_map: Record<
       string,
@@ -262,7 +304,7 @@ export function evaluateDensityPolicies(
       },
       context_duplicates: {
         priority: 62,
-        message: "{count} near-duplicate messages. context_compress(action='compact') to remove.",
+        message: NEAR_DUPLICATE_ADVICE_MESSAGE,
         suggested_action: "context_compress",
         min_confidence: 0.5,
       },

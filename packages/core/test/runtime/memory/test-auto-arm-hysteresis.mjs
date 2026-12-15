@@ -56,6 +56,7 @@ const { analyzeSession } = await import(
   join(D, "extensions/memory/context-manager/analysis.js")
 );
 const { estimateMessagesTokens } = await import(join(D, "lib/detection/context-usage.js"));
+const { getLogBuffer, clearLogBuffer } = await import(join(D, "lib/core/logger.js"));
 
 const { registerContextCompress, readPendingCompactions } = compressMod;
 
@@ -380,6 +381,56 @@ test("an explicit slide still arms while the auto-arm is cooling down", async ()
   assert.equal(result.details?.slideTriggered, true, "the explicit slide arms despite the cooldown");
   assert.equal(readPendingCompactions(ctx).length, 1, "the explicit slide is queued for the settle drain");
   assert.equal(getCmState(ctx).slideMode?.active, true, "the explicit slide's cut is armed");
+});
+
+test("a no-op auto slide pinned at the last compaction anchor is refused, not armed", async () => {
+  const world = makeWorld();
+  const { pi, ctx, branch } = world;
+  // 30 cheap entries, a compaction whose anchor sits at index 24, then two
+  // fat entries after it: live usage is 65% (above the 60% arm), while the
+  // token-budget keep window (MIN_KEEP 10 entries) asks for cut index 23,
+  // behind the anchor; the clamp pins it to 24, the live slice's own start.
+  branch.length = 0;
+  for (let i = 0; i < 30; i++) {
+    branch.push(messageEntry(`cheap-${i}`, CHEAP_TEXT, i % 2 ? "assistant" : "user"));
+  }
+  branch.push({
+    id: "c30",
+    type: "compaction",
+    summary: "prior summary",
+    firstKeptEntryId: "cheap-24",
+    tokensBefore: 100_000,
+  });
+  const FAT_65K = textCosting(65_000);
+  branch.push(messageEntry("fat-0", FAT_65K, "user"));
+  branch.push(messageEntry("fat-1", FAT_65K, "assistant"));
+
+  assert.equal(world.reading().toFixed(1), "65.0", "live usage is 65% of the 200k window");
+  clearLogBuffer();
+  const warm = compressMod.maybeArmAutoCompaction(pi, ctx);
+  assert.match(warm.reason, /^warming 1\/2/);
+  const refused = compressMod.maybeArmAutoCompaction(pi, ctx);
+  assert.equal(refused.armed, false, "the no-op slide is refused, not armed");
+  assert.match(
+    refused.reason,
+    /^slide-refused \(nothing-to-drop\): slide would keep every entry: cut for keep=10 landed before the last compaction boundary \(entry cheap-24\); nothing would drop/,
+    `the refusal names the pinning keep and anchor (got: ${refused.reason})`,
+  );
+  assert.match(refused.reason, /pass a smaller keep \(<= 8\)/);
+
+  assert.equal(readPendingCompactions(ctx).length, 0, "no compaction is queued");
+  assert.equal(getCmState(ctx).slideMode ?? null, null, "no slideMode is persisted");
+  assert.equal(ctx.compactCalls.length, 0, "no compaction fires");
+  const logs = getLogBuffer()
+    .map((l) => l.message ?? String(l))
+    .join("\n");
+  assert.match(logs, /Auto-arm refused: slide-refused \(nothing-to-drop\)/, "the refusal is logged, not armed");
+  assert.ok(!/slide armed/.test(logs), "the log must not say a slide was armed");
+
+  // The counter resets on refusal: the next observation warms again instead
+  // of logging the same refusal on every tick.
+  const next = compressMod.maybeArmAutoCompaction(pi, ctx);
+  assert.match(next.reason, /^warming 1\/2/);
 });
 
 after(() => {

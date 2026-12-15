@@ -53,7 +53,7 @@ function test(name, fn) {
     });
 }
 
-const { registerContextCompress } = await import(
+const { registerContextCompress, contextCompressSchema } = await import(
   join(ROOT, "dist/extensions/memory/context-manager/handlers/tools/context-compress.js")
 );
 const {
@@ -68,7 +68,7 @@ const { getCmState, resetCompactionHealth, getCompactionHealth } = await import(
 const { analyzeSession } = await import(
   join(ROOT, "dist/extensions/memory/context-manager/analysis.js")
 );
-const { measureLiveUsage, resolveWindow } = await import(
+const { measureLiveUsage, resolveWindow, estimateMessagesTokens, formatTokensK } = await import(
   join(ROOT, "dist/lib/detection/context-usage.js")
 );
 
@@ -462,6 +462,156 @@ await test("session_compact verify reads the pi-core compactionEntry envelope", 
     1,
     "empty summary inside result is still a verify failure",
   );
+});
+
+await test("slide: clamped cut on the current boundary is refused, nothing is armed or recorded", async () => {
+  // A branch that already carries a compaction whose anchor sits near the
+  // leaf: messages e0..e30 with a compaction entry at index 10 keeping from
+  // e5 (anchor index 5). keep=29 asks for index 32-29=3, behind the anchor;
+  // the clamp pins the cut to index 5, the live slice's own start.
+  const sm = makeFakeSm({ branchLength: 31, percent: 70 });
+  const anchorId = sm.branch[5].id;
+  sm.branch.splice(10, 0, {
+    id: "compaction-10",
+    parentId: sm.branch[9].id,
+    type: "compaction",
+    summary: "prior summary",
+    firstKeptEntryId: anchorId,
+    tokensBefore: 50000,
+    timestamp: new Date().toISOString(),
+  });
+  const branchLengthBefore = sm.branch.length;
+  const ctx = makeFakeCtx(sm);
+  const pi = makeFakePi(sm);
+  registerContextCompress(pi);
+  const tool = pi.tools.get("context_compress");
+
+  const result = await tool.execute(
+    "s-noop",
+    { action: "slide", keep: 29 },
+    undefined,
+    undefined,
+    ctx,
+  );
+  await pi._emit({ type: "agent_settled" }, ctx);
+  await sleep(30);
+
+  const text = result.content[0].text;
+  assert.match(text, /Slide refused: nothing would drop/, `refusal headline expected, got:\n${text}`);
+  assert.match(
+    text,
+    /slide would keep every entry: cut for keep=29 landed before the last compaction boundary \(entry e5\); nothing would drop\. Next: pass a smaller keep \(<= 26\)/,
+    `the refusal names the keep, the pinning anchor and the next step, got:\n${text}`,
+  );
+  assert.ok(!/Slide window compaction triggered/i.test(text), "must not claim a triggered slide");
+  assert.equal(result.details?.refused, true, "details mark the refusal");
+  assert.equal(result.details?.reason, "nothing-to-drop");
+  assert.equal(result.details?.cutIndex, 5, "the effective cut is the existing boundary");
+  assert.equal(result.details?.previousBoundaryIndex, 5);
+  assert.equal(result.details?.boundaryEntryId, anchorId);
+
+  assert.equal(ctx.compactCalls.length, 0, "no compaction is queued for the settle drain");
+  assert.equal(getCmState(ctx).slideMode ?? null, null, "no slideMode is persisted");
+  assert.equal(sm.branch.length, branchLengthBefore, "no audit entry is appended to the branch");
+  assert.equal(
+    getCmState(ctx).navigationAdoption,
+    undefined,
+    "a refused slide is not counted as navigation adoption",
+  );
+});
+
+await test("slide: armed reply reports kept count and expected after from the kept-slice estimate", async () => {
+  const sm = makeFakeSm({ branchLength: 60, percent: 80 });
+  const ctx = makeFakeCtx(sm);
+  const pi = makeFakePi(sm);
+  registerContextCompress(pi);
+  const tool = pi.tools.get("context_compress");
+
+  const expectedKeptTokens = estimateMessagesTokens(
+    sm.branch.slice(40).map((entry) => entry.message),
+  );
+  const window = resolveWindow(100000).contextWindow;
+  const expectedAfterPct = (expectedKeptTokens / window) * 100;
+
+  const result = await tool.execute(
+    "s-reply",
+    { action: "slide", keep: 20 },
+    undefined,
+    undefined,
+    ctx,
+  );
+  await pi._emit({ type: "agent_settled" }, ctx);
+  await sleep(30);
+
+  const text = result.content[0].text;
+  assert.match(text, /Keep recent: 20 entries/, "kept entries reported");
+  assert.match(text, /~40 entries before the slide point, estimated/, "dropped estimate reported");
+  assert.match(text, /Before: \d+\.\d+% used/, "before percent reported");
+  assert.ok(
+    text.includes(
+      `Expected after: ~${expectedAfterPct.toFixed(1)}% (~${formatTokensK(expectedKeptTokens)} tokens kept, estimated)`,
+    ),
+    `expected-after estimate must come from the kept-slice estimator, got:\n${text}`,
+  );
+  assert.equal(result.details?.slideTriggered, true);
+  assert.equal(result.details?.kept, 20);
+  assert.equal(result.details?.estimatedKeptTokens, expectedKeptTokens);
+  assert.ok(
+    Math.abs(result.details.expectedAfterPercent - expectedAfterPct) < 1e-9,
+    "machine-readable expected-after percent matches the text",
+  );
+  assert.equal(ctx.compactCalls.length, 1, "the slide compact is armed for the settle drain");
+});
+
+await test("slide: reply says when the cut advances past the last compaction boundary", async () => {
+  // 100 messages with a compaction at index 60 keeping from e50 (index 50).
+  // keep=30 asks for cut index 101-30=71, past the anchor: allowed, and the
+  // reply says so instead of moving the boundary silently.
+  const sm = makeFakeSm({ branchLength: 100, percent: 85 });
+  sm.branch.splice(60, 0, {
+    id: "compaction-60",
+    parentId: sm.branch[59].id,
+    type: "compaction",
+    summary: "prior summary",
+    firstKeptEntryId: sm.branch[50].id,
+    tokensBefore: 100000,
+    timestamp: new Date().toISOString(),
+  });
+  const ctx = makeFakeCtx(sm);
+  const pi = makeFakePi(sm);
+  registerContextCompress(pi);
+  const tool = pi.tools.get("context_compress");
+
+  const result = await tool.execute(
+    "s-past",
+    { action: "slide", keep: 30 },
+    undefined,
+    undefined,
+    ctx,
+  );
+  const text = result.content[0].text;
+  assert.match(text, /Slide window compaction triggered/);
+  assert.ok(
+    text.includes(
+      "Cut past the last compaction boundary (entry e50, index 50): the cut lands at index 71 (entry e70).",
+    ),
+    `the reply must say the cut advanced past the previous boundary, got:\n${text}`,
+  );
+  assert.equal(result.details?.previousBoundaryIndex, 50);
+  assert.equal(result.details?.boundaryEntryId, "e50");
+  assert.equal(result.details?.cutIndex, 71);
+});
+
+await test("schema: each action names its cost class and slide is first for obsolete mass", async () => {
+  const description = contextCompressSchema.properties.action.description;
+  assert.match(description, /compact = [^.]*LLM summarization, expensive/);
+  assert.match(
+    description,
+    /archive = [^.]*LLM summarization of a range, expensive[^.]*startTag\/endTag or range/,
+  );
+  assert.match(description, /deep_clean = [^.]*tag \+ archive \+ compact/);
+  assert.match(description, /slide = [^.]*deterministic[^.]*no LLM, instant/);
+  assert.match(description, /reach for slide first/, "names slide first when old mass is obsolete");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

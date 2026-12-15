@@ -159,6 +159,11 @@ await test("context_inspect renders the K-number; the whisper does not restate i
   );
   assert.match(
     whisper,
+    /Slide first[^.]*context_compress\(action="slide"\)/,
+    `the warning arm names the cheap deterministic slide first: ${whisper}`,
+  );
+  assert.match(
+    whisper,
     /context_compress\(action="archive"\)/,
     `the whisper names the action: ${whisper}`,
   );

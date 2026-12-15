@@ -7,6 +7,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { analyzeSession } from "../../../analysis.js";
 import { metricsDir } from "../../../../../../lib/config/braid-paths.js";
+import { estimateMessagesTokens } from "../../../../../../lib/detection/context-usage.js";
 
 // Helpers
 
@@ -41,6 +42,49 @@ export function captureUsage(
   } catch {
     return null;
   }
+}
+
+/**
+ * Estimated tokens for one branch entry. Message and custom_message entries go
+ * through the live meter's chars/4 estimator (`estimateMessagesTokens`); a
+ * compaction entry contributes its summary text only (its stored
+ * `systemMessage` is not in model context); any other entry type falls back to
+ * its JSON length / 4. Unserializable entries estimate as 0.
+ *
+ * Shared by the auto-arm keep-budget walk and the slide reply's expected-after
+ * estimate so both count the same tokens the same way.
+ */
+export function estimateEntryTokens(entry: unknown): number {
+  if (!entry || typeof entry !== "object") return 0;
+  const e = entry as { type?: string; message?: unknown; summary?: unknown; content?: unknown };
+  if (e.type === "message") return estimateMessagesTokens([e.message]);
+  if (e.type === "compaction") {
+    return typeof e.summary === "string" ? Math.ceil(e.summary.length / 4) : 0;
+  }
+  if (e.type === "custom_message") return estimateMessagesTokens([{ content: e.content }]);
+  try {
+    return Math.ceil(JSON.stringify(entry).length / 4);
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Estimated tokens a kept slice carries once the slide lands: each entry goes
+ * through `estimateEntryTokens`, except entries that project to no model
+ * message (a compaction entry superseded by the new one, and custom / label /
+ * session metadata rows).
+ */
+export function estimateKeptTokens(entries: readonly unknown[]): number {
+  let tokens = 0;
+  for (const entry of entries) {
+    const type = (entry as { type?: string } | null)?.type;
+    if (type === "compaction" || type === "custom" || type === "label" || type === "session") {
+      continue;
+    }
+    tokens += estimateEntryTokens(entry);
+  }
+  return tokens;
 }
 
 /**
