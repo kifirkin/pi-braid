@@ -2,11 +2,17 @@
  * Heartbeat Scheduler - proactive cognitive scheduling based on paper 2604.14178.
  *
  * Triggers interventions before problems arise: silence, context overflow, error accumulation.
- * This file is the extension entry point. Logic is decomposed into sub-modules:
+ * This file is the extension entry point: it registers the pi event handlers.
+ * Logic is decomposed into sub-modules:
  *   - types.ts Type definitions
  *   - state.ts State management and configuration
  *   - policies.ts Default policies (verification, context monitor)
  *   - meta-learning.ts Adaptive tick interval adjustment
+ *   - tick.ts Heartbeat tick engine
+ *   - delayed-whisper.ts Delayed whisper buffer and SOP formatting
+ *   - turn-context.ts Turn prompt and user-text capture helpers
+ *   - outcome-episode.ts agent_end outcome episode handler
+ *   - sop-suggestions.ts turn_start SOP suggestion injection
  *   - modules/ Individual cognitive modules (recaller, reflection-consolidator,
  *     context-hygiene, evolver, ...). `dreamerModule` is the test-facing alias
  *     re-exported below, not a module file.
@@ -15,7 +21,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   createPolicyEngine,
-  getPolicyEngine,
   getBeliefStore,
   cleanupSession,
   type PolicyContext,
@@ -25,113 +30,27 @@ import {
   registerSessionStartHandler,
   SessionPhase,
 } from "../../../lib/state/session-start-queue.js";
-import { getExtensionState } from "../../../lib/state/extension-state.js";
+import { getExtensionState, getSessionIdSafe } from "../../../lib/state/extension-state.js";
 import { sendTrackedMessage } from "../../../lib/utils/injection-tracker.js";
 import { fenceMemoryContext } from "../../../lib/utils/memory-fence.js";
-import { BRAID_INJECTED, BRAID_SOURCE } from "../../../lib/constants/injection-details.js";
 import { eventBus } from "../../../lib/events/event-bus.js";
+import { trackSuggestionFeedback } from "../../../lib/utils/sop-suggestion.js";
 import {
-  getRssGrowthWhisperShown,
-  markRssGrowthWhisperShown,
-  getContextEmergencyOffloadRunner,
-} from "../../../lib/state/global-state.js";
-import {
-  processConsolidationTick,
-  executeConsolidation,
-} from "../../../lib/events/consolidation-channel.js";
-import { heartbeatCheckpointTick } from "../../../lib/state/state-checkpoint.js";
-import { getSessionHealth, recordConsolidationSkip } from "../../enforcement/session-health.js";
-import { extractSOP } from "../../../lib/utils/sop-extractor.js";
-import {
-  injectSopSuggestions,
-  trackSuggestionFeedback,
-} from "../../../lib/utils/sop-suggestion.js";
-import type { TrajectoryEntry } from "../../../lib/utils/sop-extractor.js";
-import {
-  isDegraded,
-  recordTurnMetrics,
-  captureSystemMetrics,
-} from "../../../lib/detection/degradation-detector.js";
-import {
-  collectAndEmitContextHeartbeat,
   noteAssistantMessageEnd,
+  getSelfStateSample,
 } from "../../../lib/telemetry/context-heartbeat.js";
-import type { Episode } from "../../../lib/types/episode-types.js";
-import { retrieveEpisodes, addEpisode } from "../../memory/three-memory-stores/index.js";
-import { getSessionIdSafe } from "../../../lib/state/extension-state.js";
-import { deriveProjectIdFromCwd } from "../../../lib/memory/past-insights.js";
-import { shouldWriteOutcomeEpisode } from "../../../lib/memory/write-quality.js";
-import { getMemoryWriteGateConfig } from "../../../lib/config/braid-settings.js";
-import { nowOrOverride } from "../../../lib/utils/local-time.js";
-
-/** Derive a short project id from the current working directory. */
-function deriveProject(ctx: ExtensionContext): string {
-  return typeof ctx.cwd === "string" ? deriveProjectIdFromCwd(ctx.cwd) : "unknown";
-}
-
-/** Per-session slot holding the prompt captured before the run's first turn. */
-interface TurnStartPromptState {
-  prompt: string;
-}
-
-function getTurnStartPrompt(ctx: ExtensionContext): TurnStartPromptState {
-  return getExtensionState(ctx, "turn-start-prompt", () => ({ prompt: "" }));
-}
-
-/** The text of a message's content, ignoring non-text parts. */
-function messageText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((part) =>
-      part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string"
-        ? (part as { text: string }).text
-        : "",
-    )
-    .filter((text) => text.length > 0)
-    .join("\n");
-}
-
-/**
- * Newest user-role text in the live branch, for runs whose prompt this process
- * never saw: a resumed session's first turn has no before_agent_start capture,
- * and pi appends the user message in its message_end handler, after
- * turn_start(0). Branch entries wrap the message - a user turn is
- * entry.type === "message" with entry.message.role === "user".
- */
-function newestUserText(ctx: ExtensionContext): string {
-  try {
-    const sm = (ctx as { sessionManager?: { getBranch?: () => unknown[] } }).sessionManager;
-    const branch = sm?.getBranch?.() ?? [];
-    for (let i = branch.length - 1; i >= 0; i--) {
-      const entry = branch[i] as {
-        type?: string;
-        message?: { role?: string; content?: unknown };
-      };
-      if (entry?.type !== "message" || entry.message?.role !== "user") continue;
-      return messageText(entry.message.content);
-    }
-  } catch {
-    // Best-effort: a stale ctx or an absent tree yields no text.
-  }
-  return "";
-}
-
-import type { CognitiveModule, ModuleContext, PolicyEngine } from "./types.js";
-import { DEFAULT_CONFIG, getState, getMemoryState } from "./state.js";
-import { updateMetaLearning, getAdaptiveInterval } from "./meta-learning.js";
+import { retrieveEpisodes } from "../../memory/three-memory-stores/index.js";
+import { pushBounded } from "../../../lib/utils/bounded.js";
+import { getMemoryState, DEFAULT_CONFIG, getState } from "./state.js";
+import { getAdaptiveInterval } from "./meta-learning.js";
 import {
   createDefaultPolicies,
   isVerificationToolCall,
   WEB_TOOLS,
   CODE_TOOLS,
 } from "./policies.js";
-import {
-  formatPendingCompactionsLine,
-  maybeArmAutoCompaction,
-} from "../../memory/context-manager/handlers/tools/context-compress.js";
-import { pushBounded } from "../../../lib/utils/bounded.js";
-import { RSS_RING_CAP } from "../../../lib/telemetry/rss-telemetry.js";
+import type { CognitiveModule, PolicyEngine } from "./types.js";
+import type { WhisperFamily } from "./whisper-batcher.js";
 import { recallerModule } from "./modules/recaller.js";
 import { reflectionConsolidatorModule } from "./modules/reflection-consolidator.js";
 import { contextHygieneModule } from "./modules/context-hygiene.js";
@@ -139,6 +58,17 @@ import { measurementModule } from "./modules/measurement.js";
 import { budgetModule } from "./modules/budget.js";
 import { evolverModule } from "./modules/evolver.js";
 import { behavioralDriftModule } from "./modules/behavioral-drift.js";
+import {
+  bufferHeartbeatWhisper,
+  clearDelayedWhispers,
+  flushDelayedWhispers,
+  formatSOPForWhisper,
+  sendSopCoachWhisper,
+} from "./delayed-whisper.js";
+import { getTurnStartPrompt, messageText } from "./turn-context.js";
+import { tick } from "./tick.js";
+import { handleAgentEnd } from "./outcome-episode.js";
+import { injectRelevantSopSuggestions } from "./sop-suggestions.js";
 import {
   TURN_END,
   TOOL_CALL,
@@ -148,6 +78,12 @@ import {
 } from "../../../lib/core/event-names.js";
 
 export { reflectionConsolidatorModule as dreamerModule };
+export {
+  bufferHeartbeatWhisper,
+  flushDelayedWhispers,
+  formatSOPForWhisper,
+  sendSopCoachWhisper,
+} from "./delayed-whisper.js";
 
 const log = createLogger("heartbeat");
 
@@ -157,453 +93,6 @@ const log = createLogger("heartbeat");
  * boundary, and it drops the oldest so the window stays a window.
  */
 const MAX_TOOL_CALLS_PER_TICK = 32;
-
-// Delayed Whisper Buffer
-// Per-session buffer for heartbeat whispers. Instead of delivering whispers
-// immediately (which puts them between turns, creating conversational adjacency
-// confusion), we buffer them here and flush on the next before_agent_start.
-// This way the agent sees whispers as part of the turn context, not as
-// standalone messages that could be confused with user input.
-//
-// Keyed by sessionId (from getSessionIdSafe). Cleaned up on session_shutdown.
-interface DelayedWhisperEntry extends WhisperBufferEntry {
-  source: string;
-}
-const _heartbeatWhisperBuffer = new Map<string, DelayedWhisperEntry[]>();
-
-// Outcome-episode write gate.
-// Review-before-write quality gate on the session_outcome sender. The hasSignal
-// tripwire + settings toggle + cooldown live in lib/memory/write-quality.ts;
-// lastWriteAt is owned here (module scope, survives across sessions within the
-// process) so the cooldown actually throttles back-to-back session ends.
-let _lastOutcomeWriteAt = 0;
-
-/**
- * Buffer one whisper for the next delivery. Exported because it and
- * flushDelayedWhispers are the delivery boundary a fixture must drive to
- * assert on the text that ships (the same pair before_agent_start calls).
- */
-export function bufferHeartbeatWhisper(
-  sessionId: string,
-  message: string,
-  priority: string,
-  source: string,
-  family?: WhisperFamily,
-): void {
-  let buffer = _heartbeatWhisperBuffer.get(sessionId);
-  if (!buffer) {
-    buffer = [];
-    _heartbeatWhisperBuffer.set(sessionId, buffer);
-  }
-  // The buffer normally drains on the next before_agent_start, but
-  // ticks can pile up while the session is idle (no before_agent_start to
-  // flush). Cap at 100 entries per session, drop-oldest — stale heartbeat
-  // messages past 100 are noise by definition.
-  pushBounded(buffer, { message, priority, source, family }, 100);
-}
-
-/**
- * Drain the delayed buffer as one delivery per priority tier.
- *
- * The sample is taken here, at delivery, and is the only source of the
- * numbers and of the tier the context family is re-labelled with: a family
- * rendered from an older reading is what printed a label beside numbers it
- * never measured.
- */
-export function flushDelayedWhispers(
-  sessionId: string,
-  pi: ExtensionAPI,
-  sample?: SelfStateSample,
-): void {
-  const buffer = _heartbeatWhisperBuffer.get(sessionId);
-  if (!buffer || buffer.length === 0) return;
-  const batch = buffer.splice(0);
-
-  const deliveries = renderDelayedDelivery(batch, {
-    at: nowOrOverride(),
-    contextPercent: sample?.contextPercent ?? null,
-    selfState: buildSelfStateLine(sample),
-  });
-
-  for (const text of deliveries) {
-    try {
-      sendTrackedMessage(
-        pi,
-        {
-          customType: "heartbeat",
-          content: [{ type: "text" as const, text }],
-          display: true,
-          details: { [BRAID_INJECTED]: true, [BRAID_SOURCE]: "heartbeat/delayed" },
-        },
-        { delivery: "park", deliverAs: "steer" },
-        { type: "heartbeat", source: "heartbeat/delayed" },
-      );
-    } catch (err) {
-      log.warn(`[heartbeat] delayed whisper flush failed: ${err}`);
-    }
-  }
-}
-
-// SOP Formatting
-
-/** Format SOP (3-tier hierarchy) for whispering to agent */
-export function formatSOPForWhisper(episode: Episode): string {
-  const parts: string[] = [];
-
-  if (episode.strategicSOP) {
-    parts.push(`**Strategy**: ${episode.strategicSOP}`);
-  }
-
-  if (episode.functionalSOP && episode.functionalSOP.length > 0) {
-    const steps = episode.functionalSOP.map((step, i) => `${i + 1}. ${step}`).join("\n");
-    parts.push(`**Key Steps**:\n${steps}`);
-  }
-
-  if (episode.atomicSOP && episode.atomicSOP.length > 0) {
-    parts.push(`**Tools**: ${episode.atomicSOP.join(" -> ")}`);
-  }
-
-  return parts.length > 0 ? parts.join("\n\n") : `SOP for: ${episode.task.slice(0, 100)}`;
-}
-
-/**
- * Deliver the SOP coach whisper through the tracked channel.
- *
- * `ctx.whisper` is a type-only augmentation with no runtime implementation —
- * a whisper sent there silently never fires, and would bypass the per-source
- * flood cap, injection tracking, and the universal
- * `[braid-whisper - heartbeat]` envelope. `sendTrackedMessage` (the trunk)
- * is the delivery path; see `lib/utils/whisper-format.ts`.
- */
-export function sendSopCoachWhisper(pi: ExtensionAPI, message: string): void {
-  sendTrackedMessage(
-    pi,
-    {
-      customType: "heartbeat",
-      content: [{ type: "text" as const, text: message }],
-      display: true,
-    },
-    { delivery: "park", deliverAs: "steer" },
-    { type: "context", source: "heartbeat/sop-coach" },
-  );
-}
-
-// Whisper Batching
-// flushWhisperBuffer and the delayed-delivery renderer live in
-// ./whisper-batcher.ts. This file owns the buffer and the send channel; the
-// batcher owns the text, so the shipped delivery and the tested delivery are
-// the same function.
-import {
-  flushWhisperBuffer,
-  buildSelfStateLine,
-  renderDelayedDelivery,
-  type WhisperBufferEntry,
-  type WhisperFamily,
-} from "./whisper-batcher.js";
-import { getSelfStateSample } from "../../../lib/telemetry/context-heartbeat.js";
-import type { SelfStateSample } from "../../../lib/telemetry/context-heartbeat.js";
-
-// Tick Engine
-
-function tick(
-  pi: ExtensionAPI,
-  state: import("./types.js").HeartbeatState,
-  config: import("./types.js").HeartbeatConfig,
-  ctx: ExtensionContext,
-): void {
-  state.stats.totalTicks++;
-
-  // Real telemetry: collect live context/RSS/session metrics, append the
-  // JSONL heartbeat line, and feed recordTurnMetrics real values (not
-  // placeholder constants). Sink failures are non-fatal inside the
-  // telemetry module; the degradation feed below tolerates unavailable
-  // samples (zeros).
-  const telemetry = collectAndEmitContextHeartbeat(ctx, {
-    turnNumber: state.turnCount,
-    healthMode: getSessionHealth(ctx).mode,
-    source: "heartbeat",
-  });
-
-  // Tool outcome stats from the capped trajectory (real error accounting).
-  const trajectory = state.metaLearning.toolTracking.trajectory ?? [];
-  const trajectoryErrors = trajectory.reduce((n, t) => n + (t.success ? 0 : 1), 0);
-  let trailingErrors = 0;
-  for (let i = trajectory.length - 1; i >= 0; i--) {
-    if (trajectory[i].success) break;
-    trailingErrors++;
-  }
-
-  recordTurnMetrics(ctx, {
-    turnNumber: state.turnCount,
-    avgTurnDurationMs: telemetry.lastAssistantDurationMs ?? 0,
-    inputTokens: telemetry.inputTokens,
-    outputTokens: telemetry.outputTokens,
-    toolCalls: state.metaLearning.toolTracking.totalToolsUsed,
-    errors: trajectoryErrors,
-    errorRate: trajectory.length > 0 ? trajectoryErrors / trajectory.length : 0,
-    toolSuccessRate:
-      trajectory.length > 0
-        ? ((trajectory.length - trajectoryErrors) / trajectory.length) * 100
-        : 100,
-    consecutiveErrors: trailingErrors,
-    tokenUsage: { input: telemetry.inputTokens, output: telemetry.outputTokens },
-    memoryUsagePercent: captureSystemMetrics().memoryUsagePercent,
-  });
-
-  // sustained RSS growth advisory (ONE per boot, no spam)
-  // The ring + baseline + verdict come from the telemetry module above. A
-  // FULL 24-sample ring sitting entirely above 2x the boot baseline is the
-  // accumulator-growth signature; the latch (process-global, global-state.ts)
-  // guarantees at most one advisory per boot. Advisory: buffered heartbeat
-  // message, never a wake.
-  if (telemetry.rssSustainedGrowth && !getRssGrowthWhisperShown()) {
-    markRssGrowthWhisperShown();
-    const baseMb = ((telemetry.rssBaselineBytes ?? 0) / 1048576).toFixed(0);
-    const curBytes = telemetry.rssRing[telemetry.rssRing.length - 1] ?? 0;
-    const curMb = (curBytes / 1048576).toFixed(0);
-    const sid0 = getSessionIdSafe(ctx) ?? "anonymous";
-    bufferHeartbeatWhisper(
-      sid0,
-      `[memory] Sustained RSS growth: ${curMb}MB now vs ${baseMb}MB boot baseline ` +
-        `(>2x across ${RSS_RING_CAP} heartbeat samples). Unbounded in-memory accumulator ` +
-        `likely — investigate (context_inspect, /logs) before the next OOM. ` +
-        `This advisory fires once per boot.`,
-      "medium",
-      "heartbeat/rss-growth",
-    );
-    log.warn(
-      `[heartbeat] RSS sustained-growth advisory fired: ${(curBytes / 1048576).toFixed(0)}MB vs ${baseMb}MB baseline (${RSS_RING_CAP}-sample ring)`,
-    );
-  }
-
-  // armed-compaction visibility + usage-driven auto-arm
-  // A compaction armed by context_compress fires at the next turn boundary
-  // (turn_end) or at run settle. While it sits armed, live usage reads
-  // pre-compaction state — the pending state must stay visible in every
-  // heartbeat summary until it lands (a once-per-tier advisory went quiet
-  // exactly while nothing was landing), and usage sustained above the
-  // configured threshold must arm relief on its own: same pending queue,
-  // same boundary discipline (arming only queues; the compact still fires at
-  // a safe boundary, never mid-run). Best-effort: neither surface may break
-  // the tick.
-  try {
-    const pendingLine = formatPendingCompactionsLine(ctx);
-    if (pendingLine) {
-      bufferHeartbeatWhisper(
-        getSessionIdSafe(ctx) ?? "anonymous",
-        pendingLine,
-        "high",
-        "heartbeat/pending-compaction",
-      );
-    }
-  } catch (err) {
-    log.warn(`[heartbeat] pending-compaction advisory failed: ${err}`);
-  }
-  try {
-    maybeArmAutoCompaction(pi, ctx);
-  } catch (err) {
-    log.warn(`[heartbeat] context auto-arm check failed: ${err}`);
-  }
-
-  try {
-    eventBus.emit({
-      type: "heartbeat_tick",
-      turn: state.turnCount,
-      tickCount: state.stats.totalTicks,
-      timestamp: Date.now(),
-    });
-  } catch (err) {
-    log.warn(`[heartbeat] Could not emit tick event: ${err}`);
-  }
-
-  state.policyTurnCount++;
-
-  updateMetaLearning(state);
-
-  // Evaluate policies on each tick
-  if (state.policyEngineReady) {
-    const sessionId = getSessionIdSafe(ctx) ?? ctx.cwd ?? String(process.pid);
-    const engine = getPolicyEngine(sessionId);
-    if (engine) {
-      const policyCtx: PolicyContext = {
-        sessionId,
-        turnNumber: state.policyTurnCount,
-        toolStats: new Map(),
-        cwd: ctx.cwd ?? ".",
-        getContextUsage: () => ctx.getContextUsage(),
-      };
-      engine
-        .evaluate(policyCtx)
-        .then((fired) => {
-          if (fired.length > 0) {
-            log.info(`Policies fired: ${fired.map((p) => p.id).join(", ")}`);
-          }
-        })
-        .catch((err) => {
-          log.error("Policy evaluation error:", err);
-        });
-    }
-  }
-
-  // Build module context from heartbeat state. Modules call context.whisper()
-  // (not ctx.whisper?.()) to honor the flood cap: the whisperBuffer collects
-  // all module whispers; the tick handler flushes them via sendTrackedMessage.
-  const whisperBuffer: Array<{ message: string; priority: string }> = [];
-
-  // Per-tick AbortController for ESC propagation
-  // Create a fresh AbortController for this tick; modules receive it
-  // as context.abortSignal for cancellation-aware calls. On
-  // session_shutdown, the controller is aborted, cancelling any
-  // in-flight call instead of letting it run for its full timeout
-  // (10m default) after the session ends.
-  const tickController = new AbortController();
-  // The window is the calls this tick is the first to see. Modules read it
-  // during the activation pass below, then the next tick starts empty.
-  const callsSinceLastTick = (state.metaLearning.toolTracking.callsSinceLastTick ??= []);
-  const toolCallsSinceLastTick = callsSinceLastTick.slice();
-  callsSinceLastTick.length = 0;
-  const recentUserText =
-    state.recentUserText || getTurnStartPrompt(ctx).prompt || newestUserText(ctx);
-  const abortState = getExtensionState<{ controller: AbortController | null }>(
-    ctx,
-    "heartbeat-abort",
-    () => ({ controller: null }),
-  );
-  abortState.controller = tickController;
-
-  const moduleContext: ModuleContext = {
-    ctx,
-    abortSignal: tickController.signal,
-    turnCount: state.turnCount,
-    lastActivation: state.lastActivation,
-    sessionAge: state.turnCount,
-    toolCallsSinceLastTick,
-    recentUserText,
-    totalToolCalls: state.metaLearning.toolTracking.totalToolsUsed,
-    silentTurns:
-      state.stats.totalTicks > 0
-        ? Math.max(
-            0,
-            state.stats.totalTicks - (state.metaLearning.toolTracking.lastToolCallTurn || 0),
-          )
-        : 0,
-    metadata: {
-      toolFailures:
-        state.metaLearning.toolTracking.totalToolsUsed > 10
-          ? Math.max(0, Math.floor(state.metaLearning.toolTracking.totalToolsUsed * 0.15))
-          : 0,
-      decompositionDepth: 0,
-    },
-    whisper: (msg, opts) => {
-      whisperBuffer.push({ message: msg, priority: opts?.priority ?? "low" });
-    },
-  };
-
-  // Evaluate which modules should activate
-  const candidates: Array<{ module: CognitiveModule; priority: number; reg: any }> = [];
-
-  for (const [, reg] of state.modules) {
-    if (!reg.enabled) continue;
-    try {
-      if (reg.module.shouldActivate(moduleContext)) {
-        candidates.push({ module: reg.module, priority: reg.module.priority, reg });
-      }
-    } catch (err) {
-      log.error(`Module "${reg.module.name}" shouldActivate error:`, err);
-    }
-  }
-
-  // Whisper batching: moduleContext.whisper() is the API modules call; it
-  // pushes to whisperBuffer (declared above) instead of mutating ctx.
-  // Modules that still call ctx.whisper directly bypass the per-source flood
-  // cap; future module migrations should adopt context.whisper().
-
-  candidates
-    .sort((a, b) => b.priority - a.priority)
-    .slice(0, config.maxActivationsPerTick)
-    .forEach(async ({ module, reg }) => {
-      try {
-        await module.activate(moduleContext);
-        reg.activations++;
-        reg.lastActivated = state.turnCount;
-        state.lastActivation.set(module.name, state.turnCount);
-        state.stats.totalActivations++;
-        state.stats.activationsByModule[module.name] =
-          (state.stats.activationsByModule[module.name] ?? 0) + 1;
-
-        state.activationHistory.push({
-          tick: state.stats.totalTicks,
-          moduleName: module.name,
-          timestamp: Date.now(),
-          reason: "heartbeat",
-        });
-
-        if (state.activationHistory.length > 100) {
-          state.activationHistory.shift();
-        }
-
-        state.metaLearning.pendingSignals.set(module.name, state.turnCount);
-        state.metaLearning.activationSignalWindow.set(module.name, state.turnCount);
-
-        log.info(`Activated module "${module.name}" (priority ${module.priority.toFixed(1)})`);
-      } catch (err) {
-        log.error(`Module "${module.name}" activate error:`, err);
-      }
-    });
-
-  // Auto-checkpoint + auto-rollback
-  const sessionId = getSessionIdSafe(ctx) ?? ctx.cwd ?? String(process.pid);
-
-  // Consolidation Channel - fire-and-forget
-  processConsolidationTick(ctx).catch((err) => {
-    log.error("Consolidation tick error:", err);
-  });
-
-  heartbeatCheckpointTick(ctx, state.turnCount, sessionId, isDegraded(ctx))
-    .then((result) => {
-      if (result.checkpointCreated) {
-        log.info(`Auto-checkpoint created at turn ${state.turnCount}`);
-      }
-      if (result.rollbackPerformed) {
-        log.warn(`Auto-rollback performed: ${result.message}`);
-        whisperBuffer.push({
-          message: `Auto-rollback: ${result.message}`,
-          priority: "high",
-        });
-      }
-      if (result.rollbackSuppressed) {
-        // Test-debug guard: destructive rollback withheld on a
-        // test-runner-dominated error burst. Advice stays, action withheld —
-        // the agent hears the degradation signal without a conversation rewind.
-        log.warn(`Auto-rollback suppressed (test-debug loop): ${result.message}`);
-        whisperBuffer.push({
-          message:
-            `Degradation detected but the recent error burst is test-runner dominated — ` +
-            `auto-rollback withheld (failing tests are expected in TDD/gate triage). ` +
-            `If this is NOT an intentional test loop, run health_maintenance(action="check").`,
-          priority: "medium",
-        });
-      }
-    })
-    .catch((err) => {
-      log.error("Checkpoint tick error:", err);
-    })
-    .finally(() => {
-      // Flush via the proper tracked channel: the buffer is collected by
-      // moduleContext.whisper(). Modules that still call ctx.whisper directly
-      // (not yet migrated) go through the original sendTrackedMessage channel
-      // so they still get batched + flood-capped.
-      const sendFn = (msg: string, opts?: { category?: string; priority?: string }) => {
-        const sid = getSessionIdSafe(ctx) ?? "anonymous";
-        bufferHeartbeatWhisper(sid, msg, opts?.priority ?? "low", "heartbeat/whisper-batcher");
-      };
-      // Self-state (Refine-2): the tick summary carries the self-state
-      // line (fresh telemetry was collected at the top of this tick).
-      flushWhisperBuffer(whisperBuffer, sendFn, buildSelfStateLine(getSelfStateSample(ctx)));
-    });
-}
-
-// Extension
 
 export default function heartbeatExtension(pi: ExtensionAPI) {
   const config = { ...DEFAULT_CONFIG };
@@ -878,201 +367,12 @@ export default function heartbeatExtension(pi: ExtensionAPI) {
   // Event: turn_start - inject relevant SOPs from past episodes
 
   pi.on("turn_start", async (_event: any, ctx: ExtensionContext) => {
-    try {
-      const memState = getMemoryState(ctx);
-      if (memState && memState.episodes) {
-        // The turn's user text is not on the event; consult the prompt
-        // captured at before_agent_start, falling back to the live branch.
-        const userText = getTurnStartPrompt(ctx).prompt || newestUserText(ctx);
-        if (userText.length > 5) {
-          try {
-            const sopState = getExtensionState(ctx, "sop-suggestion", () => ({
-              suggestedEpisodeIds: new Set<string>(),
-            }));
-            // Derive project ID from cwd (last 2 path components)
-            const cwdParts = (ctx.cwd ?? "").replace(/\\/g, "/").split("/").filter(Boolean);
-            const currentProject =
-              cwdParts.length >= 2 ? cwdParts.slice(-2).join("/") : (ctx.cwd ?? "unknown");
-
-            injectSopSuggestions(
-              pi,
-              ctx,
-              userText,
-              memState.episodes,
-              sopState.suggestedEpisodeIds,
-              currentProject,
-            );
-          } catch {
-            // Non-fatal: basic suggestion without dedup
-            const cwdParts = (ctx.cwd ?? "").replace(/\\/g, "/").split("/").filter(Boolean);
-            const currentProject =
-              cwdParts.length >= 2 ? cwdParts.slice(-2).join("/") : (ctx.cwd ?? "unknown");
-            injectSopSuggestions(pi, ctx, userText, memState.episodes, undefined, currentProject);
-          }
-        }
-      }
-    } catch (err) {
-      log.debug(`SOP suggestion skipped: ${(err as Error).message}`);
-    }
+    await injectRelevantSopSuggestions(pi, ctx);
   });
 
   // Event: agent_end
 
-  pi.on(AGENT_END, async (_event: any, ctx: ExtensionContext) => {
-    const state = getState(ctx);
-    // agent_end carries only `messages`; the run outcome is the final
-    // assistant message's stopReason, classified the way pi classifies its
-    // own activity outcome (agent-session _dispatchTurnEndBoundary).
-    const messages = Array.isArray(_event?.messages) ? _event.messages : [];
-    const lastAssistant = [...messages].reverse().find((m: any) => m?.role === "assistant");
-    const outcome =
-      lastAssistant?.stopReason === "aborted"
-        ? "aborted"
-        : lastAssistant?.stopReason === "error"
-          ? "error"
-          : "completed";
-    log.info(
-      `Session ended. Ticks: ${state.stats.totalTicks}, ` +
-        `Activations: ${state.stats.totalActivations}, ` +
-        `Tools: ${state.metaLearning.toolTracking.totalToolsUsed}, ` +
-        `Outcome: ${outcome}`,
-    );
-    for (const [name, count] of Object.entries(state.stats.activationsByModule)) {
-      log.info(`  ${name}: ${count} activations`);
-    }
-
-    try {
-      const memState = getMemoryState(ctx);
-      if (memState) {
-        // agent_end carries no task descriptor; the sentinel is the fallback
-        // the write gate and the recall filter already expect.
-        const taskDesc = "session_outcome";
-        const success = outcome === "completed";
-
-        // Use enriched trajectory from tool_end tracking (has success/failure data)
-        // Fall back to activation history if tool_end wasn't available
-        const enrichedTrajectory = state.metaLearning.toolTracking.trajectory ?? [];
-        const trajectory: TrajectoryEntry[] =
-          enrichedTrajectory.length > 0
-            ? enrichedTrajectory.map((t: any) => ({
-                toolName: t.toolName,
-                success: t.success,
-              }))
-            : state.activationHistory
-                .filter((h) => h.moduleName === "tool_call" || h.reason === "tool")
-                .map((h) => ({ toolName: h.moduleName, success: true }));
-
-        // Extract SOP from the trajectory (uses LLM pattern detection when ctx available)
-        const sop = await extractSOP({
-          task: taskDesc,
-          trajectory,
-          solution: `Ticks:${state.stats.totalTicks} Tools:${state.metaLearning.toolTracking.totalToolsUsed}`,
-          outcome: success ? "success" : "partial",
-          ctx,
-        });
-
-        // Review-before-write quality gate (hasSignal tripwire + settings
-        // toggle + cooldown) decides "is this episode worth writing?" before
-        // addEpisode on this sender. The shared hasSignal suppressor lives in
-        // lib/memory/write-quality.ts; the config is read fresh each event
-        // (settings-over-env via braid-settings.ts). Cooldown state is owned
-        // at module scope so back-to-back session ends never thrash. With the
-        // toggle OFF only the literal "session_outcome" sentinel kill applies.
-        const writeGate = getMemoryWriteGateConfig();
-        if (shouldWriteOutcomeEpisode(writeGate, taskDesc, sop.strategicSOP, _lastOutcomeWriteAt)) {
-          if (writeGate.enabled) _lastOutcomeWriteAt = Date.now(); // gated writes only
-          addEpisode(
-            memState,
-            taskDesc,
-            sop.strategicSOP,
-            success ? "success" : "partial",
-            sop.atomicSOP,
-            ["session", "outcome", success ? "success" : "partial"],
-            deriveProject(ctx), // project
-            sop.strategicSOP,
-            sop.functionalSOP,
-            sop.atomicSOP,
-          );
-          log.info(
-            `[heartbeat] Outcome episode recorded: ${success ? "success" : "partial"} ` +
-              `(SOP: ${sop.functionalSOP.length} steps, ${sop.atomicSOP.length} tools)`,
-          );
-        } else {
-          log.debug(
-            `[heartbeat] Outcome episode skipped by write-quality gate ` +
-              `(task=${JSON.stringify(taskDesc)})`,
-          );
-        }
-
-        if (success) {
-          // Layer 6: gate consolidation on session health.
-          // When the LLM provider is unavailable (balance, auth) or the
-          // session is degraded, the consolidation pipeline is a 402
-          // waiting to happen. Score the candidate (so it persists) but
-          // skip execution; the SessionHealthState tracks this so the
-          // next healthy session drains the queue.
-          const health = getSessionHealth(ctx);
-          if (health.mode === "balance" || health.mode === "auth" || health.mode === "degraded") {
-            // Counts consolidation skips per health mode; without it, a
-            // latched auth mode runs for minutes with zero visibility.
-            recordConsolidationSkip(ctx, health.mode);
-            log.warn(
-              `[heartbeat] Skipping consolidation: session health is ${health.mode} ` +
-                `(consecutive errors: ${health.consecutiveErrors})`,
-            );
-            // Still record the episode - we want the history even when we can't act on it.
-            // The episode will surface in the next healthy session via retrieveEpisodes().
-          } else if (health.mode === "context_overflow") {
-            // Health-gate exception: a context_window error latches
-            // context_overflow and this gate then blocks every shrink that
-            // could fix it — the consolidation pipeline (an LLM call)
-            // is indeed a 402/413 waiting to happen in this mode, but the
-            // emergency offloader is NOT an LLM pipeline: it is a
-            // deterministic, lossless size-driven shrink (largest toolResults
-            // → disk + stubs). Run it here so the session actually shrinks
-            // while the mode is latched; consolidation itself stays skipped.
-            const runner = getContextEmergencyOffloadRunner();
-            if (runner) {
-              try {
-                const offload = await runner(ctx, "heartbeat-gate");
-                if (offload.offloaded > 0) {
-                  log.warn(
-                    `[heartbeat] context_overflow: emergency offload freed ` +
-                      `${offload.charsSaved} chars (${offload.offloaded} oversized ` +
-                      `toolResult(s) stubbed); consolidation stays skipped in this mode`,
-                  );
-                }
-              } catch (err) {
-                log.warn(`[heartbeat] context_overflow emergency offload failed: ${err}`);
-              }
-            }
-            recordConsolidationSkip(ctx, "context_overflow");
-          } else {
-            try {
-              const result = await executeConsolidation({
-                id: `ep-${Date.now()}`,
-                task: taskDesc,
-                outcome: "success",
-                strategicSOP: sop.strategicSOP,
-                functionalSOP: sop.functionalSOP,
-                toolSequence: sop.atomicSOP,
-              });
-              if (result) {
-                log.info(
-                  `[heartbeat] Consolidation candidate enqueued ` +
-                    `(score=${result.consolidationScore.toFixed(2)})`,
-                );
-              }
-            } catch (err) {
-              log.warn(`[heartbeat] Could not score consolidation candidate: ${err}`);
-            }
-          }
-        }
-      }
-    } catch (err) {
-      log.warn(`[heartbeat] Could not record outcome episode: ${err}`);
-    }
-  });
+  pi.on(AGENT_END, handleAgentEnd);
 
   // Event: session_shutdown
 
@@ -1086,7 +386,7 @@ export default function heartbeatExtension(pi: ExtensionAPI) {
     if (shutdownSid && shutdownSid !== "?") cleanupSession(shutdownSid);
     cleanupSession(ctx.cwd);
     const sid = getSessionIdSafe(ctx) ?? "anonymous";
-    _heartbeatWhisperBuffer.delete(sid);
+    clearDelayedWhispers(sid);
     // Abort any in-flight heartbeat LLM calls (ESC for background tasks)
     const abortCtl = getExtensionState<{ controller: AbortController | null }>(
       ctx,
