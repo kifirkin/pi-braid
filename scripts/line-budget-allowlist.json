@@ -80,7 +80,6 @@
   "packages/providers/virtual-router.ts": 651,
   "packages/telegram/src/lib/decision-buttons.ts": 665,
   "packages/telegram/src/lib/format.ts": 822,
-  "packages/telegram/src/lib/inbound-poller.ts": 1948,
   "packages/telegram/src/lib/notify/live-update.ts": 1147,
   "packages/telegram/src/lib/notify/outbound.ts": 581,
   "packages/telegram/src/lib/pause-control.ts": 619,
