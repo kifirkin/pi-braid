@@ -75,6 +75,11 @@ fresher than `braid.providers.probeFreshnessMs`.
 suffixes (`_P0` through `_P9`) add rotation keys, and the bare variable is used when no numbered
 key exists.
 
+A route whose provider another extension owns (for example `commandcode`, served by
+`pi-commandcode-provider`) cannot have its auth re-pointed at the ring. When only a numbered key
+(`<PREFIX>_P0`...) is exported, the first one present is copied into the bare `<PREFIX>` variable
+at load, so that provider's own key lookup finds it; a bare value already set is never overwritten.
+
 ## Limits
 
 - It is not a proxy or a gateway you can point other tools at: it plugs into pi's model registry.

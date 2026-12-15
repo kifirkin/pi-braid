@@ -655,6 +655,32 @@
         "virtual-router.ts": "f5865b8035b76a86c62211974052f4769717e428cb5a2f3774a22714ba97d611"
       }
     },
+    "pi-braid-providers@1.1.5": {
+      "released_from": "09d08b75ec9b62fbd9ecc84d41de1bbfc71799fb",
+      "source": "tree",
+      "files": {
+        "LICENSE": "691e05e7479b039c6b35954e7c58cb26199a27397f1879d25ccfb36bce16f912",
+        "README.md": "e1e0593a24699a5d927976dff21311fee0621d9564c2c4921ed828bcc48544a5",
+        "failure-translation.ts": "f000b00ce160acbb1799261dd342b01fc60525702d9421d0d200867f0a9020e5",
+        "foreign-route-key.ts": "e288784e1d34c546ed10c40e30c0b8924716dc18e63ed867ba53592f24378c8d",
+        "index.ts": "0f28b78536de7f06bd228109db6f199851ce6978989728ed2eb7a785c5a5a686",
+        "key-ring.ts": "309155d539b3d8a68206483c8fc88a4571783effa2eb0d1036a9cfddb4a62bf7",
+        "log.ts": "290d3537ae9889126b8dd8fab3fdbd63ba67311317cd8676791ddf76582a07cb",
+        "outage-watch.ts": "e611b88cd267df9e0522aadc626ce5b0afa308142bf64284fc9325dabf134a52",
+        "package.json": "20179cc24deab36c796bd01d0043c305dc37fd54344919dbbf69b947ef31344c",
+        "presend-guard.ts": "6557004999345c49e79fa358a407645e6bd4f5a37ac6caaca6d5d944b5db0e29",
+        "probe.ts": "bb231a4b8e57c4d490d3de1445691ffd44aae624483e724b84a834df01f49af6",
+        "ring-health.ts": "bccfa479f03d525f88c85b9643e366a478531eaf9ec5fbf45f893789ba0e3502",
+        "ring-lifecycle.ts": "72218a2932eb5b33e5b404d6778fbf845d33377a759a819b1cf86abd6308b575",
+        "ring-provider.ts": "12e18efca67b6aa649b6caa7b64542fc0603901e4fb4ba2beb4bb753240a208d",
+        "rotation-census.ts": "234d9e35b5c34ebfbe624a81e34c026561b76fa83dda54ef0c71be73587a66c3",
+        "route-state.ts": "be933ec994a2d4eada57669b722f0084302fc5a2c2bfee94d5dc4245caa0ec82",
+        "state-paths.ts": "26a80286260d498ffd65c081e185981218c95ba66596827bd72de5cdceff73f5",
+        "venice-catalog.ts": "5d6ac1703537d37df41ae1e8a99e838ac73b5a10f18f14651c72988cad6f448b",
+        "venice-direct.ts": "406abda1892abe50911fbd454a235996e62eebb0901ba4df8b6be213af6c2915",
+        "virtual-router.ts": "f5865b8035b76a86c62211974052f4769717e428cb5a2f3774a22714ba97d611"
+      }
+    },
     "pi-braid-skills@0.2.10": {
       "released_from": "dbead6d4cb8f4c0363409e201ac4dfc724f34f6e",
       "source": "tree",

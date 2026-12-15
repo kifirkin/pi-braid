@@ -51,6 +51,7 @@ import {
 import { loadVeniceCatalog } from "./venice-catalog.js";
 import type { ChatModelConfig } from "./venice-catalog.js";
 import { keyRingAuth, withKeyRingAuth } from "./ring-provider";
+import { bridgeForeignRouteKey } from "./foreign-route-key";
 import {
   buildContextWindowIndex,
   readPresendPolicy,
@@ -813,6 +814,18 @@ export default async function (pi: ExtensionAPI) {
           `definition has no api-key auth to back with the ring (prefix ` +
           `${route.keys})`,
       );
+    } else {
+      // Another extension owns this provider (not one pi-ai ships, not one this
+      // package builds), so its auth cannot be re-pointed at the ring. Bridge
+      // the ring's first numbered key into the bare variable such a provider
+      // reads: the owner's `<PREFIX>_P0` export then works the same way for
+      // every route.
+      if (bridgeForeignRouteKey(route.keys)) {
+        ringProviderDiagnostics.push(
+          `route "${route.provider}" is served by another extension; ` +
+            `${route.keys} set from ${route.keys}_P0 for its auth`,
+        );
+      }
     }
     registerRoute({
       providerId: route.provider,
