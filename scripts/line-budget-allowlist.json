@@ -40,7 +40,6 @@
   "packages/core/src/extensions/memory/three-memory-stores/episodes.ts": 597,
   "packages/core/src/extensions/memory/three-memory-stores/index.ts": 576,
   "packages/core/src/extensions/scheduling/timer/wake-retry.ts": 1070,
-  "packages/core/src/extensions/self/watchdog/engine.ts": 1274,
   "packages/core/src/extensions/self/watchdog/index.ts": 589,
   "packages/core/src/lib/ai/critic-registry.ts": 754,
   "packages/core/src/lib/ai/llm-call.ts": 1154,
