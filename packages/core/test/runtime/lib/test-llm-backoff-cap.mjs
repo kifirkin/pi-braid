@@ -37,6 +37,8 @@ const ROOT = join(__dirname, "..", "..", "..");
 
 // ── Import the COMPILED module from dist/ ───────────────────────────────────
 const distPath = join(ROOT, "dist", "lib", "ai", "llm-call.js");
+const distCorePath = join(ROOT, "dist", "lib", "ai", "llm-call-core.js");
+const distRetryPath = join(ROOT, "dist", "lib", "ai", "llm-call-retry.js");
 const { callLlm, __setCompleteSimpleForTest } = await import(distPath);
 const { clearLogBuffer, getLogBuffer } = await import(
   join(ROOT, "dist", "lib", "core", "logger.js")
@@ -172,12 +174,13 @@ await test("retry ladder: every backoff sleep across a 15-attempt ladder stays <
 });
 
 await test("source check: the compiled retry sites clamp the computed delay to MAX_RETRY_BACKOFF_MS", async () => {
-  const src = await readFile(distPath, "utf8");
+  const retrySrc = await readFile(distRetryPath, "utf8");
   assert.match(
-    src,
+    retrySrc,
     /MAX_RETRY_BACKOFF_MS\s*=\s*120_?000/,
-    "MAX_RETRY_BACKOFF_MS = 120_000 must be declared in the compiled module",
+    "MAX_RETRY_BACKOFF_MS = 120_000 must be declared in the compiled retry module",
   );
+  const src = await readFile(distCorePath, "utf8");
   const clamps = [...src.matchAll(/Math\.min\(backoffDelay\(attempt\),\s*MAX_RETRY_BACKOFF_MS\)/g)];
   assert.ok(
     clamps.length >= 2,

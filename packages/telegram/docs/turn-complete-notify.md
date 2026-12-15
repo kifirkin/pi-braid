@@ -99,8 +99,8 @@ package because:
   on core's dist being freshly built - fragile under the "no package-lock diff"
   gate. Avoided.
 - The crafting LLM call reuses "our systems": `completeSimple` from
-  `@earendil-works/pi-ai/compat` (the exact path core's llm-call.ts wraps at
-  llm-call.ts:50) + `ctx.modelRegistry` for model + key-ring key.
+  `@earendil-works/pi-ai/compat` (the exact path core's llm-call-dispatch.ts
+  wraps at llm-call-dispatch.ts:20) + `ctx.modelRegistry` for model + key-ring key.
 
 ## Forbidden-files check
 
