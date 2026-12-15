@@ -11,15 +11,18 @@ prefix was redundant - it's just the memory subsystem, mirrored by the
 
 ## Files
 
-| File               | Purpose                                                                                                                                                      |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `index.ts`         | Public API and type exports. `getCognitiveMemory()` factory.                                                                                                 |
-| `types.ts`         | `Episode`, `CognitiveMemoryEntry`, etc.                                                                                                                      |
-| `constants.ts`     | Tunable constants (consolidation interval, max entries, etc.).                                                                                               |
-| `storage.ts`       | JSON persistence to `~/.pi/agent/braid/memory/`.                                                                                                             |
-| `utils.ts`         | Jaccard similarity, auto-tagging, ID generation.                                                                                                             |
-| `write-quality.ts` | Review-before-write gate: pure per-site decision predicate (L0/L1/L2, no LLM calls).                                                                         |
-| `write-log.ts`     | Append-only per-decision log (`write-log.jsonl`): the gate's measurement hook. Read side: `scripts/memory-write-log-metrics.mjs` (`npm run memory:metrics`). |
+| File                       | Purpose                                                                                                                                                      |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `index.ts`                 | Public API and type exports, process-global `getCognitiveMemory()` factory.                                                                                  |
+| `cognitive-memory-base.ts` | `CognitiveMemoryBase`: store fields, lookup/timestamp/removal/persist helpers, cross-project conflict lookup.                                                |
+| `cognitive-memory-core.ts` | `CognitiveMemoryCore`: query tokenizer, `store` and `recall`.                                                                                                |
+| `cognitive-memory.ts`      | `CognitiveMemory`: read accessors, links, deletion, expiration, consolidation entry points, statistics.                                                      |
+| `types.ts`                 | `Episode`, `CognitiveMemoryEntry`, etc.                                                                                                                      |
+| `constants.ts`             | Tunable constants (consolidation interval, max entries, etc.).                                                                                               |
+| `storage.ts`               | JSON persistence to `~/.pi/agent/braid/memory/`.                                                                                                             |
+| `utils.ts`                 | Jaccard similarity, auto-tagging, ID generation.                                                                                                             |
+| `write-quality.ts`         | Review-before-write gate: pure per-site decision predicate (L0/L1/L2, no LLM calls).                                                                         |
+| `write-log.ts`             | Append-only per-decision log (`write-log.jsonl`): the gate's measurement hook. Read side: `scripts/memory-write-log-metrics.mjs` (`npm run memory:metrics`). |
 
 ## Relationship to other layers
 
