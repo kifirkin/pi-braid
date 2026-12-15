@@ -148,7 +148,7 @@ fact goes.
    delivers a message through `sendTrackedMessage`
    (`src/extensions/enforcement/whisper.ts:119`), whose durable trace is the
    `braid_injection` session entry the tracker appends
-   (`src/lib/utils/injection-tracker.ts:281`): a log of what entered the
+   (`src/lib/utils/injection-tracker-track.ts:65`): a log of what entered the
    context, not a state field. Only a critical whisper reaches the bus, as an
    `enforcement_violation` notification (`whisper.ts:83-85`), and that emission
    records nothing.
