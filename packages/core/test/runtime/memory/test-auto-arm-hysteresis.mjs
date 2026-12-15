@@ -1,11 +1,12 @@
 /**
  * The usage-driven auto-arm is gated on growth since its last fire.
  *
- * An auto slide keeps the recent HALF of the branch. On a session whose recent
- * half carries the meter by itself, usage reads just under its pre-cut value
- * one tick after the fire, so a gate that compares against the threshold alone
- * fires again, and again: one session fired four slides in 47 minutes, each
- * dropping about half a branch that never fell below the 60% arm threshold.
+ * An auto slide keeps the newest branch tail whose estimated tokens fit 25% of
+ * the resolved window, floor MIN_KEEP (10) entries. A branch whose kept tail
+ * alone carries the meter is still above the arm threshold right after the cut,
+ * so a gate that compares against the threshold alone fires again, and again:
+ * one session fired four slides in 47 minutes, each dropping a branch that
+ * never fell below the 60% arm threshold.
  *
  * Pinned here:
  *   1. A reading held after a fire does not re-arm, however many ticks it is
@@ -63,13 +64,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ── The planted branch ──────────────────────────────────────────────────────
 
 const WINDOW = 200_000;
-// 20 cheap entries (~1% of the window) followed by 20 fat ones (65%). An auto
-// slide keeps the recent half, so the cut removes the cheap head and nothing
-// else: 66.0% before the fire, 65.0% after it.
+// 20 cheap entries (~1% of the window) followed by 12 fat ones (78%). The
+// auto keep budget is 25% of the window (50k tokens) but the MIN_KEEP floor of
+// 10 entries forces the 10 newest fat entries (65k tokens) to stay, so the cut
+// removes the cheap head and 2 fat entries: 79.0% before the fire, 65.0% after.
 const CHEAP_ENTRIES = 20;
 const CHEAP_TOKENS = 100;
-const FAT_ENTRIES = 20;
-const FAT_TOKENS = 6_500;
+const FAT_ENTRIES = 12;
+const FAT_TOKENS = 13_000;
 
 /**
  * The text that makes ONE message entry cost exactly `tokens`. The meter prices
@@ -216,18 +218,18 @@ test("a reading held after the fire arms one slide and then withholds the arm", 
   const world = makeWorld();
   const { pi, ctx, branch, reading } = world;
 
-  assert.equal(reading().toFixed(1), "66.0", "planted reading before the fire: 132,000 of 200,000 tokens");
+  assert.equal(reading().toFixed(1), "79.0", "planted reading before the fire: 158,000 of 200,000 tokens");
 
   await fireOnce(world);
   assert.equal(
     reading().toFixed(1),
     "65.0",
-    "the cut removed the cheap head only: the reading is still above the 60% arm threshold",
+    "the MIN_KEEP floor kept the 10 fat entries: the reading is still above the 60% arm threshold",
   );
   assert.equal(
     branch.length,
-    21,
-    "20 kept entries plus the slide's own audit record (1 above the kept span)",
+    11,
+    "10 kept entries plus the slide's own audit record (1 above the kept span)",
   );
 
   for (const tick of [1, 2, 3]) {
@@ -254,7 +256,7 @@ test("the refusal names the reading now and the reading at the last fire", async
   assert.equal(held.armed, false);
   assert.match(
     held.reason,
-    /^cooling-down \(65\.0% now vs 66\.0% at the last fire; needs \+\d+pp or \+20 entries since the cut\)$/,
+    /^cooling-down \(65\.0% now vs 79\.0% at the last fire; needs \+\d+pp or \+22 entries since the cut\)$/,
     `the reason must carry both readings and the bar it is measured against (got: ${held.reason})`,
   );
 });
@@ -266,7 +268,7 @@ test("regrowing what the cut dropped re-opens the arm and the reason says why", 
   const { pi, ctx, branch, reading } = world;
 
   await fireOnce(world);
-  assert.equal(branch.length, 21);
+  assert.equal(branch.length, 11);
 
   // The meter barely moves: 24 cheap entries add 1.2pp, well under the margin.
   // Only the branch has regrown what the cut dropped.
@@ -289,12 +291,77 @@ test("regrowing what the cut dropped re-opens the arm and the reason says why", 
   assert.equal(second.armed, true, "the branch regrew more than the last cut dropped");
   assert.match(
     second.reason,
-    /branch grew 25 entries since the last cut dropped 20/,
+    /branch grew 25 entries since the last cut dropped 22/,
     `the arm's reason must name the growth that repaid the last fire (got: ${second.reason})`,
   );
 });
 
-// ── 4. The explicit tool path is not gated ──────────────────────────────────
+// ── 4. The keep window is token-budgeted ───────────────────────────────────
+
+/** Estimated tokens kept by the newest `keep` message entries. */
+function keptMessageTokens(branch, keep) {
+  return estimateMessagesTokens(
+    branch.slice(branch.length - keep).map((entry) => entry.message),
+  );
+}
+
+test("a fat tail keeps only what fits the 25% token budget, not half the branch", () => {
+  const WINDOW = 1_000_000;
+  const budget = (WINDOW * 25) / 100; // 250k tokens
+  const branch = [];
+  const tiny = "t".repeat(4); // 1 token each
+  for (let i = 0; i < 300; i++) branch.push(messageEntry(`tiny-${i}`, tiny, "user"));
+  const fat = "x".repeat(50_000); // 12,500 tokens each
+  for (let i = 0; i < 40; i++) branch.push(messageEntry(`fat-${i}`, fat, "assistant"));
+
+  const keep = compressMod.resolveAutoSlideKeep(branch, WINDOW);
+  assert.equal(branch.length, 340);
+  assert.equal(keep, 20, "exactly 20 of the 12.5k-token fat entries fit the 250k budget");
+  assert.ok(
+    keep < Math.ceil(branch.length / 2),
+    `the token budget must beat the half-branch rule (got keep ${keep})`,
+  );
+  const keptTokens = keptMessageTokens(branch, keep);
+  assert.ok(keptTokens <= budget, `kept estimate ${keptTokens} must stay within the 250k budget`);
+});
+
+test("a branch of small entries keeps a larger window but stays inside the budget", () => {
+  const WINDOW = 1_000_000;
+  const budget = (WINDOW * 25) / 100; // 250k tokens
+  const branch = [];
+  const small = "s".repeat(400); // 100 tokens each
+  for (let i = 0; i < 4_000; i++) branch.push(messageEntry(`small-${i}`, small, "user"));
+
+  const keep = compressMod.resolveAutoSlideKeep(branch, WINDOW);
+  assert.equal(keep, 2_500, "2,500 entries of 100 tokens fill the 250k budget");
+  assert.ok(keep > 20, "small entries keep a far larger window than a fat tail on the same window");
+  assert.ok(keep < branch.length, "the budget must still drop entries");
+  const keptTokens = keptMessageTokens(branch, keep);
+  assert.ok(keptTokens <= budget, `kept estimate ${keptTokens} must stay within the 250k budget`);
+});
+
+test("a branch that fits the budget falls back to half so the slide still arms", () => {
+  const WINDOW = 1_000_000;
+  const branch = [];
+  for (let i = 0; i < 40; i++) branch.push(messageEntry(`tiny-${i}`, "t".repeat(4), "user"));
+
+  const keep = compressMod.resolveAutoSlideKeep(branch, WINDOW);
+  assert.equal(keep, 20, "the whole branch fits 250k -> the old half-branch keep applies");
+  assert.ok(keep < branch.length, "the fallback still leaves entries to drop so arming is not lost");
+});
+
+test("the keep window never drops below MIN_KEEP entries", () => {
+  const WINDOW = 200_000;
+  const branch = [];
+  for (let i = 0; i < 30; i++) {
+    branch.push(messageEntry(`huge-${i}`, "x".repeat(400_000), "assistant")); // 100k tokens each
+  }
+
+  const keep = compressMod.resolveAutoSlideKeep(branch, WINDOW);
+  assert.equal(keep, 10, "the 50k budget admits no entry, but MIN_KEEP keeps 10");
+});
+
+// ── 5. The explicit tool path is not gated ──────────────────────────────────
 
 test("an explicit slide still arms while the auto-arm is cooling down", async () => {
   const world = makeWorld();
