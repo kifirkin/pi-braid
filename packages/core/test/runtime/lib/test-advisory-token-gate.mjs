@@ -102,10 +102,21 @@ function test(name, fn) {
 
 // ── A. Source scan: gates reference token constants, never bare literals ────
 
-const lifecycleSrc = readFileSync(
-  join(SRC, "extensions/memory/context-lifecycle/index.ts"),
-  "utf-8",
-);
+// The advisory gate spans the lifecycle modules: proposal-gate.ts owns the
+// gate constants and comparisons, actions.ts owns the compact-nudge wording
+// ladder, before-agent-start.ts owns the tick's token arms.
+const LIFECYCLE_FILES = [
+  "index.ts",
+  "actions.ts",
+  "before-agent-start.ts",
+  "proposal-gate.ts",
+  "proposals-tool.ts",
+  "tick-merge.ts",
+  "tool-call-handler.ts",
+];
+const lifecycleSrc = LIFECYCLE_FILES.map((file) =>
+  readFileSync(join(SRC, "extensions/memory/context-lifecycle", file), "utf-8"),
+).join("\n");
 const thresholdsSrc = readFileSync(join(SRC, "lib/detection/context-thresholds.ts"), "utf-8");
 const analysisSrc = readFileSync(
   join(SRC, "extensions/memory/context-manager/analysis.ts"),
@@ -143,8 +154,13 @@ await test("A2. lifecycle gate constants bind to token constants (no restated li
   );
   assert.match(
     lifecycleSrc,
-    /import \{[^}]*USAGE_TOKENS_CRITICAL[^}]*USAGE_TOKENS_ESCALATE[^}]*\} from "\.\.\/\.\.\/\.\.\/lib\/detection\/context-thresholds\.js";/,
-    "token constants imported from the single owner",
+    /import \{[^}]*USAGE_TOKENS_CRITICAL[^}]*\} from "\.\.\/\.\.\/\.\.\/lib\/detection\/context-thresholds\.js";/,
+    "USAGE_TOKENS_CRITICAL imported from the single owner",
+  );
+  assert.match(
+    lifecycleSrc,
+    /import \{[^}]*USAGE_TOKENS_ESCALATE[^}]*\} from "\.\.\/\.\.\/\.\.\/lib\/detection\/context-thresholds\.js";/,
+    "USAGE_TOKENS_ESCALATE imported from the single owner",
   );
   // No restated token literals in the gate block (the single-owner ban).
   assert.doesNotMatch(

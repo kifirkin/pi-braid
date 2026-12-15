@@ -50,6 +50,12 @@ const SRC = join(ROOT, "src");
 /** The advisory surface this change owns. */
 const SURFACE = [
   "extensions/memory/context-lifecycle/index.ts",
+  "extensions/memory/context-lifecycle/actions.ts",
+  "extensions/memory/context-lifecycle/before-agent-start.ts",
+  "extensions/memory/context-lifecycle/proposal-gate.ts",
+  "extensions/memory/context-lifecycle/proposals-tool.ts",
+  "extensions/memory/context-lifecycle/tick-merge.ts",
+  "extensions/memory/context-lifecycle/tool-call-handler.ts",
   "extensions/memory/context-lifecycle/state.ts",
   "extensions/memory/context-lifecycle/policy-engine.ts",
   "extensions/memory/context-lifecycle/signal-detector.ts",

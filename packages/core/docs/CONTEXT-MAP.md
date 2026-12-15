@@ -100,8 +100,8 @@ by the tool that produced it.
    Write it once with `pi.appendEntry` and reconstruct it from
    `sessionManager.getBranch()` at `session_start`. Example: context-lifecycle
    snapshots are appended under their custom type
-   (`src/extensions/memory/context-lifecycle/index.ts:324`) and read back by
-   walking the branch (`context-lifecycle/index.ts:971`). Counter-example: the
+   (`src/extensions/memory/context-lifecycle/actions.ts:158`) and read back by
+   walking the branch (`context-lifecycle/helpers.ts:99`). Counter-example: the
    worker registry is cross-session by nature, so it lives in a per-project
    file under braid home (`src/lib/orchestrator/workers.ts:11`) - a successor
    session must read it after the writing session is gone.

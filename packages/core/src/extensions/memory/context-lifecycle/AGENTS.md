@@ -9,14 +9,20 @@ in cognitive-memory theory.
 
 ## Architecture
 
-| File                 | Purpose                                                                     |
-| -------------------- | --------------------------------------------------------------------------- |
-| `index.ts`           | Extension entry point; registers event listeners and proposal handler       |
-| `state.ts`           | Session-scoped state (proposals, decisions, history)                        |
-| `types.ts`           | Type definitions for proposals, policies, signals                           |
-| `policy-engine.ts`   | Evaluates a proposal against active policies (token budget, cooldown, etc.) |
-| `signal-detector.ts` | Detects when the agent is approaching context limits from session content   |
-| `helpers.ts`         | Shared utilities                                                            |
+| File                    | Purpose                                                                                            |
+| ----------------------- | -------------------------------------------------------------------------------------------------- |
+| `index.ts`              | Extension entry point; registers session listeners and wires the tick, tool_call handler, and tool |
+| `before-agent-start.ts` | The R-CCAM tick: re-entrancy guard, escalation accounting, signal detection, policy evaluation     |
+| `proposal-gate.ts`      | Proposal real-need gate, same-suggestion dedupe, rate caps, phase-boundary auto-tag / enforcement  |
+| `actions.ts`            | Compact-nudge wording ladder, escalation auto-compaction, snapshot/nudge actions                   |
+| `tick-merge.ts`         | One whisper envelope per tick: ordering, merging, emitting the proposal entry                      |
+| `tool-call-handler.ts`  | `tool_call` listener: task-boundary signals, escalation resets, finalize navigate-back suggestion  |
+| `proposals-tool.ts`     | The `context_proposals` tool (list, approve, reject, snapshots, stats)                             |
+| `state.ts`              | Session-scoped state (proposals, decisions, history)                                               |
+| `types.ts`              | Type definitions for proposals, policies, signals                                                  |
+| `policy-engine.ts`      | Evaluates a proposal against active policies (token budget, cooldown, etc.)                        |
+| `signal-detector.ts`    | Detects when the agent is approaching context limits from session content                          |
+| `helpers.ts`            | Shared utilities                                                                                   |
 
 ## What it does
 

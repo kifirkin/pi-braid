@@ -66,7 +66,7 @@ Operator-initiated manual compaction (`/compact`, RPC) with a message queued mid
 | Path                                  | File                                               | Cancels tags?           |
 | ------------------------------------- | -------------------------------------------------- | ----------------------- |
 | Manual `context_compress` tool        | `context-manager/handlers/tools/context-compress/` | YES (defensive cleanup) |
-| Auto-compact escalation               | `context-lifecycle/index.ts`                       | YES (defensive cleanup) |
+| Auto-compact escalation               | `context-lifecycle/actions.ts`                     | YES (defensive cleanup) |
 | `session_compact` enforcement handler | `enforcement/handlers/register-session-compact.ts` | YES (defensive cleanup) |
 
 The `cancelTimersByTag` helper from `extensions/scheduling/timer/index.ts` is the shared API. Cancellation is kept as a safety measure to clean up any timers that were scheduled before the removal.
@@ -133,7 +133,7 @@ Advisory whispers (memory recall, past insights, hint injection, SOP suggestions
 
 ## Re-entrancy safety
 
-Both `context-lifecycle/index.ts` (line 56) and `lib/utils/injection-tracker.ts` (line 47) maintain re-entrancy guards for `before_agent_start` and `sendTrackedMessage` respectively. The latter uses `MAX_REENTRY_DEPTH = 1` - only 1 synchronous `pi.sendMessage` call is allowed before deferring to `queueMicrotask`. This is the safe floor for the runtime's re-entry depth (which the counter cannot see, since each extension's before_agent_start hook re-enters independently).
+Both `context-lifecycle/before-agent-start.ts` (line 74) and `lib/utils/injection-tracker.ts` (line 47) maintain re-entrancy guards for `before_agent_start` and `sendTrackedMessage` respectively. The latter uses `MAX_REENTRY_DEPTH = 1` - only 1 synchronous `pi.sendMessage` call is allowed before deferring to `queueMicrotask`. This is the safe floor for the runtime's re-entry depth (which the counter cannot see, since each extension's before_agent_start hook re-enters independently).
 
 ## Agent-facing tool summary
 
