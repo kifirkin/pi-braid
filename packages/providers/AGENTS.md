@@ -20,7 +20,8 @@ runtime provides pi-ai at runtime - it's not bundled here.
 | `venice-catalog.ts`  | Userland catalog seam: loads the owner-private venice model catalog + gateway URL                                                                                               |
 | `venice-direct.ts`   | The `venice-direct` route module: constants, direct key ring, model configs (rotation is the engine's job)                                                                      |
 | `probe.ts`           | Non-billable route probes: the provider-agnostic runner plus the adapter table                                                                                                  |
-| `outage-watch.ts`    | Out-of-loop connectivity watch: failure classification, circuit breaker, bounded recovery probe, stall lines                                                                    |
+| `outage-watch.ts`    | Entry point for the out-of-loop connectivity watch; re-exports the public surface from `outage-watch/*.ts`                                                                      |
+| `outage-watch/`      | Parts: config, classify, render, claims, probe, guard, types, watch                                                                                                             |
 | `route-state.ts`     | Cross-session route state (probe/death/fail-back/warm-model records) over a shared, CAS-guarded file                                                                            |
 | `rotation-census.ts` | Bounded, durable count of route rotations (day, class, route pair): the class is handed in, the write never throws, no lock                                                     |
 | `state-paths.ts`     | Every state-file location this package writes: pi's agent directory, absolute-or-nothing (never relative to the cwd), plus the braid data root that mirrors core's `braidDir()` |
@@ -162,7 +163,12 @@ warning at session start.
 A transport outage (a gateway/tunnel storm, hung requests) used to spend
 pi-core's whole turn-retry budget while nothing reached the owner, because the
 held agent loop cannot run the in-session whisper path. `outage-watch.ts` is
-one out-of-loop watcher per extension load:
+one out-of-loop watcher per extension load; its implementation lives in the
+sibling `outage-watch/*.ts` modules (`config.ts` types/defaults/paths/settings
+resolver/notify slot key, `classify.ts` failure classification, `render.ts`
+messages and session label, `claims.ts` notify floor, `probe.ts` bounded
+probe, `guard.ts` dispatch gating, `types.ts` state and interface types,
+`watch.ts` breaker state machine) and the entry re-exports the public surface.
 
 - **Classification.** A failure counts as connectivity-class only when it
   reports a transport idiom (timeouts, socket/DNS errors, HTTP 5xx) and is not
