@@ -20,7 +20,7 @@
  *      blank-to-0 conversion this fix depends on;
  *   2. resolution: every resolver in browser/tool-inputs.ts, one case per
  *      selector shape, each named with its expected outcome;
- *   3. wiring: index.ts routes each of the five sites through its resolver and
+ *   3. wiring: each of the five sites routes through its resolver and
  *      carries none of the pre-fix expressions.
  *
  * Run: node packages/contrib/test/browser-tool-inputs.test.mjs
@@ -38,6 +38,9 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const BROWSER = join(HERE, "..", "browser");
 const INDEX_TS = join(BROWSER, "index.ts");
 const TOOL_INPUTS_TS = join(BROWSER, "tool-inputs.ts");
+const TOOLS_PAGE_TS = join(BROWSER, "tools-page.ts");
+const SCREENSHOT_TS = join(BROWSER, "screenshot.ts");
+const REGISTER_ADVANCED_TS = join(BROWSER, "register-advanced.ts");
 
 // The extension reads its toggles and the advanced-tool setting from HOME, so
 // it registers against a throwaway tree with the advanced tools on
@@ -325,59 +328,72 @@ describe("resolveJpegQuality", () => {
 
 // ── wiring: the sites use the resolvers ───────────────────────────────────
 
-describe("browser/index.ts wiring", () => {
-  const source = readFileSync(INDEX_TS, "utf-8");
+describe("browser tool wiring", () => {
+  const toolsPageSource = readFileSync(TOOLS_PAGE_TS, "utf-8");
+  const screenshotSource = readFileSync(SCREENSHOT_TS, "utf-8");
+  const registerAdvancedSource = readFileSync(REGISTER_ADVANCED_TS, "utf-8");
 
   it("both CDP depth calls and the render cap come from the snapshot resolvers", () => {
     assert.ok(
-      source.includes("const domDepth = resolveSnapshotDepth(input.depth);"),
+      toolsPageSource.includes(
+        "const domDepth = resolveSnapshotDepth(input.depth);",
+      ),
       "the snapshot handler must resolve its depth once",
     );
     assert.equal(
-      source.split("depth: domDepth,").length - 1,
+      toolsPageSource.split("depth: domDepth,").length - 1,
       2,
       "both DOM.getDocument and DOM.getFlattenedDocument must use the resolved depth",
     );
     assert.ok(
-      source.includes("resolveSnapshotIndent(input.depth)"),
+      toolsPageSource.includes("resolveSnapshotIndent(input.depth)"),
       "the render cap must use the indent resolver",
     );
   });
 
   it("the navigate settle wait comes from resolveNavigateSettleMs", () => {
     assert.ok(
-      source.includes("resolveNavigateSettleMs(input.timeout)"),
+      toolsPageSource.includes("resolveNavigateSettleMs(input.timeout)"),
       "browser_navigate must resolve its settle wait",
     );
   });
 
   it("the tabs_wait budget comes from resolveTabsWaitTimeoutMs", () => {
     assert.ok(
-      source.includes("resolveTabsWaitTimeoutMs(params.timeout)"),
+      registerAdvancedSource.includes(
+        "resolveTabsWaitTimeoutMs(params.timeout)",
+      ),
       "browser_tabs_wait must resolve its wait budget",
     );
   });
 
   it("the screenshot quality comes from resolveJpegQuality", () => {
     assert.ok(
-      source.includes("resolveJpegQuality(input.quality)"),
+      screenshotSource.includes("resolveJpegQuality(input.quality)"),
       "browser_screenshot must resolve its quality",
     );
   });
 
-  it("none of the pre-fix expressions survives in index.ts", () => {
-    for (const stale of [
-      "input.depth ??",
-      "params.timeout ??",
-      "input.timeout ??",
-      'typeof input.quality === "number"',
-      "DEFAULT_JPEG_QUALITY",
-    ]) {
-      assert.equal(
-        source.includes(stale),
-        false,
-        `index.ts still contains the pre-fix expression: ${stale}`,
-      );
+  it("none of the pre-fix expressions survives in the tool handlers", () => {
+    const handlerSources = {
+      "tools-page.ts": toolsPageSource,
+      "screenshot.ts": screenshotSource,
+      "register-advanced.ts": registerAdvancedSource,
+    };
+    for (const [file, source] of Object.entries(handlerSources)) {
+      for (const stale of [
+        "input.depth ??",
+        "params.timeout ??",
+        "input.timeout ??",
+        'typeof input.quality === "number"',
+        "DEFAULT_JPEG_QUALITY",
+      ]) {
+        assert.equal(
+          source.includes(stale),
+          false,
+          `${file} still contains the pre-fix expression: ${stale}`,
+        );
+      }
     }
   });
 });

@@ -8,10 +8,11 @@
  * file via the describe_image tool instead.
  *
  * Gates covered:
- * (a) Revert-proof source assertions: browser/index.ts contains NO image
- * content part, NO terminal-image rendering pipeline, and uses the
- * bounded capture path (jpeg-75 defaults, DSF override, clip plan).
- * These fail on the pre-fix code (image push present).
+ * (a) Revert-proof source assertions: the screenshot implementation
+ * (browser/screenshot.ts) contains NO image content part, NO terminal-image
+ * rendering pipeline, and uses the bounded capture path (jpeg-75 defaults,
+ * DSF override, clip plan); the registration in browser/index.ts keeps the
+ * describe_image handoff. These fail on the pre-fix code (image push present).
  * (b) Capture-plan math (pure module, imported directly via node's native
  * type stripping): DPR neutralization, long-edge bounding at 1440px,
  * scroll-offset clip origin, garbage-input fallbacks.
@@ -28,14 +29,17 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CONTRIB_BROWSER = join(HERE, "..", "..", "..", "..", "contrib", "browser");
 const INDEX_TS = join(CONTRIB_BROWSER, "index.ts");
+const SCREENSHOT_TS = join(CONTRIB_BROWSER, "screenshot.ts");
 const CAPTURE_PLAN_TS = join(CONTRIB_BROWSER, "capture-plan.ts");
 const TOOL_INPUTS_TS = join(CONTRIB_BROWSER, "tool-inputs.ts");
 
 assert.ok(existsSync(INDEX_TS), `index.ts not found at ${INDEX_TS}`);
+assert.ok(existsSync(SCREENSHOT_TS), `screenshot.ts not found at ${SCREENSHOT_TS}`);
 assert.ok(existsSync(CAPTURE_PLAN_TS), `capture-plan.ts not found`);
 assert.ok(existsSync(TOOL_INPUTS_TS), `tool-inputs.ts not found`);
 
 const indexSource = readFileSync(INDEX_TS, "utf-8");
+const screenshotSource = readFileSync(SCREENSHOT_TS, "utf-8");
 const capturePlanSource = readFileSync(CAPTURE_PLAN_TS, "utf-8");
 const toolInputsSource = readFileSync(TOOL_INPUTS_TS, "utf-8");
 
@@ -43,34 +47,39 @@ const toolInputsSource = readFileSync(TOOL_INPUTS_TS, "utf-8");
 
 describe("browser_screenshot source contract", () => {
   it("never pushes an image content part into the tool result", () => {
-    assert.ok(
-      !/type:\s*"image"/.test(indexSource),
-      'browser/index.ts must not contain any { type: "image" } content part ' +
-        "(LLM payload flooding incident)",
-    );
+    for (const [name, source] of [
+      ["browser/index.ts", indexSource],
+      ["browser/screenshot.ts", screenshotSource],
+    ]) {
+      assert.ok(
+        !/type:\s*"image"/.test(source),
+        `${name} must not contain any { type: "image" } content part ` +
+          "(LLM payload flooding incident)",
+      );
+    }
   });
 
   it("does not import or use the terminal image-rendering pipeline", () => {
     for (const banned of ["getCapabilities", "renderImage", "getPngDimensions"]) {
       assert.ok(
-        !indexSource.includes(banned),
-        `browser/index.ts must not reference ${banned} (terminal image pipeline removed)`,
+        !indexSource.includes(banned) && !screenshotSource.includes(banned),
+        `browser sources must not reference ${banned} (terminal image pipeline removed)`,
       );
     }
   });
 
   it("defaults capture to jpeg quality 75 (was png/80)", () => {
     assert.ok(
-      indexSource.includes('input.format === "png" ? "png" : "jpeg"'),
+      screenshotSource.includes('input.format === "png" ? "png" : "jpeg"'),
       "format default must be jpeg (param may override to png)",
     );
-    // The default lives in the shared resolver, not in index.ts: a source-text
+    // The default lives in the shared resolver, not in the capture module: a source-text
     // grep for the constant here bound the contract to a file layout and broke
     // when the input handling moved out. Assert the delegation, the resolver's
     // use of the constant, and the shipped number.
     assert.ok(
-      indexSource.includes("resolveJpegQuality"),
-      "index.ts must take the quality default from the shared resolver",
+      screenshotSource.includes("resolveJpegQuality"),
+      "screenshot.ts must take the quality default from the shared resolver",
     );
     assert.ok(
       /positiveNumber\(value\)\s*\?\?\s*DEFAULT_JPEG_QUALITY/.test(toolInputsSource),
@@ -84,26 +93,26 @@ describe("browser_screenshot source contract", () => {
 
   it("neutralizes device pixel ratio via Emulation.setDeviceMetricsOverride", () => {
     assert.ok(
-      indexSource.includes("Emulation.setDeviceMetricsOverride"),
+      screenshotSource.includes("Emulation.setDeviceMetricsOverride"),
       "must wrap the capture with setDeviceMetricsOverride (DSF=1)",
     );
     assert.ok(
-      indexSource.includes("deviceScaleFactor: 1"),
+      screenshotSource.includes("deviceScaleFactor: 1"),
       "override must pin deviceScaleFactor to 1",
     );
     assert.ok(
-      indexSource.includes("Emulation.clearDeviceMetricsOverride"),
+      screenshotSource.includes("Emulation.clearDeviceMetricsOverride"),
       "must restore emulation state afterwards (clearDeviceMetricsOverride)",
     );
   });
 
   it("captures through a bounded clip plan (captureBeyondViewport + clip)", () => {
     assert.ok(
-      indexSource.includes("captureBeyondViewport: true"),
+      screenshotSource.includes("captureBeyondViewport: true"),
       "must capture the viewport region in document space",
     );
     assert.ok(
-      indexSource.includes("computeCapturePlan"),
+      screenshotSource.includes("computeCapturePlan"),
       "must route clip/scale math through computeCapturePlan",
     );
   });
