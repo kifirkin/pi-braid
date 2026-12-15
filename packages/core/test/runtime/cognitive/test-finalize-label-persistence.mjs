@@ -111,7 +111,8 @@ const LABEL_SITES = [
   ["extensions/cognitive/metacognition/handlers/finalize.ts", /setLabel\(leafId, tagName\)/, 1],
   ["extensions/cognitive/metacognition/index.ts", /pi\.setLabel\(/, 1],
   ["extensions/enforcement/handlers/register-post-cycle-hygiene.ts", /pi\.setLabel\(/, 1],
-  ["extensions/memory/context-lifecycle/index.ts", /pi\.setLabel\(/, 2],
+  ["extensions/memory/context-lifecycle/before-agent-start.ts", /pi\.setLabel\(/, 1],
+  ["extensions/memory/context-lifecycle/proposal-gate.ts", /pi\.setLabel\(/, 1],
 ];
 
 await test("every auto-tag call site reaches pi.setLabel", () => {
