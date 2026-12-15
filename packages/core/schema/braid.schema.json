@@ -492,43 +492,43 @@
                   "default": true,
                   "description": "Master switch; false makes the outage watcher an inert no-op.",
                   "type": "boolean",
-                  "x-source": "packages/providers/outage-watch.ts:174"
+                  "x-source": "packages/providers/outage-watch/config.ts:108"
                 },
                 "failures": {
                   "default": 3,
                   "description": "Consecutive connectivity failures needed to open the breaker.",
                   "type": "integer",
-                  "x-source": "packages/providers/outage-watch.ts:174"
+                  "x-source": "packages/providers/outage-watch/config.ts:108"
                 },
                 "notifyFloorMs": {
                   "default": 60000,
                   "description": "Per-route per-status floor for the machine-global notify record (ms).",
                   "type": "number",
-                  "x-source": "packages/providers/outage-watch.ts:174"
+                  "x-source": "packages/providers/outage-watch/config.ts:108"
                 },
                 "probeIntervalMs": {
                   "default": 60000,
                   "description": "Probe cadence while open; also the half-open cooldown for real calls.",
                   "type": "number",
-                  "x-source": "packages/providers/outage-watch.ts:174"
+                  "x-source": "packages/providers/outage-watch/config.ts:108"
                 },
                 "probeTimeoutMs": {
                   "default": 3000,
                   "description": "One probe attempt must answer within this budget (ms).",
                   "type": "number",
-                  "x-source": "packages/providers/outage-watch.ts:174"
+                  "x-source": "packages/providers/outage-watch/config.ts:108"
                 },
                 "stallMs": {
                   "default": 600000,
                   "description": "A session failing for at least this long gets one stall line.",
                   "type": "number",
-                  "x-source": "packages/providers/outage-watch.ts:174"
+                  "x-source": "packages/providers/outage-watch/config.ts:108"
                 },
                 "windowMs": {
                   "default": 300000,
                   "description": "The failure streak must fit inside this window (ms), else it restarts.",
                   "type": "number",
-                  "x-source": "packages/providers/outage-watch.ts:174"
+                  "x-source": "packages/providers/outage-watch/config.ts:108"
                 }
               },
               "type": "object"
