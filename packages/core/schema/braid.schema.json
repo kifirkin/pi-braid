@@ -15,19 +15,19 @@
                   "default": 60,
                   "description": "Usage percent at or above which an observation counts toward arming.",
                   "type": "number",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1288"
+                  "x-source": "packages/core/src/lib/config/braid-settings/context-lifecycle-settings.ts:256"
                 },
                 "confirmTicks": {
                   "default": 2,
                   "description": "Consecutive above-threshold observations required before arming.",
                   "type": "integer",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1288"
+                  "x-source": "packages/core/src/lib/config/braid-settings/context-lifecycle-settings.ts:256"
                 },
                 "enabled": {
                   "default": true,
                   "description": "Usage-driven auto-arm of a deterministic slide compaction.",
                   "type": "boolean",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1288"
+                  "x-source": "packages/core/src/lib/config/braid-settings/context-lifecycle-settings.ts:256"
                 }
               },
               "type": "object"
@@ -38,25 +38,25 @@
                   "default": true,
                   "description": "On a 413, shrink the largest tool results and retry once.",
                   "type": "boolean",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1041"
+                  "x-source": "packages/core/src/lib/config/braid-settings/context-offload-settings.ts:243"
                 },
                 "keepRecentTurns": {
                   "default": 1,
                   "description": "Keep the latest tool result visible in an emergency.",
                   "type": "integer",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1041"
+                  "x-source": "packages/core/src/lib/config/braid-settings/context-offload-settings.ts:243"
                 },
                 "maxCharsPerRun": {
                   "default": 1048576,
                   "description": "Per-run offload budget.",
                   "type": "number",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1041"
+                  "x-source": "packages/core/src/lib/config/braid-settings/context-offload-settings.ts:243"
                 },
                 "minChars": {
                   "default": 262144,
                   "description": "Size floor (chars) for emergency eligibility.",
                   "type": "number",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1041"
+                  "x-source": "packages/core/src/lib/config/braid-settings/context-offload-settings.ts:243"
                 }
               },
               "type": "object"
@@ -64,7 +64,7 @@
             "contextLimitTokens": {
               "description": "Effective window braid computes with (unset falls through to the provider window).",
               "type": "number",
-              "x-source": "packages/core/src/lib/config/braid-settings.ts:1674"
+              "x-source": "packages/core/src/lib/config/braid-settings/context-window-settings.ts:68"
             },
             "imageAge": {
               "properties": {
@@ -72,13 +72,13 @@
                   "default": true,
                   "description": "Age-out of image blocks: an aged image becomes a pointer to its file.",
                   "type": "boolean",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1195"
+                  "x-source": "packages/core/src/lib/config/braid-settings/context-lifecycle-settings.ts:163"
                 },
                 "turns": {
                   "default": 20,
                   "description": "Tool results after which an image block becomes a pointer to its file.",
                   "type": "integer",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1195"
+                  "x-source": "packages/core/src/lib/config/braid-settings/context-lifecycle-settings.ts:163"
                 }
               },
               "type": "object"
@@ -100,31 +100,31 @@
                   "default": false,
                   "description": "Age/size offload of stale large tool results; OFF unless opted in.",
                   "type": "boolean",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:935"
+                  "x-source": "packages/core/src/lib/config/braid-settings/context-offload-settings.ts:137"
                 },
                 "keepRecentTurns": {
                   "default": 20,
                   "description": "Never touch the last N tool results.",
                   "type": "integer",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:935"
+                  "x-source": "packages/core/src/lib/config/braid-settings/context-offload-settings.ts:137"
                 },
                 "maxOffloadCharsPerRun": {
                   "default": 65536,
                   "description": "Per-LLM-call offload budget.",
                   "type": "number",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:935"
+                  "x-source": "packages/core/src/lib/config/braid-settings/context-offload-settings.ts:137"
                 },
                 "minChars": {
                   "default": 4000,
                   "description": "Minimum result size (chars) to be eligible.",
                   "type": "number",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:935"
+                  "x-source": "packages/core/src/lib/config/braid-settings/context-offload-settings.ts:137"
                 },
                 "stalenessTurns": {
                   "default": 40,
                   "description": "Minimum age (tool results since) to be eligible.",
                   "type": "integer",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:935"
+                  "x-source": "packages/core/src/lib/config/braid-settings/context-offload-settings.ts:137"
                 }
               },
               "type": "object"
@@ -135,13 +135,13 @@
                   "default": true,
                   "description": "Capture-time cap: oversized tool results downscaled (images) or stubbed.",
                   "type": "boolean",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1117"
+                  "x-source": "packages/core/src/lib/config/braid-settings/context-lifecycle-settings.ts:85"
                 },
                 "maxChars": {
                   "default": 262144,
                   "description": "Size above which a captured tool result is downscaled (images) or stubbed.",
                   "type": "number",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1117"
+                  "x-source": "packages/core/src/lib/config/braid-settings/context-lifecycle-settings.ts:85"
                 }
               },
               "type": "object"
@@ -348,7 +348,7 @@
               "default": {},
               "description": "Per-nudge-type overrides, validated by the NudgeManager.",
               "type": "object",
-              "x-source": "packages/core/src/lib/config/braid-settings.ts:465"
+              "x-source": "packages/core/src/lib/config/braid-settings/core-settings.ts:55"
             },
             "overCorrectionGate": {
               "properties": {
@@ -361,7 +361,7 @@
                     "on"
                   ],
                   "type": "string",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:524"
+                  "x-source": "packages/core/src/lib/config/braid-settings/core-settings.ts:114"
                 }
               },
               "type": "object"
@@ -377,13 +377,13 @@
                   "default": "",
                   "description": "Source prefix naming the class the prune reserves slots for.",
                   "type": "string",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:670"
+                  "x-source": "packages/core/src/lib/config/braid-settings/core-settings.ts:260"
                 },
                 "slots": {
                   "default": 0,
                   "description": "Slots of the entry cap the configured class may occupy (0 disables).",
                   "type": "integer",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:670"
+                  "x-source": "packages/core/src/lib/config/braid-settings/core-settings.ts:260"
                 }
               },
               "type": "object"
@@ -394,13 +394,13 @@
                   "default": 1200000,
                   "description": "Minimum interval between gated heartbeat writes (anti-thrash).",
                   "type": "number",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:594"
+                  "x-source": "packages/core/src/lib/config/braid-settings/core-settings.ts:184"
                 },
                 "enabled": {
                   "default": true,
                   "description": "Review-before-write quality gate on durable episode writes.",
                   "type": "boolean",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:594"
+                  "x-source": "packages/core/src/lib/config/braid-settings/core-settings.ts:184"
                 },
                 "mode": {
                   "default": "enforce",
@@ -410,7 +410,7 @@
                     "warn"
                   ],
                   "type": "string",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:594"
+                  "x-source": "packages/core/src/lib/config/braid-settings/core-settings.ts:184"
                 },
                 "sites": {
                   "default": {},
@@ -440,7 +440,7 @@
                 "enforce"
               ],
               "type": "string",
-              "x-source": "packages/core/src/lib/config/braid-settings.ts:579"
+              "x-source": "packages/core/src/lib/config/braid-settings/core-settings.ts:169"
             }
           },
           "type": "object"
@@ -451,19 +451,19 @@
               "default": false,
               "description": "Render each skills-catalog row as its first sentence only; the read path, the pointer rule and the mechanical trigger stay whole. Off renders the section unchanged.",
               "type": "boolean",
-              "x-source": "packages/core/src/lib/config/braid-settings.ts:802"
+              "x-source": "packages/core/src/lib/config/braid-settings/skills-prompt-settings.ts:127"
             },
             "codemodeCompact": {
               "default": false,
               "description": "In codemode only mode, shorten the codemode section's tool declarations to name + one-line purpose; api() answers the full signature.",
               "type": "boolean",
-              "x-source": "packages/core/src/lib/config/braid-settings.ts:792"
+              "x-source": "packages/core/src/lib/config/braid-settings/skills-prompt-settings.ts:117"
             },
             "toolsGuidanceCompact": {
               "default": false,
               "description": "Render each Available tools row at most half its resolved length, one row per tool; the tool name is never cut. Off renders the inventory unchanged.",
               "type": "boolean",
-              "x-source": "packages/core/src/lib/config/braid-settings.ts:807"
+              "x-source": "packages/core/src/lib/config/braid-settings/skills-prompt-settings.ts:132"
             }
           },
           "type": "object"
@@ -555,19 +555,19 @@
                   "default": true,
                   "description": "Route-failure wake breaker; false makes the whole breaker inert.",
                   "type": "boolean",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1504"
+                  "x-source": "packages/core/src/lib/config/braid-settings/wake-settings.ts:225"
                 },
                 "floorMs": {
                   "default": 3600000,
                   "description": "Cadence of the one self-started turn released while the route latch stays open (ms).",
                   "type": "number",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1504"
+                  "x-source": "packages/core/src/lib/config/braid-settings/wake-settings.ts:225"
                 },
                 "threshold": {
                   "default": 3,
                   "description": "Provider failures since the last successful call before self-started turns park.",
                   "type": "integer",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1504"
+                  "x-source": "packages/core/src/lib/config/braid-settings/wake-settings.ts:225"
                 }
               },
               "type": "object"
@@ -578,13 +578,13 @@
                   "default": true,
                   "description": "Terminal-error wake breaker; false disables the gate entirely.",
                   "type": "boolean",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1400"
+                  "x-source": "packages/core/src/lib/config/braid-settings/wake-settings.ts:121"
                 },
                 "threshold": {
                   "default": 3,
                   "description": "Terminal-class errors before timer wakes stop starting turns.",
                   "type": "integer",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1400"
+                  "x-source": "packages/core/src/lib/config/braid-settings/wake-settings.ts:121"
                 }
               },
               "type": "object"
@@ -598,13 +598,13 @@
               "default": "off",
               "description": "At-use line after a completed call in a family a skill's governs: declaration names (off; inform enables).",
               "type": "string",
-              "x-source": "packages/core/src/lib/config/braid-settings.ts:753"
+              "x-source": "packages/core/src/lib/config/braid-settings/skills-prompt-settings.ts:78"
             },
             "ranking": {
               "default": "keyword",
               "description": "Tier policy for the list_skills relevance ranking (keyword; auto/model reserved).",
               "type": "string",
-              "x-source": "packages/core/src/lib/config/braid-settings.ts:718"
+              "x-source": "packages/core/src/lib/config/braid-settings/skills-prompt-settings.ts:43"
             }
           },
           "type": "object"
@@ -613,7 +613,7 @@
           "default": false,
           "description": "Disable all braid cognitive nudges (enforcement, heartbeat, feedback).",
           "type": "boolean",
-          "x-source": "packages/core/src/lib/config/braid-settings.ts:442"
+          "x-source": "packages/core/src/lib/config/braid-settings/core-settings.ts:32"
         },
         "telegram": {
           "properties": {
@@ -680,7 +680,7 @@
               "default": 3,
               "description": "Redelivery bound for a failed timer wake fire before drop.",
               "type": "integer",
-              "x-source": "packages/core/src/lib/config/braid-settings.ts:1338"
+              "x-source": "packages/core/src/lib/config/braid-settings/wake-settings.ts:59"
             },
             "wakeAlert": {
               "properties": {
@@ -692,13 +692,13 @@
                     "off"
                   ],
                   "type": "string",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1578"
+                  "x-source": "packages/core/src/lib/config/braid-settings/wake-settings.ts:299"
                 },
                 "outcomeTimeouts": {
                   "default": 2,
                   "description": "Outcome timeouts for one fire before the early stall page.",
                   "type": "integer",
-                  "x-source": "packages/core/src/lib/config/braid-settings.ts:1578"
+                  "x-source": "packages/core/src/lib/config/braid-settings/wake-settings.ts:299"
                 }
               },
               "type": "object"
@@ -710,7 +710,7 @@
           "default": "Europe/Moscow",
           "description": "Owner time zone (IANA) for local-time rendering.",
           "type": "string",
-          "x-source": "packages/core/src/lib/config/braid-settings.ts:683"
+          "x-source": "packages/core/src/lib/config/braid-settings/core-settings.ts:273"
         }
       },
       "type": "object"

@@ -206,7 +206,7 @@ const EXCLUSIONS = [
     reason: "single home for braid state paths; lock/worker registries are braid-wide state",
   },
   {
-    path: "packages/core/src/lib/config/braid-settings.ts",
+    path: "packages/core/src/lib/config/braid-settings/",
     classes: ["domain-literal"],
     reason:
       "the braid.* settings-key registry: a section name is a key path (`braid.orchestrator.*`), not policy, so naming the owning section is the file's content",

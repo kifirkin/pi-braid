@@ -41,9 +41,12 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(__dirname, "..", "..", "..");
 
+const CORE = "packages/core";
+const settingsReader = (part) => `${CORE}/src/lib/config/braid-settings/${part}.ts`;
+
 /** The reader files the braid.* surface is derived from. Explicit allowlist. */
 export const READER_FILES = [
-  "packages/core/src/lib/config/braid-settings.ts",
+  ...["core-settings", "skills-prompt-settings", "context-offload-settings", "context-lifecycle-settings", "wake-settings", "context-window-settings"].map(settingsReader),
   "packages/core/src/lib/config/per-tool-settings.ts",
   "packages/core/src/lib/memory/write-quality.ts",
   "packages/core/src/lib/memory/constants.ts",
@@ -63,32 +66,29 @@ export const READER_FILES = [
   "packages/telegram/src/lib/tts.ts",
 ];
 
-const CORE = "packages/core";
-const SETTINGS = `${CORE}/src/lib/config/braid-settings.ts`;
-
 /**
  * Defaults constants the mechanical rows bind to, with the file each lives in.
  * The property values are extracted from source at generation time.
  */
 const CONST_SOURCES = {
-  DEFAULT_TIME_ZONE: SETTINGS,
+  DEFAULT_TIME_ZONE: settingsReader("core-settings"),
   MEMORY_WRITE_GATE_DEFAULTS: `${CORE}/src/lib/memory/write-quality.ts`,
   RESERVED_PROVENANCE_DEFAULTS: `${CORE}/src/lib/memory/constants.ts`,
-  MAX_WAKE_ATTEMPTS_DEFAULT: SETTINGS,
-  WAKE_DELIVERY_ALERT_DEFAULT: SETTINGS,
-  TOOL_RESULT_SIZE_CAP_DEFAULTS: SETTINGS,
-  IMAGE_AGE_DEFAULTS: SETTINGS,
-  AUTO_COMPACT_DEFAULTS: SETTINGS,
-  STALE_TOOL_RESULT_OFFLOAD_DEFAULTS: SETTINGS,
-  CONTEXT_EMERGENCY_OFFLOAD_DEFAULTS: SETTINGS,
-  TERMINAL_BREAKER_DEFAULT_THRESHOLD: SETTINGS,
-  ROUTE_BREAKER_DEFAULT_THRESHOLD: SETTINGS,
-  ROUTE_BREAKER_DEFAULT_FLOOR_MS: SETTINGS,
-  OVER_CORRECTION_GATE_DEFAULTS: SETTINGS,
-  CLOSE_GATE_WELL_FORMEDNESS_DEFAULTS: SETTINGS,
-  SKILLS_RANKING_DEFAULT: SETTINGS,
-  SKILLS_INFORM_DEFAULT: SETTINGS,
-  CODEMODE_COMPACT_DEFAULT: SETTINGS,
+  MAX_WAKE_ATTEMPTS_DEFAULT: settingsReader("wake-settings"),
+  WAKE_DELIVERY_ALERT_DEFAULT: settingsReader("wake-settings"),
+  TOOL_RESULT_SIZE_CAP_DEFAULTS: settingsReader("context-lifecycle-settings"),
+  IMAGE_AGE_DEFAULTS: settingsReader("context-lifecycle-settings"),
+  AUTO_COMPACT_DEFAULTS: settingsReader("context-lifecycle-settings"),
+  STALE_TOOL_RESULT_OFFLOAD_DEFAULTS: settingsReader("context-offload-settings"),
+  CONTEXT_EMERGENCY_OFFLOAD_DEFAULTS: settingsReader("context-offload-settings"),
+  TERMINAL_BREAKER_DEFAULT_THRESHOLD: settingsReader("wake-settings"),
+  ROUTE_BREAKER_DEFAULT_THRESHOLD: settingsReader("wake-settings"),
+  ROUTE_BREAKER_DEFAULT_FLOOR_MS: settingsReader("wake-settings"),
+  OVER_CORRECTION_GATE_DEFAULTS: settingsReader("core-settings"),
+  CLOSE_GATE_WELL_FORMEDNESS_DEFAULTS: settingsReader("core-settings"),
+  SKILLS_RANKING_DEFAULT: settingsReader("skills-prompt-settings"),
+  SKILLS_INFORM_DEFAULT: settingsReader("skills-prompt-settings"),
+  CODEMODE_COMPACT_DEFAULT: settingsReader("skills-prompt-settings"),
   PRESGUARD_DEFAULT_ENABLED: "packages/providers/presend-guard.ts",
   DEFAULT_PROBE_FRESHNESS_MS: "packages/providers/ring-lifecycle.ts",
   DEFAULT_OUTAGE_CONFIG: "packages/providers/outage-watch.ts",
@@ -110,21 +110,21 @@ const MECHANICAL_ROWS = [
     path: "braid.timezone",
     type: "string",
     description: "Owner time zone (IANA) for local-time rendering.",
-    read: { file: SETTINGS, line: 555, evidence: "settings.braid?.timezone" },
+    read: { file: settingsReader("core-settings"), line: 273, evidence: "settings.braid?.timezone" },
     mech: { const: "DEFAULT_TIME_ZONE", prop: null },
   },
   {
     path: "braid.memory.writeGate.enabled",
     type: "boolean",
     description: "Review-before-write quality gate on durable episode writes.",
-    read: { file: SETTINGS, line: 503, evidence: "settings.braid?.memory?.writeGate" },
+    read: { file: settingsReader("core-settings"), line: 184, evidence: "settings.braid?.memory?.writeGate" },
     mech: { const: "MEMORY_WRITE_GATE_DEFAULTS", prop: "enabled" },
   },
   {
     path: "braid.memory.writeGate.cooldownMs",
     type: "number",
     description: "Minimum interval between gated heartbeat writes (anti-thrash).",
-    read: { file: SETTINGS, line: 503, evidence: "settings.braid?.memory?.writeGate" },
+    read: { file: settingsReader("core-settings"), line: 184, evidence: "settings.braid?.memory?.writeGate" },
     mech: { const: "MEMORY_WRITE_GATE_DEFAULTS", prop: "cooldownMs" },
   },
   {
@@ -132,7 +132,7 @@ const MECHANICAL_ROWS = [
     type: "string",
     enum: ["enforce", "warn"],
     description: 'Apply gate decisions ("enforce") or log them and write anyway ("warn").',
-    read: { file: SETTINGS, line: 503, evidence: "settings.braid?.memory?.writeGate" },
+    read: { file: settingsReader("core-settings"), line: 184, evidence: "settings.braid?.memory?.writeGate" },
     mech: { const: "MEMORY_WRITE_GATE_DEFAULTS", prop: "mode" },
   },
   {
@@ -140,8 +140,8 @@ const MECHANICAL_ROWS = [
     type: "string",
     description: "Source prefix naming the class the prune reserves slots for.",
     read: {
-      file: SETTINGS,
-      line: 630,
+      file: settingsReader("core-settings"),
+      line: 260,
       evidence: "settings.braid?.memory?.reservedProvenance",
     },
     mech: { const: "RESERVED_PROVENANCE_DEFAULTS", prop: "prefix" },
@@ -151,8 +151,8 @@ const MECHANICAL_ROWS = [
     type: "integer",
     description: "Slots of the entry cap the configured class may occupy (0 disables).",
     read: {
-      file: SETTINGS,
-      line: 630,
+      file: settingsReader("core-settings"),
+      line: 260,
       evidence: "settings.braid?.memory?.reservedProvenance",
     },
     mech: { const: "RESERVED_PROVENANCE_DEFAULTS", prop: "slots" },
@@ -161,7 +161,7 @@ const MECHANICAL_ROWS = [
     path: "braid.timers.maxWakeAttempts",
     type: "integer",
     description: "Redelivery bound for a failed timer wake fire before drop.",
-    read: { file: SETTINGS, line: 1009, evidence: "readSettings().braid?.timers?.maxWakeAttempts" },
+    read: { file: settingsReader("wake-settings"), line: 59, evidence: "readSettings().braid?.timers?.maxWakeAttempts" },
     mech: { const: "MAX_WAKE_ATTEMPTS_DEFAULT", prop: null },
   },  {
     path: "braid.enforcement.overCorrectionGate.mode",
@@ -169,7 +169,7 @@ const MECHANICAL_ROWS = [
     enum: ["off", "shadow", "on"],
     description:
       'Accusation-triggered irreversible-action gate: "off" (inert, default), "shadow" (whisper only), "on" (whisper + block).',
-    read: { file: SETTINGS, line: 433, evidence: "readSettings().braid?.enforcement?.overCorrectionGate" },
+    read: { file: settingsReader("core-settings"), line: 114, evidence: "readSettings().braid?.enforcement?.overCorrectionGate" },
     mech: { const: "OVER_CORRECTION_GATE_DEFAULTS", prop: "mode" },
   },
   {
@@ -179,8 +179,8 @@ const MECHANICAL_ROWS = [
     description:
       'Close-path gate-row well-formedness read: "shadow" (default) logs a failing row and lets the close proceed, "enforce" refuses the close, "off" skips the read.',
     read: {
-      file: SETTINGS,
-      line: 488,
+      file: settingsReader("core-settings"),
+      line: 169,
       evidence: "readSettings().braid?.orchestrator?.closeGateWellFormedness",
     },
     mech: { const: "CLOSE_GATE_WELL_FORMEDNESS_DEFAULTS", prop: "mode" },
@@ -190,63 +190,63 @@ const MECHANICAL_ROWS = [
     type: "string",
     enum: ["on", "off"],
     description: 'Feed timer wake-stall facts to the watchdog; "off" disables the feed.',
-    read: { file: SETTINGS, line: 1145, evidence: "readSettings().braid?.timers?.wakeAlert" },
+    read: { file: settingsReader("wake-settings"), line: 299, evidence: "readSettings().braid?.timers?.wakeAlert" },
     mech: { const: "WAKE_DELIVERY_ALERT_DEFAULT", prop: "mode" },
   },
   {
     path: "braid.timers.wakeAlert.outcomeTimeouts",
     type: "integer",
     description: "Outcome timeouts for one fire before the early stall page.",
-    read: { file: SETTINGS, line: 1145, evidence: "readSettings().braid?.timers?.wakeAlert" },
+    read: { file: settingsReader("wake-settings"), line: 299, evidence: "readSettings().braid?.timers?.wakeAlert" },
     mech: { const: "WAKE_DELIVERY_ALERT_DEFAULT", prop: "outcomeTimeouts" },
   },
   {
     path: "braid.context.toolResultSizeCap.enabled",
     type: "boolean",
     description: "Capture-time cap: oversized tool results downscaled (images) or stubbed.",
-    read: { file: SETTINGS, line: 1045, evidence: "readSettings().braid?.context?.toolResultSizeCap" },
+    read: { file: settingsReader("context-lifecycle-settings"), line: 85, evidence: "readSettings().braid?.context?.toolResultSizeCap" },
     mech: { const: "TOOL_RESULT_SIZE_CAP_DEFAULTS", prop: "enabled" },
   },
   {
     path: "braid.context.toolResultSizeCap.maxChars",
     type: "number",
     description: "Size above which a captured tool result is downscaled (images) or stubbed.",
-    read: { file: SETTINGS, line: 1045, evidence: "readSettings().braid?.context?.toolResultSizeCap" },
+    read: { file: settingsReader("context-lifecycle-settings"), line: 85, evidence: "readSettings().braid?.context?.toolResultSizeCap" },
     mech: { const: "TOOL_RESULT_SIZE_CAP_DEFAULTS", prop: "maxChars" },
   },
   {
     path: "braid.context.imageAge.enabled",
     type: "boolean",
     description: "Age-out of image blocks: an aged image becomes a pointer to its file.",
-    read: { file: SETTINGS, line: 1123, evidence: "readSettings().braid?.context?.imageAge" },
+    read: { file: settingsReader("context-lifecycle-settings"), line: 163, evidence: "readSettings().braid?.context?.imageAge" },
     mech: { const: "IMAGE_AGE_DEFAULTS", prop: "enabled" },
   },
   {
     path: "braid.context.imageAge.turns",
     type: "integer",
     description: "Tool results after which an image block becomes a pointer to its file.",
-    read: { file: SETTINGS, line: 1123, evidence: "readSettings().braid?.context?.imageAge" },
+    read: { file: settingsReader("context-lifecycle-settings"), line: 163, evidence: "readSettings().braid?.context?.imageAge" },
     mech: { const: "IMAGE_AGE_DEFAULTS", prop: "turns" },
   },
   {
     path: "braid.context.contextAutoCompact.enabled",
     type: "boolean",
     description: "Usage-driven auto-arm of a deterministic slide compaction.",
-    read: { file: SETTINGS, line: 959, evidence: "readSettings().braid?.context?.contextAutoCompact" },
+    read: { file: settingsReader("context-lifecycle-settings"), line: 256, evidence: "readSettings().braid?.context?.contextAutoCompact" },
     mech: { const: "AUTO_COMPACT_DEFAULTS", prop: "enabled" },
   },
   {
     path: "braid.context.contextAutoCompact.armPercent",
     type: "number",
     description: "Usage percent at or above which an observation counts toward arming.",
-    read: { file: SETTINGS, line: 959, evidence: "readSettings().braid?.context?.contextAutoCompact" },
+    read: { file: settingsReader("context-lifecycle-settings"), line: 256, evidence: "readSettings().braid?.context?.contextAutoCompact" },
     mech: { const: "AUTO_COMPACT_DEFAULTS", prop: "armPercent" },
   },
   {
     path: "braid.context.contextAutoCompact.confirmTicks",
     type: "integer",
     description: "Consecutive above-threshold observations required before arming.",
-    read: { file: SETTINGS, line: 959, evidence: "readSettings().braid?.context?.contextAutoCompact" },
+    read: { file: settingsReader("context-lifecycle-settings"), line: 256, evidence: "readSettings().braid?.context?.contextAutoCompact" },
     mech: { const: "AUTO_COMPACT_DEFAULTS", prop: "confirmTicks" },
   },
   ...staleOffloadRows(),
@@ -266,7 +266,7 @@ const MECHANICAL_ROWS = [
     path: "braid.session.terminalBreaker.threshold",
     type: "integer",
     description: "Terminal-class errors before timer wakes stop starting turns.",
-    read: { file: SETTINGS, line: 1071, evidence: "readSettings().braid?.session?.terminalBreaker" },
+    read: { file: settingsReader("wake-settings"), line: 121, evidence: "readSettings().braid?.session?.terminalBreaker" },
     mech: { const: "TERMINAL_BREAKER_DEFAULT_THRESHOLD", prop: null },
   },
   {
@@ -274,7 +274,7 @@ const MECHANICAL_ROWS = [
     type: "integer",
     description:
       "Provider failures since the last successful call before self-started turns park.",
-    read: { file: SETTINGS, line: 1242, evidence: "readSettings().braid?.session?.routeBreaker" },
+    read: { file: settingsReader("wake-settings"), line: 225, evidence: "readSettings().braid?.session?.routeBreaker" },
     mech: { const: "ROUTE_BREAKER_DEFAULT_THRESHOLD", prop: null },
   },
   {
@@ -282,7 +282,7 @@ const MECHANICAL_ROWS = [
     type: "number",
     description:
       "Cadence of the one self-started turn released while the route latch stays open (ms).",
-    read: { file: SETTINGS, line: 1242, evidence: "readSettings().braid?.session?.routeBreaker" },
+    read: { file: settingsReader("wake-settings"), line: 225, evidence: "readSettings().braid?.session?.routeBreaker" },
     mech: { const: "ROUTE_BREAKER_DEFAULT_FLOOR_MS", prop: null },
   },
   {
@@ -290,7 +290,7 @@ const MECHANICAL_ROWS = [
     type: "string",
     description:
       "Tier policy for the list_skills relevance ranking (keyword; auto/model reserved).",
-    read: { file: SETTINGS, line: 627, evidence: "readSettings().braid?.skills?.ranking" },
+    read: { file: settingsReader("skills-prompt-settings"), line: 43, evidence: "readSettings().braid?.skills?.ranking" },
     mech: { const: "SKILLS_RANKING_DEFAULT", prop: null },
   },
   {
@@ -298,7 +298,7 @@ const MECHANICAL_ROWS = [
     type: "string",
     description:
       "At-use line after a completed call in a family a skill's governs: declaration names (off; inform enables).",
-    read: { file: SETTINGS, line: 660, evidence: "readSettings().braid?.skills?.inform" },
+    read: { file: settingsReader("skills-prompt-settings"), line: 78, evidence: "readSettings().braid?.skills?.inform" },
     mech: { const: "SKILLS_INFORM_DEFAULT", prop: null },
   },
   {
@@ -307,8 +307,8 @@ const MECHANICAL_ROWS = [
     description:
       "In codemode only mode, shorten the codemode section's tool declarations to name + one-line purpose; api() answers the full signature.",
     read: {
-      file: SETTINGS,
-      line: 787,
+      file: settingsReader("skills-prompt-settings"),
+      line: 117,
       evidence: "readSettings().braid?.prompt?.codemodeCompact",
     },
     mech: { const: "CODEMODE_COMPACT_DEFAULT", prop: null },
@@ -378,8 +378,8 @@ function staleOffloadRows() {
     type,
     description,
     read: {
-      file: SETTINGS,
-      line: 684,
+      file: settingsReader("context-offload-settings"),
+      line: 137,
       evidence: "readSettings().braid?.context?.staleToolResultOffload",
     },
     mech: { const: "STALE_TOOL_RESULT_OFFLOAD_DEFAULTS", prop: leaf },
@@ -399,8 +399,8 @@ function emergencyOffloadRows() {
     type,
     description,
     read: {
-      file: SETTINGS,
-      line: 790,
+      file: settingsReader("context-offload-settings"),
+      line: 243,
       evidence: "readSettings().braid?.context?.contextEmergencyOffload",
     },
     mech: { const: "CONTEXT_EMERGENCY_OFFLOAD_DEFAULTS", prop: leaf },
@@ -518,7 +518,7 @@ const OVERLAY_ROWS = [
     type: "boolean",
     default: false,
     description: "Disable all braid cognitive nudges (enforcement, heartbeat, feedback).",
-    read: { file: SETTINGS, line: 351, evidence: "settings.braid?.suppressNudges" },
+    read: { file: settingsReader("core-settings"), line: 32, evidence: "settings.braid?.suppressNudges" },
   },
   {
     path: "braid.prompt.catalogFirstSentence",
@@ -527,8 +527,8 @@ const OVERLAY_ROWS = [
     description:
       "Render each skills-catalog row as its first sentence only; the read path, the pointer rule and the mechanical trigger stay whole. Off renders the section unchanged.",
     read: {
-      file: SETTINGS,
-      line: 758,
+      file: settingsReader("skills-prompt-settings"),
+      line: 127,
       evidence: "readSettings().braid?.prompt?.catalogFirstSentence === true",
     },
   },
@@ -539,8 +539,8 @@ const OVERLAY_ROWS = [
     description:
       "Render each Available tools row at most half its resolved length, one row per tool; the tool name is never cut. Off renders the inventory unchanged.",
     read: {
-      file: SETTINGS,
-      line: 763,
+      file: settingsReader("skills-prompt-settings"),
+      line: 132,
       evidence: "readSettings().braid?.prompt?.toolsGuidanceCompact === true",
     },
   },
@@ -549,7 +549,7 @@ const OVERLAY_ROWS = [
     type: "object",
     default: {},
     description: "Per-nudge-type overrides, validated by the NudgeManager.",
-    read: { file: SETTINGS, line: 374, evidence: "settings.braid?.enforcement?.nudgeConfigs" },
+    read: { file: settingsReader("core-settings"), line: 55, evidence: "settings.braid?.enforcement?.nudgeConfigs" },
   },
   {
     path: "braid.memory.writeGate.sites",
@@ -568,21 +568,21 @@ const OVERLAY_ROWS = [
     default: null,
     description:
       "Effective window braid computes with (unset falls through to the provider window).",
-    read: { file: SETTINGS, line: 1241, evidence: "readSettings().braid?.context?.contextLimitTokens" },
+    read: { file: settingsReader("context-window-settings"), line: 68, evidence: "readSettings().braid?.context?.contextLimitTokens" },
   },
   {
     path: "braid.session.terminalBreaker.enabled",
     type: "boolean",
     default: true,
     description: "Terminal-error wake breaker; false disables the gate entirely.",
-    read: { file: SETTINGS, line: 1071, evidence: "readSettings().braid?.session?.terminalBreaker" },
+    read: { file: settingsReader("wake-settings"), line: 121, evidence: "readSettings().braid?.session?.terminalBreaker" },
   },
   {
     path: "braid.session.routeBreaker.enabled",
     type: "boolean",
     default: true,
     description: "Route-failure wake breaker; false makes the whole breaker inert.",
-    read: { file: SETTINGS, line: 1242, evidence: "readSettings().braid?.session?.routeBreaker" },
+    read: { file: settingsReader("wake-settings"), line: 225, evidence: "readSettings().braid?.session?.routeBreaker" },
   },
   {
     path: "braid.providers.fallback",
