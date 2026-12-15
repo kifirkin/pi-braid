@@ -96,9 +96,9 @@ code with no ctx threading.
 
 ### A2. Lazy-load guards (disk-backed persistence init)
 
-| File                            | Symbol           | Justification                                                                                                                                                                                                                                            |
-| ------------------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lib/store/evidence-pool.ts:38` | `loadedFromDisk` | `async-storage` cache-load guard. Prevents re-reading the evidence pool JSON file on every `getState()` call. Fires once on first access, merges disk state into session scoped state, then no-ops. No ctx available at the time of the async init call. |
+| File                                  | Symbol           | Justification                                                                                                                                                                                                                                            |
+| ------------------------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lib/store/evidence-pool/state.ts:19` | `loadedFromDisk` | `async-storage` cache-load guard. Prevents re-reading the evidence pool JSON file on every `getState()` call. Fires once on first access, merges disk state into session scoped state, then no-ops. No ctx available at the time of the async init call. |
 
 ### B. Test-injectable function slots (intentionally mutable for test isolation)
 
