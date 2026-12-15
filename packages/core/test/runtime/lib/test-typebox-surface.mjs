@@ -96,6 +96,7 @@ const ALLOWED_CONSTRUCTORS = new Map([
   ["Boolean", '`{ type: "boolean" }`'],
   ["Literal", "`{ const: value }`"],
   ["Object", '`{ type: "object", properties, required }`'],
+  ["Record", '`{ type: "object", additionalProperties: <value schema> }`'],
   ["Array", '`{ type: "array", items }`'],
   ["Union", "`{ anyOf: [ ... ] }`"],
   ["Any", "`{}`: the empty schema, which every instance validates against"],
