@@ -34,7 +34,6 @@
   "packages/core/src/extensions/memory/context-lifecycle/index.ts": 1420,
   "packages/core/src/extensions/memory/context-manager/handlers/compaction-chunked.ts": 810,
   "packages/core/src/extensions/memory/context-manager/handlers/compaction-retry.ts": 556,
-  "packages/core/src/extensions/memory/context-manager/handlers/compaction.ts": 2765,
   "packages/core/src/extensions/memory/context-manager/handlers/shared.ts": 961,
   "packages/core/src/extensions/memory/context-manager/handlers/tools/context-compress.ts": 1613,
   "packages/core/src/extensions/memory/memory-agent-bridge/memory-tool.ts": 774,
