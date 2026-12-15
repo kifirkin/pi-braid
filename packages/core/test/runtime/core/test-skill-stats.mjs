@@ -111,14 +111,9 @@ await installRanker(DIST, (prompt) => {
 /** Fresh fake ctx per test: getExtensionState falls back to a per-object WeakMap bucket. */
 const fakeCtx = () => ({ modelRegistry: rankerRegistry() });
 
-/**
- * Import the module that owns the durable store again under a fresh URL query →
- * fresh module state (the entry re-exports these functions from it).
- */
+/** Re-import the durable store's module under a fresh query: fresh module state. */
 async function freshAutoInject(tag) {
-  return import(
-    `../../../dist/extensions/core/skills-tool/auto-inject/adoption-stats.js?fresh-${tag}`
-  );
+  return import(`../../../dist/extensions/core/skills-tool/auto-inject/adoption-stats.js?fresh-${tag}`);
 }
 
 /** Minimal ExtensionAPI double that captures registered handlers and tools. */
