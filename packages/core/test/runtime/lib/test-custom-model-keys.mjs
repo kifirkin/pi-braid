@@ -6,7 +6,7 @@
  *   (src/extensions/core/polyfill/index.ts → src/lib/state/global-state.ts)
  *   while contrib's model-resolver imports the compiled DIST
  *   (dist/lib/state/global-state.js via the pi-braid/lib export). That yields
- *   TWO module instances of global-state.ts in one process. A module-level
+ *   TWO module instances of the global-state modules in one process. A module-level
  *   Map would be populated by the src instance (polyfill's
  *   loadCustomKeysFromDisk at factory load) and read EMPTY by the dist
  *   instance (model-resolver) — the utilityModel custom key would fall
@@ -19,10 +19,11 @@
  *   after /reload — reads/writes the same process-global Map.
  *
  * SIMULATION:
- *   Cache-busting re-imports (?v=N) force a fresh module evaluation, the
- *   same technique test-async-storage-reload-guard.mjs uses to simulate
- *   /reload. Instance #1 sets a key; instance #2 (a genuinely different
- *   module instance) must still read it back.
+ *   Cache-busting re-imports (?v=N) of the part that owns the custom-model-keys
+ *   slot (global-state-slots.js) force a fresh module evaluation, the same
+ *   technique test-async-storage-reload-guard.mjs uses to simulate /reload.
+ *   Instance #1 sets a key; instance #2 (a genuinely different module
+ *   instance) must still read it back.
  *
  * REVERT-PROOF:
  *   With the pre-fix module-level `const _customModelKeys = new Map()`,
@@ -33,12 +34,12 @@
 import { strict as assert } from "node:assert";
 
 // Instance #1 — e.g. the src-loaded polyfill's view of the module.
-const mod1 = await import("../../../dist/lib/state/global-state.js?v=1");
+const mod1 = await import("../../../dist/lib/state/global-state-slots.js?v=1");
 // Instance #2 — e.g. the dist-loaded model-resolver's view of the module.
-const mod2 = await import("../../../dist/lib/state/global-state.js?v=2");
+const mod2 = await import("../../../dist/lib/state/global-state-slots.js?v=2");
 // Instances #3/#4 — for the same-map-by-reference check.
-const mod3 = await import("../../../dist/lib/state/global-state.js?v=3");
-const mod4 = await import("../../../dist/lib/state/global-state.js?v=4");
+const mod3 = await import("../../../dist/lib/state/global-state-slots.js?v=3");
+const mod4 = await import("../../../dist/lib/state/global-state-slots.js?v=4");
 
 // Deterministic start: clear the process-global slot (a fresh `node` process
 // runs each test file, so this is belt-and-suspenders).

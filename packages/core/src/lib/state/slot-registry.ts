@@ -66,74 +66,74 @@ export interface LegacyGlobalSlot {
 export const LEGACY_GLOBAL_SLOTS: readonly LegacyGlobalSlot[] = [
   {
     key: "__braid_key_ring_feedback_handler",
-    file: "packages/core/src/lib/state/global-state.ts",
+    file: "packages/core/src/lib/state/global-state-bridges.ts",
     reason:
       "providers publishes the handler and core consumes it; the protocol crosses a package boundary.",
   },
   {
     key: "__braid_watchdog_tunnel",
-    file: "packages/core/src/lib/state/global-state.ts",
+    file: "packages/core/src/lib/state/global-state-seams.ts",
     reason:
       "telegram publishes the tunnel hub and core subscribes; the protocol crosses a package boundary.",
   },
   {
     key: "__braid_watchdog_tg_signal",
-    file: "packages/core/src/lib/state/global-state.ts",
+    file: "packages/core/src/lib/state/global-state-seams.ts",
     reason: "telegram owns the transition hub; the watchdog only subscribes.",
   },
   {
     key: "__braid_watchdog_wake_delivery_feed",
-    file: "packages/core/src/lib/state/global-state.ts",
+    file: "packages/core/src/lib/state/global-state-seams.ts",
     reason: "the watchdog engine and the timer share one lossy delivery feed.",
   },
   {
     key: "__braid_watchdog_wake_due_provider",
-    file: "packages/core/src/lib/state/global-state.ts",
+    file: "packages/core/src/lib/state/global-state-seams.ts",
     reason: "telegram publishes the wake-due probe and the watchdog reads it lossily.",
   },
   {
     key: "__braid_turn_start_gate",
-    file: "packages/core/src/lib/state/global-state.ts",
+    file: "packages/core/src/lib/state/global-state-seams.ts",
     reason: "the enforcement gate and the provider layer share a domain-free yes/no.",
   },
   {
     key: "__braid_acceptance_signal",
-    file: "packages/core/src/lib/state/global-state.ts",
+    file: "packages/core/src/lib/state/global-state-seams.ts",
     reason: "a producing session publishes a wall-clock-stamped signal another session reads.",
   },
   {
     key: "__braid_context_emergency_offload_runner",
-    file: "packages/core/src/lib/state/global-state.ts",
+    file: "packages/core/src/lib/state/global-state-bridges.ts",
     reason: "context-manager publishes a runner; consumers read it lossily.",
   },
   {
     key: "__braid_extension_ctx_provider",
-    file: "packages/core/src/lib/state/global-state.ts",
+    file: "packages/core/src/lib/state/global-state-bridges.ts",
     reason: "one process-global context provider serves every consumer of the slot.",
   },
   {
     key: "__braid_aux_degraded_transport_warned",
-    file: "packages/core/src/lib/state/global-state.ts",
+    file: "packages/core/src/lib/state/global-state-bridges.ts",
     reason: "a once-per-process latch; a module-level flag would repeat on /reload.",
   },
   {
     key: "__braid_discoverability_shown",
-    file: "packages/core/src/lib/state/global-state.ts",
+    file: "packages/core/src/lib/state/global-state-discoverability.ts",
     reason: "a dedup set that must survive /reload.",
   },
   {
     key: "__braid_shown_signal_types",
-    file: "packages/core/src/lib/state/global-state.ts",
+    file: "packages/core/src/lib/state/global-state-discoverability.ts",
     reason: "per-signal-type dedup that must survive /reload.",
   },
   {
     key: "__braid_project_shown_signals",
-    file: "packages/core/src/lib/state/global-state.ts",
+    file: "packages/core/src/lib/state/global-state-discoverability.ts",
     reason: "project-scoped dedup with disk write-through.",
   },
   {
     key: "__braid_branch_shown_signals",
-    file: "packages/core/src/lib/state/global-state.ts",
+    file: "packages/core/src/lib/state/global-state-discoverability.ts",
     reason: "branch-scoped dedup set appended through the session entry writer.",
   },
   {
