@@ -9,7 +9,7 @@
  * "drift line present on every fire"); set-confirmation carries TZ.
  */
 import { strict as assert } from "node:assert";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -169,7 +169,11 @@ test("timer fire text carries scheduled vs actual + drift (metric)", () => {
 
 test("timer set-confirmation renders the owner-TZ fire time (no raw toLocaleTimeString)", () => {
   // Source scan: the timer extension must not scatter toLocaleTimeString.
-  const text = readFileSync(join(ROOT, "src/extensions/scheduling/timer/index.ts"), "utf8");
+  const timerDir = join(ROOT, "src/extensions/scheduling/timer");
+  const text = readdirSync(timerDir)
+    .filter((f) => f.endsWith(".ts"))
+    .map((f) => readFileSync(join(timerDir, f), "utf8"))
+    .join("\n");
   const executable = (s) =>
     s
       .split("\n")

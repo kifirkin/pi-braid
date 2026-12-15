@@ -377,15 +377,19 @@ await test("D every wake-send hook in the timer extension carries the predicate"
   const predicatesIn = (f) =>
     readFileSync(join(timerDir, f), "utf8").match(/\bisWithdrawn:/g)?.length ?? 0;
 
-  const hooks = hooksIn("index.ts");
-  const predicated = predicatesIn("index.ts");
+  // The extension's own wake-send sites live in the fire path and the
+  // redelivery paths (timer-fire.ts + wake-redelivery.ts); wake-retry.ts is
+  // the known-gap file checked separately below.
+  const sendFiles = ["index.ts", "timer-fire.ts", "wake-redelivery.ts"];
+  const hooks = sendFiles.reduce((n, f) => n + hooksIn(f), 0);
+  const predicated = sendFiles.reduce((n, f) => n + predicatesIn(f), 0);
   assert.equal(
     predicated,
     hooks,
-    `index.ts: ${hooks} onBusy hook(s) but ${predicated} isWithdrawn predicate(s) — every wake-send ` +
+    `${sendFiles.join(", ")}: ${hooks} onBusy hook(s) but ${predicated} isWithdrawn predicate(s) — every wake-send ` +
       `hook whose send can outlive a cancel needs the withdrawal predicate`,
   );
-  assert.ok(hooks >= 3, `expected the known wake-send hooks in index.ts, found ${hooks}`);
+  assert.ok(hooks >= 3, `expected the known wake-send hooks in the timer module, found ${hooks}`);
 
   const gap = hooksIn("wake-retry.ts") - predicatesIn("wake-retry.ts");
   assert.equal(gap, 1, `the known un-predicated wake hook count changed (now ${gap}) — update this guard`);
