@@ -60,10 +60,12 @@ function trackedFiles() {
   try {
     const output = execFileSync(
       "git",
-      ["-C", root, "ls-files", "-z", "--", "packages/*/src/**/*.ts"],
+      ["-C", root, "ls-files", "-z", "--", "packages"],
       { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
     );
-    return output.split("\0").filter(Boolean);
+    return output
+      .split("\0")
+      .filter((file) => /^packages\/[^/]+\/src\/.+\.ts$/.test(file));
   } catch {
     return null;
   }

@@ -157,6 +157,12 @@ export const LEGACY_GLOBAL_SLOTS: readonly LegacyGlobalSlot[] = [
     reason: "a live probe the telegram factory publishes and the prompt builder reads.",
   },
   {
+    key: "__braid_provider_outage_notify",
+    file: "packages/telegram/src/extension/seams.ts",
+    reason:
+      "providers' outage watch calls the telegram notify sender published on globalThis; the protocol crosses a package boundary.",
+  },
+  {
     key: "__braid_tg_live_holder",
     file: "packages/telegram/src/lib/notify/live-update.ts",
     reason: "telegram's live-message holder, shared by that package's own modules.",

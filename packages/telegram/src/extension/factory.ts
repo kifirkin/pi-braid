@@ -109,6 +109,7 @@ export default async function telegramExtension(
   // not "unknown". The probe reads the module-local poller singleton live on
   // every call, so start/stop/silent-death are all captured without per-event
   // wiring; each factory run (including post-reload) re-binds the slot.
+  // global slot "__braid_tg_poller_liveness" (key constant in ./env.ts)
   (globalThis as Record<string, unknown>)[TELEGRAM_POLLER_LIVENESS_KEY] = () =>
     isPollerRunning();
 

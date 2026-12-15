@@ -292,7 +292,7 @@ describe("telegram-poller-liveness registry", () => {
       join(ROOT, "src", "lib", "state", "telegram-poller-liveness.ts"),
       "utf-8",
     );
-    const tgSrc = readFileSync(join(ROOT, "..", "telegram", "src", "index.ts"), "utf-8");
+    const tgSrc = readFileSync(join(ROOT, "..", "telegram", "src", "extension", "env.ts"), "utf-8");
     const LITERAL = "__braid_tg_poller_liveness";
     assert.ok(coreSrc.includes(LITERAL), "core registry carries the slot literal");
     assert.ok(tgSrc.includes(LITERAL), "telegram publisher carries the same literal");

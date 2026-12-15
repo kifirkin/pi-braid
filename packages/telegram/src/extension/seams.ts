@@ -18,6 +18,7 @@ export function publishOutboundSeams(opts: OutboundSeamsOptions): void {
   // structured body (parseMode HTML) and reports how many escalations it
   // folded into the message. Best-effort: returns false on any failure so the
   // caller treats the optional signal as skipped, never fatal.
+  // global slot "__braid_watchdog_tg_signal" (key constant in ./env.ts)
   (globalThis as Record<string, unknown>)[WATCHDOG_TG_SIGNAL_KEY] = async (
     text: string,
     opts?: {
@@ -49,6 +50,7 @@ export function publishOutboundSeams(opts: OutboundSeamsOptions): void {
   // configured chat and sends. Delivery is read off the client result, so a
   // refused send reports false and the watcher can release its dedupe claim
   // for another process or a later episode.
+  // global slot "__braid_provider_outage_notify" (key constant in ./env.ts)
   (globalThis as Record<string, unknown>)[PROVIDER_OUTAGE_NOTIFY_KEY] = async (
     text: string,
   ): Promise<boolean> => {
