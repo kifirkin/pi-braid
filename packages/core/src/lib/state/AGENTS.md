@@ -90,8 +90,8 @@ code with no ctx threading.
 | File                                 | Symbol                                      | Justification                                                                                                                   |
 | ------------------------------------ | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `context-lifecycle/state.ts:100-101` | `_currentSessionState`, `_currentSessionId` | Session replay path (`helpers.ts:readProposalsFromSession()`) has no ctx. Reset on `session_start`. Bounded by replay lifetime. |
-| `injection-tracker.ts:48`            | `_activeSessionId`                          | Tracks the active session for flood-cap accounting. Sync re-entry path.                                                         |
-| `injection-tracker.ts:56`            | `_sendDepth`                                | Re-entry guard. Incremented before `pi.sendMessage`, decremented after.                                                         |
+| `injection-tracker-state.ts:76`      | `_activeSessionId`                          | Tracks the active session for flood-cap accounting. Sync re-entry path. Single state module for `injection-tracker*`.           |
+| `injection-tracker-state.ts:238`     | `_sendDepth`                                | Re-entry guard. Incremented before `pi.sendMessage`, decremented after. Single state module for `injection-tracker*`.           |
 | `enforcement/turn-dedup.ts:84`       | `_state`                                    | Per-turn dedup state; sync access from event handlers.                                                                          |
 
 ### A2. Lazy-load guards (disk-backed persistence init)
