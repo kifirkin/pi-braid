@@ -8,14 +8,17 @@ these are smaller, domain-specific stores.
 
 ## Files
 
-| File                        | Purpose                                                                                |
-| --------------------------- | -------------------------------------------------------------------------------------- |
-| `claim-tracker.ts`          | Tracks claims made by the agent (with confidence scores and source).                   |
-| `evidence-pool.ts`          | Pool of evidence items that support/refute claims.                                     |
-| `conflict-qa.ts`            | Conflict resolution - when two claims conflict, runs a Q&A to determine which to keep. |
-| `bidirectional-verifier.ts` | Verifies a claim by independently checking it from both directions.                    |
-| `belief-store.ts`           | Stores the agent's beliefs (current best-guess claims).                                |
-| `versioned.ts`              | The version rule for on-disk stores: a JSON document reader and a JSONL row reader.    |
+| File                         | Purpose                                                                                                                                 |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `claim-tracker.ts`           | Tracks claims made by the agent (with confidence scores and source).                                                                    |
+| `evidence-pool.ts`           | Entry for the evidence pool: re-exports the state, detection, and API parts.                                                            |
+| `evidence-pool/state.ts`     | Evidence/conflict types, cross-session persistence, state factory, conflicts cap, classifier failure counters.                          |
+| `evidence-pool/detection.ts` | Token normalization, heuristic conflict classification, triple-critic LLM re-classification, semantic and pair-wise conflict detection. |
+| `evidence-pool/api.ts`       | Evidence ingestion and queries, conflict lookup and resolution, acknowledgment formatting, pruning, reset.                              |
+| `conflict-qa.ts`             | Conflict resolution - when two claims conflict, runs a Q&A to determine which to keep.                                                  |
+| `bidirectional-verifier.ts`  | Verifies a claim by independently checking it from both directions.                                                                     |
+| `belief-store.ts`            | Stores the agent's beliefs (current best-guess claims).                                                                                 |
+| `versioned.ts`               | The version rule for on-disk stores: a JSON document reader and a JSONL row reader.                                                     |
 
 ## Local Contracts
 
