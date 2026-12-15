@@ -18,6 +18,11 @@ decomposed into sub-modules for clarity and testability:
 | `state.ts`                           | State management and configuration                                         |
 | `policies.ts`                        | Default policies (verification, context monitor)                           |
 | `meta-learning.ts`                   | Adaptive tick interval adjustment                                          |
+| `tick.ts`                            | Heartbeat tick engine: telemetry, advisories, policy and module passes     |
+| `delayed-whisper.ts`                 | Delayed whisper buffer and SOP whisper formatting                          |
+| `turn-context.ts`                    | Turn prompt and user-text capture helpers                                  |
+| `outcome-episode.ts`                 | `agent_end` outcome episode handler and write-gate cooldown                |
+| `sop-suggestions.ts`                 | `turn_start` SOP suggestion injection                                      |
 | `modules/recaller.ts`                | Periodic memory recall injection                                           |
 | `modules/measurement.ts`             | Tool reliability and success-rate tracking                                 |
 | `modules/budget.ts`                  | Token/cost budget tracking                                                 |
