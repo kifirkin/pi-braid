@@ -117,7 +117,7 @@ export const TOOL_GUIDELINES: Record<string, string> = {
 
   // ── orchestrator (default-enabled) ──
   orchestrate:
-    "when: parallel workers share a tree — declare their files so edits don't collide; args: action register-worker/spawn-worker/check-worker/update-worker/list-workers/close-worker/verify-and-merge + files",
+    "when: parallel workers share a tree — declare their files so edits don't collide; a worker books any file outside its booked files with orchestrate action=lock-files and does not edit a file the request refused; args: action register-worker/spawn-worker/check-worker/update-worker/list-workers/close-worker/verify-and-merge/lock-files + files",
 
   // ── latent-activator (default-enabled) ──
   behavior:

@@ -23,7 +23,7 @@ function renderStatusLayers(): string {
 }
 
 export const orchestrateDescription =
-  "Coordinate parallel agent workers to prevent edit conflicts. Auto-detects the repo root (cwd overrides); without git, lock-only. verify-and-merge requires workerId, merges into an explicit base branch (default main), and claims success only when that base ref actually advanced. A close's stamped `files` row is compared against the census of the revision it names, and a number below that census refuses the merge before any ref moves. It never switches a worktree's branch: the caller's tree is left on the branch it was on, named in the report, and a branch is dropped only when it is actually gone. close-worker also ends the pane its row names (or the `pane` it is given for a row that records none), and leaves alone a pane herdr reports as working or blocked, a pane holding a different agent session, and this process's own pane. It records who performed the close (`closedBy`, resolved from the row's session and the caller's role marker) and refuses a caller that resolves as the row's worker, so a self-closed row cannot read as a seat's verified close; a closed row's status and checkpoint are terminal. " +
+  "Coordinate parallel agent workers to prevent edit conflicts. Auto-detects the repo root (cwd overrides); without git, lock-only. verify-and-merge requires workerId, merges into an explicit base branch (default main), and claims success only when that base ref actually advanced. A close's stamped `files` row is compared against the census of the revision it names, and a number below that census refuses the merge before any ref moves. It never switches a worktree's branch: the caller's tree is left on the branch it was on, named in the report, and a branch is dropped only when it is actually gone. close-worker also ends the pane its row names (or the `pane` it is given for a row that records none), and leaves alone a pane herdr reports as working or blocked, a pane holding a different agent session, and this process's own pane. It records who performed the close (`closedBy`, resolved from the row's session and the caller's role marker) and refuses a caller that resolves as the row's worker, so a self-closed row cannot read as a seat's verified close; a closed row's status and checkpoint are terminal. lock-files books extra files for a worker mid-run and is refused on conflict with the holder named. " +
   `Worker lifecycle speaks in four vocabularies: ${renderStatusLayers()}.`;
 
 export const orchestrateParameters = Type.Object({
@@ -39,13 +39,14 @@ export const orchestrateParameters = Type.Object({
       Type.Literal("release-locks"),
       Type.Literal("list-locks"),
       Type.Literal("check-conflicts"),
+      Type.Literal("lock-files"),
     ],
     { description: "The orchestration action to perform" },
   ),
   workerId: Type.Optional(
     Type.String({
       description:
-        "Unique worker identifier (e.g. w1). Required by spawn-worker, register-worker, update-worker, check-worker, close-worker, and verify-and-merge.",
+        "Unique worker identifier (e.g. w1). Required by spawn-worker, register-worker, update-worker, check-worker, close-worker, verify-and-merge, and lock-files.",
     }),
   ),
   slug: Type.Optional(
@@ -54,7 +55,7 @@ export const orchestrateParameters = Type.Object({
   files: Type.Optional(
     Type.Array(Type.String(), {
       description:
-        "File paths the worker will modify. Required for spawn-worker and check-conflicts; register/update-worker book them as lock rows.",
+        "File paths the worker will modify. Required for spawn-worker, check-conflicts and lock-files; register/update-worker book them as lock rows.",
     }),
   ),
   branch: Type.Optional(
