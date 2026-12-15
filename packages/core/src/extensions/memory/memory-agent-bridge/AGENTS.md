@@ -9,13 +9,18 @@ storage layer).
 
 ## Architecture
 
-| File                   | Purpose                                                                     |
-| ---------------------- | --------------------------------------------------------------------------- |
-| `index.ts`             | Extension entry point; MemoryBridgeStats, SESSION_SHUTDOWN, tool wiring     |
-| `explore-paths.ts`     | The `explore_paths` tool: per-hypothesis file search + first-lines evidence |
-| `memory-store-tool.ts` | The `memory_store` tool: persist insights to long-term memory               |
-| `memory-tool.ts`       | The unified `memory` tool: recall, episodes, heuristics (9 actions)         |
-| `conflict-qa-tool.ts`  | The `conflict_qa` tool: view/resolve knowledge conflicts                    |
+| File                        | Purpose                                                                                        |
+| --------------------------- | ---------------------------------------------------------------------------------------------- |
+| `index.ts`                  | Extension entry point; MemoryBridgeStats, SESSION_SHUTDOWN, tool wiring                        |
+| `explore-paths.ts`          | The `explore_paths` tool: per-hypothesis file search + first-lines evidence                    |
+| `memory-store-tool.ts`      | The `memory_store` tool: persist insights to long-term memory                                  |
+| `memory-tool.ts`            | The unified `memory` tool entry: descriptor, schema wiring, action dispatch (9 actions)        |
+| `memory-tool-schema.ts`     | The memory tool's parameter schema and `MemoryToolParams` type                                 |
+| `memory-tool-shared.ts`     | Shared memory-tool helpers: limit normalization, time filters, relevance reasons, store lookup |
+| `memory-tool-recall.ts`     | `recall_search`, `recall_list`, `recall_get` handlers                                          |
+| `memory-tool-episodes.ts`   | `episodes_search`, `episodes_list`, `episodes_add` handlers                                    |
+| `memory-tool-heuristics.ts` | `heuristics_list`, `heuristics_add`, `heuristics_evolve` handlers                              |
+| `conflict-qa-tool.ts`       | The `conflict_qa` tool: view/resolve knowledge conflicts                                       |
 
 ## What this extension owns
 
