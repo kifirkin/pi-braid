@@ -23,7 +23,6 @@
   "packages/core/src/extensions/core/prompt-builder/instance-composition.ts": 599,
   "packages/core/src/extensions/core/run-tool/run.ts": 590,
   "packages/core/src/extensions/core/skills-tool/index.ts": 657,
-  "packages/core/src/extensions/core/skills-tool/session-records.ts": 1273,
   "packages/core/src/extensions/enforcement/handlers/over-correction-gate.ts": 634,
   "packages/core/src/extensions/enforcement/handlers/turn-end-handler.ts": 606,
   "packages/core/src/extensions/heartbeat/heartbeat-scheduler/index.ts": 1122,
