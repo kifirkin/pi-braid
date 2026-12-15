@@ -242,6 +242,27 @@ BRAID_CHAIN_LOCK_FILE=<path> node packages/core/scripts/chain-lock.mjs acquire -
 `BRAID_CHAIN_LOCK_FILE` points the device at another file, which is how the
 fixture exercises it.
 
+### Line budget
+
+Source `.ts` files are capped at 500 lines and test and maintenance `.mjs`
+files at 1000. `packages/core/eslint.config.js` enforces the caps with eslint's
+`max-lines` rule. Files that were already over the cap when the rule landed are
+listed in `scripts/line-budget-allowlist.json`, each with the line count it
+carried when listed, and the root and `packages/core` eslint configs turn the
+rule off for those paths. The list only shrinks:
+
+```bash
+npm run check:line-budget                                   # hold the ratchet
+node packages/core/scripts/check-line-budget.mjs --report  # sorted by count
+```
+
+The gate fails when a listed file is missing, when it grew above its recorded
+count, or when it is now at or under its cap (a stale entry - delete the entry
+in the same commit). To split a file without changing behavior, move cohesive
+helpers into sibling files under the cap and keep the original path as the
+entry point, re-exporting the same names so existing imports and fixtures stay
+unchanged. New files get no allowlist entry.
+
 ### Regressions against a baseline
 
 The suite says whether anything is broken now. A merge needs a second answer:

@@ -1,7 +1,18 @@
+import { readFileSync } from "node:fs";
 import eslint from "@eslint/js";
 import tseslint from "typescript-eslint";
 import prettier from "eslint-config-prettier";
 import pluginPrettier from "eslint-plugin-prettier";
+
+// ESLint resolves this file for paths under packages/core, so its file globs
+// are relative to this package while the shared allowlist is repo-relative.
+const coreLineBudgetAllowlist = Object.keys(
+  JSON.parse(
+    readFileSync(new URL("../../scripts/line-budget-allowlist.json", import.meta.url), "utf8"),
+  ),
+)
+  .filter((path) => path.startsWith("packages/core/"))
+  .map((path) => path.slice("packages/core/".length));
 
 export default tseslint.config(
   eslint.configs.recommended,
@@ -39,6 +50,10 @@ export default tseslint.config(
       // A swallow must say why it is safe at the point of swallowing: a
       // comment inside the block satisfies this rule, a bare {} does not.
       "no-empty": "error",
+      "max-lines": [
+        "error",
+        { max: 500, skipBlankLines: false, skipComments: false },
+      ],
     },
     languageOptions: {
       parserOptions: {
@@ -75,6 +90,12 @@ export default tseslint.config(
         setTimeout: "readonly",
       },
     },
+    rules: {
+      "max-lines": [
+        "error",
+        { max: 1000, skipBlankLines: false, skipComments: false },
+      ],
+    },
   },
   {
     // Test drivers and maintenance scripts speak to stdout by design: their
@@ -85,6 +106,13 @@ export default tseslint.config(
     rules: {
       "no-console": "off",
     },
+  },
+  {
+    // Files already over the cap when the rule landed keep linting until they
+    // are split. check-line-budget.mjs holds each entry to its recorded count
+    // and retires it once the file is at or under its cap.
+    files: coreLineBudgetAllowlist,
+    rules: { "max-lines": "off" },
   },
   {
     ignores: [

@@ -3,7 +3,15 @@
 // tsconfig via parserOptions.project; each sibling package gets a later,
 // files-scoped block with its own tsconfig — flat config merges languageOptions,
 // so the later block wins for the files it matches.
+import { readFileSync } from "node:fs";
 import coreConfig from "./packages/core/eslint.config.js";
+
+const lineBudgetAllowlist = JSON.parse(
+  readFileSync(
+    new URL("./scripts/line-budget-allowlist.json", import.meta.url),
+    "utf8",
+  ),
+);
 
 const packageScope = (glob, packageDir) => ({
   files: [glob],
@@ -30,5 +38,12 @@ export default [
       "packages/contrib/test-repl.ts",
     ],
     rules: { "no-console": "off" },
+  },
+  {
+    // Files already over the cap when the rule landed keep linting until they
+    // are split. check-line-budget.mjs holds each entry to its recorded count
+    // and retires it once the file is at or under its cap.
+    files: Object.keys(lineBudgetAllowlist),
+    rules: { "max-lines": "off" },
   },
 ];
