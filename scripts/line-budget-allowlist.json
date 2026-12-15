@@ -1,7 +1,6 @@
 {
   "packages/contrib/browser/cdp.ts": 505,
   "packages/contrib/design/adapter.ts": 506,
-  "packages/contrib/design/audit.ts": 895,
   "packages/contrib/design/board-run.ts": 708,
   "packages/contrib/design/board.ts": 769,
   "packages/contrib/git/argv.ts": 592,
@@ -32,7 +31,6 @@
   "packages/core/src/extensions/memory/session-recall/analyze.ts": 605,
   "packages/core/src/extensions/memory/session-recall/ask.ts": 506,
   "packages/core/src/extensions/memory/session-recall/corpus-index.ts": 663,
-  "packages/core/src/extensions/memory/session-recall/search.ts": 852,
   "packages/core/src/extensions/memory/three-memory-stores/episodes.ts": 597,
   "packages/core/src/extensions/memory/three-memory-stores/index.ts": 576,
   "packages/core/src/extensions/self/watchdog/index.ts": 589,
