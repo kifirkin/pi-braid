@@ -47,7 +47,9 @@ distinction.
 | `compaction-outcome.ts`        | `session_compact` outcome stage, message_end delivery proof, agent_settled owner-input flush.                            |
 | `compaction-failed.ts`         | `session_compact_failed` cleanup, trace, failure routing, and shutdown cleanup.                                          |
 | `compaction-curator.ts`        | What a landed compaction returns: instruction files from the read record, whole or named by path.                        |
-| `compaction-retry.ts`          | Failure routing (threshold/overflow/summary-cap) + turn-end retry reset.                                                 |
+| `compaction-retry.ts`          | Entry for failure routing and retry triggers; re-exports the two parts.                                                  |
+| `compaction-retry-failures.ts` | Failure handlers: summary token-cap, overflow, transient, context-window, threshold.                                     |
+| `compaction-retry-triggers.ts` | Retry triggers (compaction, overflow, fail-safe dispatch) and turn-end retry reset.                                      |
 | `compaction-chunked.ts`        | Entry for bounded chunked summarization: the chunk chain, message serializer, test seam; re-exports the two parts.       |
 | `compaction-chunked-plan.ts`   | Chunk sizing constants, unit grouping, chunk packing, previous-summary lookup.                                           |
 | `compaction-chunked-fold.ts`   | Fold-shrink rung: prompt strings, fold-compression rewrite call, deterministic head-and-tail reduction.                  |
