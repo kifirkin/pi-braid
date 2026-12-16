@@ -21,19 +21,18 @@ export function gitRevision(root) {
   }
 }
 
-// The audit this census is generated for: the newest dated one in docs/. Naming a
-// dated file here would put a change-history date in a string literal, which the
-// placement rule refuses (and the audit doc's own name is the only place the date
-// belongs); the directory decides instead.
+// The census report belongs outside the repository (the operator's braid-docs
+// reports), so generatedFor stays null unless a dated audit doc was kept in
+// docs/ by an operator who chose to.
 export function selectAuditDoc(root) {
   try {
     const found = readdirSync(join(root, "docs"))
       .filter((f) => f.startsWith("DEAD-CODE-AUDIT-") && f.endsWith(".md"))
       .sort()
       .pop();
-    return found ? `docs/${found}` : "docs/DEAD-CODE-AUDIT.md";
+    return found ? `docs/${found}` : null;
   } catch {
-    return "docs/DEAD-CODE-AUDIT.md";
+    return null;
   }
 }
 

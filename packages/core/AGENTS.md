@@ -93,7 +93,7 @@ scratchpad action=continue                      # Resume goal + plan
 | `src/extensions/core/prompt-builder/identity.ts`       | Identity framings (identity, identity-core, repair, self-audit) + discovery stance; behavior policy lives in its owner modules |
 | `src/extensions/core/prompt-builder/tool-pipelines.ts` | Guarded multi-tool usage pipelines (PROMPT-ARCHITECTURE-REDESIGN D2; design history in `docs/HISTORY.md`)                      |
 | `src/extensions/enforcement/signals.ts`                | `enforcementSignals` - shared L1 signal state for prompt-builder; `pruneSignals()` evicts past the 3-turn retention window     |
-| Archived audits & proposals                            | Historical proposals superseded by `docs/HISTORY.md` / `docs/ROADMAP.md`                                                       |
+| Archived audits & proposals                            | Historical proposals superseded by `docs/HISTORY.md` / `docs/ROADMAP.md`; dated working reports live outside this repository   |
 
 ## State Management
 
@@ -111,6 +111,13 @@ Event handlers receive `(event, ctx: ExtensionContext)`. Tool execute functions 
 - **New fixtures import `node:test`.** 278 of the 440 test files under `packages/` carry hand-rolled runners, each re-deciding exit codes, failure reporting and whether to await a case; a census of them could not reliably tell a discarded async case from one handled by `.then(fn)`, which is exactly the shape where a failing case is counted green. An existing hand-rolled runner moves to `node:test` only when another change already opens that file, so this is a rule for new work, not a backlog.
 
 ## Doc Discipline
+
+`docs/` and `packages/*/docs/` hold documentation for users of the package: setup,
+reference, and design that is current. Dated audits, worker reports, measurement
+snapshots, trial logs and investigation write-ups are working records: they stay in
+the operator's `braid-docs/reports/` outside this repository and are never committed
+here. Release notes in `CHANGELOG.md` may state a result in prose without linking a
+report file.
 
 Every `.md` file in `docs/`, every `src/**/AGENTS.md`, and every top-level
 `*.md` carries a `<!-- status: ... -->` HTML comment near the top. The

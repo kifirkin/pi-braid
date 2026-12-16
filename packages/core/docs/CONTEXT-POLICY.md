@@ -108,5 +108,4 @@ a path block after the owner's turn count. The counters (`imagesDownscaled`,
 limits, evaluates a proposal through its policy engine (token budget, cooldown,
 cost-benefit), and either injects a `propose` entry or auto-executes; same-type
 proposals are debounced for five turns. Owner:
-[`src/extensions/memory/context-lifecycle/AGENTS.md`](../src/extensions/memory/context-lifecycle/AGENTS.md);
-what compaction loses: [`COMPACTION-LOSS-INVESTIGATION.md`](COMPACTION-LOSS-INVESTIGATION.md) (historical).
+[`src/extensions/memory/context-lifecycle/AGENTS.md`](../src/extensions/memory/context-lifecycle/AGENTS.md).

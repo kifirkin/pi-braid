@@ -2,8 +2,8 @@
 
 # src/lib/telemetry/ - Telemetry accumulators
 
-Bounded, zero-cost telemetry singletons for the degradation-detection loop
-(COMPACTION-LOSS-INVESTIGATION item 4). No per-turn work beyond integer
+Bounded, zero-cost telemetry singletons for the degradation-detection loop's
+compaction-loss telemetry. No per-turn work beyond integer
 increments; consumers read from `context_inspect` and heartbeat analytics.
 
 | File                   | Owns                                                                                                                                                                                                                                                                                                                                 |

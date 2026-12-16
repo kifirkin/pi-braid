@@ -1,6 +1,5 @@
 /**
- * Fixture test (P2a/P2c from COMPACTION-LOSS-INVESTIGATION item 4):
- * compaction loss telemetry.
+ * Fixture test: compaction loss telemetry.
  *
  * Coverage:
  *  (a) An aborted compaction is recorded into CompactionHealth, counted

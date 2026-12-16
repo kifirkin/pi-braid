@@ -117,7 +117,7 @@ all four tools call it; the destructive-verb guard remains one verb set in
 `packages/core/test/runtime/core/test-argv-tools.mjs` compares each tool against the shell form it
 replaces in the same directory, byte for byte where bytes can be equal and by the integer where they
 cannot (`wc -l` pads its count to eight columns in BSD, so the count and the whitespace are asserted
-separately). Report: `docs/NO-BASH-TOOLS-2026-11-24.md`.
+separately).
 
 ## Core 0.52.0: a close can record the gate that failed, and resolves it where it ran (2026-11-24)
 
@@ -141,9 +141,8 @@ token does not resolve there; with no recorded cwd it keeps this process's look-
 that no longer exists is named rather than swallowed.
 
 Both rules are judged against recorded instances each predicate must refuse and against their honest
-forms, so a rule that stopped refusing anything fails its own case. The report at
-`packages/core/reports/CLOSE-FALSIFIER-2026-11-24.md` carries the (d) census and its date range, and
-the seat observed the (b) defect on a real close before the fix: a gate row naming
+forms, so a rule that stopped refusing anything fails its own case. The (d) census and its date range were recorded at the time, and the seat
+observed the (b) defect on a real close before the fix: a gate row naming
 `./native/build/digmo-tract-test` was refused for not resolving, in a worktree where it resolved.
 
 ## Core 0.51.3: a wake re-derives its fact before it wakes the seat (2026-11-24)
