@@ -39,12 +39,13 @@ and delegate to the actual enforcement logic.
 
 ### Orchestrators (not `register-*`, but invoked at turn end)
 
-| File                  | Purpose                                                     |
-| --------------------- | ----------------------------------------------------------- |
-| `turn-end-handler.ts` | Main turn-end orchestrator. 376L.                           |
-| `routing-handler.ts`  | Routes turn-end events to specific analysis handlers. 215L. |
-| `turn-analysis.ts`    | Turn-level analysis logic. 141L.                            |
-| `message-analysis.ts` | Message-level analysis. 99L.                                |
+| File                  | Purpose                                                                     |
+| --------------------- | --------------------------------------------------------------------------- |
+| `turn-end-handler.ts` | Main turn-end orchestrator (empty-completion recognition, turn loop). 329L. |
+| `turn-end-l2.ts`      | L2 session-signal collection, cooldown tracking, bundle delivery. 302L.     |
+| `routing-handler.ts`  | Routes turn-end events to specific analysis handlers. 215L.                 |
+| `turn-analysis.ts`    | Turn-level analysis logic. 141L.                                            |
+| `message-analysis.ts` | Message-level analysis. 99L.                                                |
 
 ### Other utilities
 
