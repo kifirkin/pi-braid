@@ -25,7 +25,8 @@ runtime provides pi-ai at runtime - it's not bundled here.
 | `route-state.ts`     | Cross-session route state (probe/death/fail-back/warm-model records) over a shared, CAS-guarded file                                                                            |
 | `rotation-census.ts` | Bounded, durable count of route rotations (day, class, route pair): the class is handed in, the write never throws, no lock                                                     |
 | `state-paths.ts`     | Every state-file location this package writes: pi's agent directory, absolute-or-nothing (never relative to the cwd), plus the braid data root that mirrors core's `braidDir()` |
-| `ring-health.ts`     | Read-only health surface over the key-ring and route-state files: hash-only summaries, never a writer                                                                           |
+| `ring-health.ts`     | Entry point for the read-only health surface over the key-ring and route-state files; re-exports the public surface from `ring-health-*.ts`                                     |
+| `ring-health-*.ts`   | Parts: types, read (path resolution and ring-file reader), route (route report), exhaustion (exhausted-route slot), render (key-free summaries and tool text)                   |
 | `ring-provider.ts`   | Ring-backed api-key auth, and the re-pointing of a pi-ai provider definition onto a route's ring                                                                                |
 | `package.json`       | `@earendil-works/pi-coding-agent` + `@earendil-works/pi-ai` devDeps, `pi-ai` peerDep                                                                                            |
 | `tsconfig.json`      | TypeScript config for type checking                                                                                                                                             |
