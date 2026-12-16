@@ -14,6 +14,7 @@ promotion paths.
 | `types.ts`            | Type definitions for MemoryRecord, MemoryType, Episode                                                                         |
 | `heuristics.ts`       | The procedural store: file-backed rules, merge-on-write persistence, and the read/write helpers the `memory` tool delegates to |
 | `episodes.ts`         | Episode storage: how a chain of tool calls becomes an episodic memory                                                          |
+| `episodes-query.ts`   | Recall query construction: subject-term extraction, the shared query shape, the solution provenance label                      |
 | `episodes-disk.ts`    | The episode store on disk: append, compaction, and the versioned row read                                                      |
 | `tool-reliability.ts` | Tracks per-tool success rates; contributes to cross-session `episodic` memory                                                  |
 
