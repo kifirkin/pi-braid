@@ -1,6 +1,9 @@
 {
   "notFixtures": {
     "core/session-scan.mjs": "the scanner library behind the session-scan fixture, with a CLI entry that refuses to scan without an argument: a bare run prints that refusal and asserts nothing, so a pass here is a pass that cannot fail",
+    "core/test-skill-stats/store-cases.mjs": "a registration factory: the skill adoption counters fixture calls it at load to register its session-counter, durable-store, round-trip and corrupt-file cases, and it registers nothing when the runner loads it on its own",
+    "core/test-skill-stats/wiring-cases.mjs": "a registration factory: the skill adoption counters fixture calls it at load to register its handler-wiring and skill_stats output cases, and it registers nothing when the runner loads it on its own",
+    "core/test-skill-stats/session-profile-cases.mjs": "a registration factory: the skill adoption counters fixture calls it at load to register its per-session record, session-profile and monthly-rollup cases, and it registers nothing when the runner loads it on its own",
     "lib/deferred-delivery.mjs": "a shared helper: the deferred-chain fixtures import its waits and its exactly-one check, and it asserts nothing when the runner loads it on its own",
     "lib/fixture-guard.mjs": "a shared helper: the runner fixtures import its parse and typecheck refusals, and it asserts nothing when the runner loads it on its own",
     "lib/test-timer-wake-retry/harness.mjs": "a shared helper: the timer failed-wake retry fixture imports its setup, fake host and timer-file helpers, and it asserts nothing when the runner loads it on its own",
