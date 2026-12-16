@@ -62,7 +62,7 @@ export const READER_FILES = [
   "packages/providers/ring-lifecycle-settings.ts",
   "packages/providers/outage-watch/config.ts",
   "packages/telegram/src/lib/telegram-settings.ts",
-  "packages/telegram/src/lib/pause-control.ts",
+  "packages/telegram/src/lib/pause-control-state.ts",
   "packages/telegram/src/lib/tts.ts",
 ];
 
@@ -781,8 +781,8 @@ const OVERLAY_ROWS = [
     default: null,
     description: "Override the Telegram pause-state file location (built-in path when unset).",
     read: {
-      file: "packages/telegram/src/lib/pause-control.ts",
-      line: 82,
+      file: "packages/telegram/src/lib/pause-control-state.ts",
+      line: 41,
       evidence: "parsed?.braid?.telegram?.pauseStateFile",
     },
   },
