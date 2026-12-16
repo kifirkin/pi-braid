@@ -21,7 +21,6 @@
   "packages/core/src/extensions/memory/scratchpad/handlers.ts": 634,
   "packages/core/src/extensions/memory/session-recall/analyze.ts": 605,
   "packages/core/src/extensions/memory/session-recall/ask.ts": 506,
-  "packages/core/src/extensions/memory/session-recall/corpus-index.ts": 663,
   "packages/core/src/extensions/memory/three-memory-stores/episodes.ts": 597,
   "packages/core/src/extensions/memory/three-memory-stores/index.ts": 576,
   "packages/core/src/extensions/self/watchdog/index.ts": 589,
