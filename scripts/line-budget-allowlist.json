@@ -15,7 +15,6 @@
   "packages/core/src/extensions/core/run-tool/run.ts": 590,
   "packages/core/src/extensions/heartbeat/heartbeat-scheduler/policies.ts": 554,
   "packages/core/src/extensions/memory/context-manager/handlers/compaction-retry.ts": 556,
-  "packages/core/src/extensions/memory/session-recall/analyze.ts": 605,
   "packages/core/src/extensions/memory/session-recall/ask.ts": 506,
   "packages/core/src/extensions/memory/three-memory-stores/episodes.ts": 597,
   "packages/core/src/extensions/memory/three-memory-stores/index.ts": 576,
