@@ -9,7 +9,7 @@
  *  - criticLabel: lookup helper to get a critic's human-readable label
  */
 
-import { CRITICS } from "./critic-registry.js";
+import { CRITICS } from "./critic-registry/index.js";
 
 /** Shared verb-extraction regex used by entity-extraction heuristic fallback. */
 export const ENTITY_VERBS =
