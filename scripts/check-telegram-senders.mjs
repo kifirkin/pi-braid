@@ -340,7 +340,7 @@ const ROWS = [
     bound: "77 characters, the default constant re-measured below",
   },
   {
-    key: "packages/telegram/src/lib/decision-buttons.ts",
+    key: "packages/telegram/src/lib/decision-buttons-tap.ts",
     calls: 3,
     why: "decision buttons: rewrites a keyboard and answers the tap. A tap answer is not a message body, and the API caps it at 200 characters",
     gate: "exempt:callback",
