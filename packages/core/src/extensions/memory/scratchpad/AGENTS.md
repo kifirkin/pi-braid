@@ -58,11 +58,18 @@ needed (hypotheses, full done list, all learnings, filtered by id/turn).
 
 ## Files
 
-| File             | Purpose                                     |
-| ---------------- | ------------------------------------------- |
-| `index.ts`       | Extension entry point.                      |
-| `persistence.ts` | Read/write the per-project scratchpad file. |
-| `types.ts`       | TypeScript types for scratchpad items.      |
+| File                      | Purpose                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `index.ts`                | Extension entry point.                                               |
+| `handlers.ts`             | Action dispatch table; re-exports the handler parts below.           |
+| `handlers-types.ts`       | `HandlerResult`, the shape every handler returns.                    |
+| `handlers-read.ts`        | `read`, `continue`, `set_goal` handlers.                             |
+| `handlers-plan.ts`        | `add_plan`, `mark_done`, `remove_plan`, `elevate_to_plan` handlers.  |
+| `handlers-items.ts`       | notes/decisions/hypotheses add+remove, `clear_done`, `archive_done`. |
+| `handlers-learning.ts`    | `add_learning`, `persist_learnings`, constraints add+remove.         |
+| `handlers-maintenance.ts` | `note_compact`, `update_session`, `elevate_to_goal` handlers.        |
+| `persistence.ts`          | Read/write the per-project scratchpad file.                          |
+| `types.ts`                | TypeScript types for scratchpad items.                               |
 
 ## ID-based addressing
 
