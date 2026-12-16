@@ -1,5 +1,4 @@
 {
-  "packages/core/scripts/gen-braid-schema.mjs": 1108,
   "packages/core/test/runtime/core/test-skill-stats.mjs": 1059,
   "packages/core/test/runtime/fleet/drill.mjs": 1042,
   "packages/core/test/runtime/lib/test-check-write-scope.mjs": 1047,
