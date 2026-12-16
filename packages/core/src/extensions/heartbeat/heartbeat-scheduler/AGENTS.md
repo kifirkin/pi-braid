@@ -17,6 +17,7 @@ decomposed into sub-modules for clarity and testability:
 | `types.ts`                           | Type definitions for heartbeats, modules, policies                         |
 | `state.ts`                           | State management and configuration                                         |
 | `policies.ts`                        | Default policies (verification, context monitor)                           |
+| `policies-verification.ts`           | Tool-name sets and bash verification-shape classifier                      |
 | `meta-learning.ts`                   | Adaptive tick interval adjustment                                          |
 | `tick.ts`                            | Heartbeat tick engine: telemetry, advisories, policy and module passes     |
 | `delayed-whisper.ts`                 | Delayed whisper buffer and SOP whisper formatting                          |
