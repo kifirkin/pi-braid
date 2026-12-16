@@ -13,7 +13,6 @@
   "packages/core/src/extensions/core/polyfill/index.ts": 506,
   "packages/core/src/extensions/core/prompt-builder/instance-composition.ts": 599,
   "packages/core/src/extensions/core/run-tool/run.ts": 590,
-  "packages/core/src/extensions/enforcement/handlers/turn-end-handler.ts": 606,
   "packages/core/src/extensions/heartbeat/heartbeat-scheduler/policies.ts": 554,
   "packages/core/src/extensions/memory/context-manager/handlers/compaction-retry.ts": 556,
   "packages/core/src/extensions/memory/session-recall/analyze.ts": 605,
