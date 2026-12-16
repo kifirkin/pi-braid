@@ -213,7 +213,7 @@ test("whisperRecall cannot be fence-escaped by stored episode text", () => {
 
 const SITE_FILES = [
   "src/extensions/memory/three-memory-stores/handlers/whisper-recall.ts",
-  "src/extensions/memory/three-memory-stores/index.ts",
+  "src/extensions/memory/three-memory-stores/handlers/recall-loop.ts",
   "src/extensions/heartbeat/heartbeat-scheduler/modules/recaller.ts",
   "src/extensions/heartbeat/heartbeat-scheduler/index.ts",
   "src/lib/utils/sop-suggestion.ts",

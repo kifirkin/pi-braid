@@ -8,15 +8,19 @@ promotion paths.
 
 ## Architecture
 
-| File                  | Purpose                                                                                                                        |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `index.ts`            | Extension entry point; tool registrations and event listeners                                                                  |
-| `types.ts`            | Type definitions for MemoryRecord, MemoryType, Episode                                                                         |
-| `heuristics.ts`       | The procedural store: file-backed rules, merge-on-write persistence, and the read/write helpers the `memory` tool delegates to |
-| `episodes.ts`         | Episode storage: how a chain of tool calls becomes an episodic memory                                                          |
-| `episodes-query.ts`   | Recall query construction: subject-term extraction, the shared query shape, the solution provenance label                      |
-| `episodes-disk.ts`    | The episode store on disk: append, compaction, and the versioned row read                                                      |
-| `tool-reliability.ts` | Tracks per-tool success rates; contributes to cross-session `episodic` memory                                                  |
+| File                         | Purpose                                                                                                                        |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `index.ts`                   | Extension entry point; re-exports the data layer and registers the event handlers                                              |
+| `state.ts`                   | Per-session state factory and `getState` accessor shared by the entry and handler parts                                        |
+| `handlers/session-start.ts`  | `before_agent_start` subject capture and `session_start` store loading                                                         |
+| `handlers/recall-loop.ts`    | `tool_result` bookkeeping and `turn_end` episode and semantic auto-recall                                                      |
+| `handlers/whisper-recall.ts` | Auto-recall whisper rendering and delivery                                                                                     |
+| `types.ts`                   | Type definitions for MemoryRecord, MemoryType, Episode                                                                         |
+| `heuristics.ts`              | The procedural store: file-backed rules, merge-on-write persistence, and the read/write helpers the `memory` tool delegates to |
+| `episodes.ts`                | Episode storage: how a chain of tool calls becomes an episodic memory                                                          |
+| `episodes-query.ts`          | Recall query construction: subject-term extraction, the shared query shape, the solution provenance label                      |
+| `episodes-disk.ts`           | The episode store on disk: append, compaction, and the versioned row read                                                      |
+| `tool-reliability.ts`        | Tracks per-tool success rates; contributes to cross-session `episodic` memory                                                  |
 
 ## Three memory tiers
 
