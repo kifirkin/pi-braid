@@ -32,7 +32,9 @@ further:
 | `corpus-index-format.ts` | shard format: constants, row and manifest types, shard naming, extraction |
 | `corpus-index-read.ts`   | fail-closed shard reader, directory loader, freshness drift bound         |
 | `corpus-index-build.ts`  | the incremental writer: walks sessions, writes one shard per project      |
-| `ask.ts`                 | BM25 retrieval over that index and the cited answer's rendering           |
+| `ask.ts`                 | BM25 retrieval over that index; re-exports the types and formatting parts |
+| `ask-types.ts`           | ask hit, result and option types                                          |
+| `ask-format.ts`          | cited passages, population header and the stale-index refusal             |
 | `analyze.ts`             | multi-session LLM analysis entry: prompt, analysis input, re-exports      |
 | `analyze-events.ts`      | analyze event types and JSONL event extraction                            |
 | `analyze-digest.ts`      | `summarizeSession` and the bounded compressed digest                      |
