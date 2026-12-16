@@ -293,6 +293,13 @@ const ROWS = [
       "refuses a body over 280 characters with no structure; chunks what it accepts",
   },
   {
+    key: "packages/telegram/src/lib/notify/outbound-types.ts",
+    calls: 0,
+    why: "type declarations only: the quoted Bot API names are keys of the outbound refusal and source unions, and the module has no call site",
+    gate: "exempt:type",
+    bound: "nothing is posted",
+  },
+  {
     key: "packages/telegram/src/index.ts",
     calls: 0,
     why: "the extension entry point: the send tool, the turn summary, the turn-complete notify, the watchdog and outage seams, all built on one outbound sender",
