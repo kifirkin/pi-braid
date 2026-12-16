@@ -14,13 +14,16 @@ self-contained: it owns its Typebox schema, its execute function, and the
 
 ## Files
 
-| File             | Purpose                                                                                                           |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `think.ts`       | The `think` tool - structured thinking with chain tracking, calibration feedback, depth budgets.                  |
-| `hypothesize.ts` | The `hypothesize` tool - generate ranked hypotheses with heuristic + evidence-pool scoring (uses `./scoring.ts`). |
-| `verify.ts`      | The `verify` tool - recursive verification of code/reasoning/plans.                                               |
-| `finalize.ts`    | The `finalize` tool - pre-flight check before final answer.                                                       |
-| `scoring.ts`     | Internal helper: heuristic + evidence-pool scoring for hypotheses. Imported by `hypothesize.ts` only.             |
+| File                       | Purpose                                                                                                           |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `think.ts`                 | The `think` tool - structured thinking with chain tracking, calibration feedback, depth budgets.                  |
+| `hypothesize.ts`           | The `hypothesize` tool - generate ranked hypotheses with heuristic + evidence-pool scoring (uses `./scoring.ts`). |
+| `verify.ts`                | The `verify` tool - recursive verification of code/reasoning/plans.                                               |
+| `finalize.ts`              | The `finalize` tool - pre-flight check before final answer; re-exports `recordDeliverables`.                      |
+| `finalize-memory.ts`       | Episodic-memory cascade behind `finalize.ts`: write-gated episode, consolidation enqueue, failure principle.      |
+| `finalize-scratchpad.ts`   | Scratchpad helpers for `finalize.ts`: next pending task, unpersisted learning count, archive-done, auto-persist.  |
+| `finalize-deliverables.ts` | Project-scoped deliverables manifest recorder, re-exported by `finalize.ts`.                                      |
+| `scoring.ts`               | Internal helper: heuristic + evidence-pool scoring for hypotheses. Imported by `hypothesize.ts` only.             |
 
 ## Why not in `scheduling/` or `tools/`?
 
