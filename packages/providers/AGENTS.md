@@ -24,7 +24,8 @@ runtime provides pi-ai at runtime - it's not bundled here.
 | `outage-watch/`      | Parts: config, classify, render, claims, probe, guard, types, watch                                                                                                             |
 | `route-state.ts`     | Entry point for cross-session route state (probe/death/fail-back/warm-model records) over a shared, CAS-guarded file; re-exports the public surface from `route-state-*.ts`     |
 | `route-state-*.ts`   | Parts: types (record shapes and version), normalize (tolerant document normalization and shared helpers), store (in-memory document, lock, CAS write and mutation protocol)     |
-| `rotation-census.ts` | Bounded, durable count of route rotations (day, class, route pair): the class is handed in, the write never throws, no lock                                                     |
+| `rotation-census.ts` | Entry point for the bounded, durable count of route rotations (day, class, route pair); re-exports the public surface from `rotation-census-*.ts`                               |
+| `rotation-census-*`  | Parts: types (bounds, record shapes, shared day key), store (path resolution, tolerant read, bounded append, atomic write), render (the `ring_health` section text)             |
 | `state-paths.ts`     | Every state-file location this package writes: pi's agent directory, absolute-or-nothing (never relative to the cwd), plus the braid data root that mirrors core's `braidDir()` |
 | `presend-guard.ts`   | Entry point for the pre-send payload guard: settings policy, flush-root refusal, the shrink pass, and the re-exported public surface from `presend-guard-*.ts`                  |
 | `presend-guard-*.ts` | Parts: window (catalog model-id normalization and context-window index), payload (char estimate, byte measurement, stub text and oversized-string collection)                   |
