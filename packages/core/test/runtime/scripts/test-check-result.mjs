@@ -30,7 +30,7 @@
 // baseline block, whose verifier names no file so that every other case isolates
 // one leg.
 
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -140,6 +140,7 @@ function run(session, extraArgs = [], opts = {}) {
   return { code: r.status, stdout: r.stdout || "", stderr: r.stderr || "" };
 }
 
+const copyGate = (dir) => { const src = join(CHECK_RESULT, ".."); for (const n of readdirSync(src)) if (n === "check-result.mjs" || /^check-result-.+\.mjs$/.test(n)) copyFileSync(join(src, n), join(dir, n)); };
 const failLines = (stdout) => (stdout.match(/^FAIL/gm) || []).length;
 
 console.log(`validator under test: ${CHECK_RESULT}\n`);
@@ -200,8 +201,7 @@ check(
 );
 
 // The gate's own checkout is a default too, and only when the gate is inside
-// one: the same run from a copy outside any work tree names $PWD and nothing
-// else, which is what a copied-out single file has to say about itself.
+// one: a copy outside any work tree names $PWD and nothing else.
 if (gateCheckoutRoot !== "") {
   r = run(makeSession("own-checkout.jsonl", block({ source_revision: ghost })), [], {
     cwd: root,
@@ -215,7 +215,7 @@ if (gateCheckoutRoot !== "") {
   );
   const copyDir = join(root, "copied-gate");
   mkdirSync(copyDir, { recursive: true });
-  spawnSync("cp", [CHECK_RESULT, join(copyDir, "check-result.mjs")]);
+  copyGate(copyDir);
   const copySession = makeSession("own-checkout-copy.jsonl", block({ source_revision: ghost }));
   const copied = spawnSync(process.execPath, [join(copyDir, "check-result.mjs"), copySession], {
     encoding: "utf8",
@@ -1131,7 +1131,7 @@ const samplerPath = join(CHECK_RESULT, "..", "gate-sampler.mjs");
   const withSampler = join(root, "with-sampler");
   mkdirSync(withSampler, { recursive: true });
   const copied = join(withSampler, "check-result.mjs");
-  copyFileSync(CHECK_RESULT, copied);
+  copyGate(withSampler);
   writeFileSync(join(withSampler, "gate-sampler.mjs"), "// a re-runner these cases never call\n");
 
   const rr = run(makeSession("p-with-sampler.jsonl", unrun), [], { checkResult: copied });
