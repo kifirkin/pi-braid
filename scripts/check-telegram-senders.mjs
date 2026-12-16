@@ -32,7 +32,8 @@
  * Every detected file must be answered by a ROW, and a row is a claim this
  * script re-checks rather than a comment it stores:
  *
- *   gate "wire"           defines the Bot API request       → host literal + fetch
+ *   gate "wire"           defines the Bot API request       → host literal (or apiUrl call) + fetch
+ *   gate "facade"         delegates to the wire module      → imports ./outbound.js, builds no URL
  *   gate "gate"           is the outbound gate itself       → exports planOutbound
  *   gate "formatter"      plans through the gate            → names planOutbound or
  *                                                             createOutboundSender
@@ -247,12 +248,34 @@ function writeMethodsIn(text) {
  */
 const ROWS = [
   {
-    key: "packages/telegram/src/lib/telegram-client.ts",
-    calls: 10,
-    why: "the Bot API request itself: URL, multipart bodies, the response envelope. Every other Telegram path in this tree ends here",
+    key: "packages/telegram/src/lib/telegram-client/outbound.ts",
+    calls: 0,
+    why: "the Bot API write requests: send/edit/callback/chat-action/voice calls over the injectable fetch, URLs built by transport's apiUrl; every write path ends here",
     gate: "wire",
     bound:
       "4096 characters per message, 1024 per caption: the API's own cap, enforced by the callers",
+  },
+  {
+    key: "packages/telegram/src/lib/telegram-client/client.ts",
+    calls: 10,
+    why: "the TelegramClient facade: binds one injectable fetch to the outbound and inbound calls; builds no URL and makes no fetch call",
+    gate: "facade",
+    bound:
+      "delegates to outbound.ts and inbound.ts; nothing posted that they do not post",
+  },
+  {
+    key: "packages/telegram/src/lib/telegram-client/inbound.ts",
+    calls: 0,
+    why: "read-only Bot API calls (getUpdates, getMe, getFile, download): fetch with no write method in hand",
+    gate: "exempt:probe",
+    bound: "no write method; GET-only reads",
+  },
+  {
+    key: "packages/telegram/src/lib/telegram-client/transport.ts",
+    calls: 0,
+    why: "the API host literal, DEFAULT_BASE_URL and apiUrl builder shared by the outbound and inbound parts; no fetch call here",
+    gate: "exempt:probe",
+    bound: "no write method, no fetch: names the host only",
   },
   {
     key: "packages/telegram/src/lib/format-split.ts",
@@ -524,10 +547,18 @@ function verifyRow(row, text, absolute, kind, calls) {
   }
   switch (row.gate) {
     case "wire":
-      if (!has(HOST_RE))
-        problems.push("no API host: this is no longer the wire");
+      if (!has(HOST_RE) && !/\bapiUrl\s*\(/.test(text))
+        problems.push("no API host or apiUrl call: this is no longer the wire");
       // The client takes an injectable fetch, so the call is `fetchFn(...)`.
       if (!/\bfetch\w*\s*\(/.test(text)) problems.push("no fetch call");
+      break;
+    case "facade":
+      if (has(HOST_RE) || /\bapiUrl\s*\(/.test(text))
+        problems.push(
+          "builds the API URL itself: a facade delegates to the wire module",
+        );
+      if (!/from\s+["']\.\/outbound\.js["']/.test(text))
+        problems.push("does not import the wire module ./outbound.js");
       break;
     case "gate":
       if (!has(/export\s+function\s+planOutbound\b/))
