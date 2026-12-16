@@ -1,13 +1,10 @@
 {
-  "packages/contrib/browser/cdp.ts": 505,
   "packages/core/scripts/check-journal.mjs": 1013,
   "packages/core/scripts/check-result.mjs": 1166,
   "packages/core/scripts/check-write-scope.mjs": 1206,
   "packages/core/scripts/fleet/journal.mjs": 1178,
   "packages/core/scripts/fleet/supervisor.mjs": 1649,
   "packages/core/scripts/gen-braid-schema.mjs": 1108,
-  "packages/core/src/extensions/core/polyfill/index.ts": 506,
-  "packages/core/src/extensions/memory/session-recall/ask.ts": 506,
   "packages/core/test/runtime/core/test-skill-stats.mjs": 1059,
   "packages/core/test/runtime/fleet/drill.mjs": 1042,
   "packages/core/test/runtime/lib/test-check-write-scope.mjs": 1047,
