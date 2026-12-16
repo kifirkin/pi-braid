@@ -1,7 +1,7 @@
 /**
  * Tool provenance: records which extension registered each tool.
  *
- * Written by the loader's `registerTool` wrapper (src/loader/loader.ts,
+ * Written by the loader's `registerTool` wrapper (src/loader/loading.ts,
  * wrapForProvenance) as each extension registers its tools. Read by nobody:
  * the module exposes no getter, and the prompt-builder's Instance block builds
  * its extension list from discoverTopLevelExtensions() instead

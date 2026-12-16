@@ -34,7 +34,7 @@ fails until the other catches up.
 
 ## Enablement reference
 
-Braid extension loading is resolved by `src/loader/loader.ts` (`resolveEnabledExtensions`, loader.ts:327)
+Braid extension loading is resolved by `src/loader/loader.ts` (`resolveEnabledExtensions`, loader.ts:115)
 with priority: runtime overrides (`/modules on|off`) → `braid.modules` from two sources, the later
 winning per id (`~/.pi/agent/settings.json`, then braid's own module-overrides store where those
 toggles persist) → `BRAID_MODULES` env var → manifest defaults (`src/extensions/manifest.ts`). Always-on extensions (`alwaysOn: true`)
