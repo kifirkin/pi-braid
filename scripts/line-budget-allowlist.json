@@ -3,14 +3,10 @@
   "packages/core/test/runtime/fleet/drill.mjs": 1042,
   "packages/core/test/runtime/lib/test-check-write-scope.mjs": 1047,
   "packages/core/test/runtime/lib/test-prompt-budget.mjs": 1067,
-  "packages/core/test/runtime/scripts/test-check-result.mjs": 1209,
-  "packages/providers/test/ring-health.test.mjs": 1240,
   "packages/providers/test/rotation-engine.test.mjs": 1014,
   "packages/providers/test/virtual-router.test.mjs": 1135,
   "packages/telegram/test/decision-buttons.test.mjs": 1006,
   "packages/telegram/test/inbound-poller.test.mjs": 1036,
-  "packages/telegram/test/index.test.mjs": 3114,
   "packages/telegram/test/live-update.test.mjs": 1125,
-  "packages/telegram/test/poller-guard.test.mjs": 1479,
   "packages/telegram/test/tool-logic.test.mjs": 1096
 }
