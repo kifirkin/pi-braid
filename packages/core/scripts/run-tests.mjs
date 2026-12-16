@@ -236,6 +236,14 @@ const ALLOWANCES = new Map([
     },
   ],
   [
+    "lib/test-check-doc-drift.mjs",
+    {
+      ms: 120_000,
+      reason:
+        "10.5s with the pool to itself, but it timed out at the 60s default in four of six pooled runs while three workers were also compiling on the same box (its work spawns git and the doc-drift scanner across the repo, so it follows the box); the allowance is what lets a loaded box report which doc drifted instead of being killed here as an opaque timeout",
+    },
+  ],
+  [
     "scripts/test-check-result.mjs",
     {
       ms: 150_000,
