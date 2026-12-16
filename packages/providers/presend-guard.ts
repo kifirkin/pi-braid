@@ -29,12 +29,26 @@
 // ring fallback reads. Only models known to the providers catalog
 // (venice-catalog.ts) are guarded: an unknown model's context window is
 // unknown, and guessing it would either no-op or shrink legitimate requests.
+//
+// The sizing and candidate helpers live in the sibling `presend-guard-payload.ts`
+// and the catalog window index in `presend-guard-window.ts`; this file keeps
+// the settings policy and the shrink pass and re-exports the public surface.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { providerLog } from "./log";
 import { braidDataRoot } from "./state-paths";
+import {
+  BYTE_MEASURE_FRACTION,
+  BYTE_SHRINK_MIN_CHARS,
+  buildPresendStub,
+  collectOversizedStrings,
+  estimatePayloadChars,
+  measurePayloadBytes,
+  stubMessage,
+  type PayloadSize,
+} from "./presend-guard-payload";
 
 /** Scope for providerLog lines from this guard. */
 const SCOPE = "providers/presend-guard";
@@ -146,182 +160,6 @@ function nonNegativeNumber(value: unknown, fallback: number): number {
     : fallback;
 }
 
-/** One catalog model's id/window pair, as the catalog declares them. */
-export interface CatalogWindowEntry {
-  id?: unknown;
-  contextWindow?: unknown;
-}
-
-/** The guard's window lookup over one catalog. */
-export interface ContextWindowIndex {
-  resolve(modelId: string): number | undefined;
-}
-
-/**
- * Normalized form of a model id: lowercase, dots → dashes.
- *
- * A route may spell a catalog id with dots (`deepseek-v4.1-flash`) while the
- * catalog spells it with dashes (`deepseek-v4-1-flash`); it is the same model
- * with the same window, so the join has to survive the spelling.
- */
-export function normalizeModelId(modelId: string): string {
-  return modelId.toLowerCase().replace(/\./g, "-");
-}
-
-/**
- * Build the model-id → context-window index from one catalog: the exact id
- * (unchanged), plus a normalized key for every catalog id. A dot-form request
- * id resolves into the normalized key of the dash-form catalog id it names.
- *
- * Ambiguity rule: when two catalog models share a normalized key but declare
- * different windows, neither is added to the normalized index. Resolving a
- * collision by picking one would shrink requests for a large-window model
- * against a small window's budget — worse than not shrinking. Exact ids keep
- * resolving, including the two that collided, so a precise spelling is never
- * lost. Lookup order is exact, then normalized; an id neither index knows
- * stays `undefined` and the caller's guard no-ops.
- */
-export function buildContextWindowIndex(
-  models: readonly CatalogWindowEntry[],
-): ContextWindowIndex {
-  const exact = new Map<string, number>();
-  for (const model of models) {
-    const id = model?.id;
-    const window = model?.contextWindow;
-    if (typeof id !== "string" || id === "") continue;
-    if (typeof window !== "number" || !Number.isFinite(window) || window <= 0)
-      continue;
-    exact.set(id, window);
-  }
-  const normalized = new Map<string, number>();
-  const ambiguous = new Set<string>();
-  for (const [id, window] of exact) {
-    const key = normalizeModelId(id);
-    // Another catalog id is spelled exactly like this key (a dash id, when the
-    // id itself is already normalized): the two windows would answer the same
-    // lookup. `owner` is this id's own window when the id is its own key.
-    const owner = exact.get(key);
-    if (owner !== undefined && owner !== window) {
-      ambiguous.add(key);
-      continue;
-    }
-    const prior = normalized.get(key);
-    if (prior !== undefined && prior !== window) {
-      ambiguous.add(key);
-      continue;
-    }
-    // Every id gets a normalized entry, including one already in normalized
-    // form: that identity entry is what a dot-form request id resolves into.
-    normalized.set(key, window);
-  }
-  for (const key of ambiguous) normalized.delete(key);
-  return {
-    resolve(modelId: string): number | undefined {
-      return exact.get(modelId) ?? normalized.get(normalizeModelId(modelId));
-    },
-  };
-}
-
-/**
- * Estimate the char size of one message content (string or block array).
- * Text blocks count their text; image_url blocks count their URL string
- * (base64 data URLs dominate real 413 bodies); unknown shapes fall back to
- * their JSON length.
- */
-export function estimateMessageContentChars(content: unknown): number {
-  if (typeof content === "string") return content.length;
-  if (!Array.isArray(content)) {
-    if (content == null) return 0;
-    try {
-      return JSON.stringify(content).length;
-    } catch {
-      return 0;
-    }
-  }
-  let total = 0;
-  for (const block of content) {
-    if (!block || typeof block !== "object") continue;
-    const b = block as {
-      type?: string;
-      text?: unknown;
-      image_url?: { url?: unknown };
-      data?: unknown;
-    };
-    if (b.type === "text" && typeof b.text === "string") total += b.text.length;
-    else if (b.type === "image_url" && typeof b.image_url?.url === "string")
-      total += b.image_url.url.length;
-    else if (b.type === "image" && typeof b.data === "string")
-      total += b.data.length;
-    else if (b.type != null) {
-      try {
-        total += JSON.stringify(block).length;
-      } catch {
-        /* unserializable block — ignore */
-      }
-    }
-  }
-  return total;
-}
-
-/** Estimate the whole payload's char size (messages array; JSON fallback). */
-export function estimatePayloadChars(payload: unknown): number {
-  if (!payload || typeof payload !== "object") return 0;
-  const messages = (payload as Record<string, unknown>).messages;
-  if (!Array.isArray(messages)) {
-    try {
-      return JSON.stringify(payload).length;
-    } catch {
-      return 0;
-    }
-  }
-  let total = 0;
-  for (const msg of messages) {
-    if (!msg || typeof msg !== "object") continue;
-    total += estimateMessageContentChars(
-      (msg as Record<string, unknown>).content,
-    );
-  }
-  return total;
-}
-
-/** The byte arm: a 413 measures SERIALIZED BYTES, so a body far inside the
- *  token budget can still be refused, and the token arm can never fire for it.
- *  It acts only against a cap the operator declared — inventing a byte number
- *  would shrink legitimate large-window requests, a worse failure than a loud
- *  413. Below this share of the cap the char estimate is trusted: a char is
- *  one UTF-16 unit while the UTF-8 byte count of the same text is at least as
- *  large, so the estimate is a lower bound and no serialization is spent. */
-const BYTE_MEASURE_FRACTION = 0.6;
-
-/** Byte-arm candidate floor. The token arm's 256KB floor leaves every mid-size
- *  tool result in place, and a megabyte of 20-100KB results is exactly the
- *  body a transport refuses. */
-const BYTE_SHRINK_MIN_CHARS = 8_192;
-
-/** A payload's size on the wire, and whether it was serialized to find it. */
-interface PayloadSize {
-  bytes: number;
-  measured: boolean;
-}
-
-/** Measure a payload in bytes. Above `exactAbove` the payload is serialized
- *  once and its UTF-8 JSON length used; below it the char estimate stands as a
- *  lower bound and no serialization is spent. */
-function measurePayloadBytes(
-  payload: unknown,
-  estChars: number,
-  exactAbove: number,
-): PayloadSize {
-  if (!(estChars > exactAbove)) return { bytes: estChars, measured: false };
-  try {
-    const json = JSON.stringify(payload);
-    if (typeof json !== "string") return { bytes: estChars, measured: false };
-    return { bytes: Buffer.byteLength(json, "utf8"), measured: true };
-  } catch {
-    return { bytes: estChars, measured: false };
-  }
-}
-
 /** The single line a request above the report threshold writes. */
 function reportPayloadBytes(
   modelId: string | undefined,
@@ -339,106 +177,6 @@ function reportPayloadBytes(
         ? "no byte cap is declared (braid.context.presendGuard, field maxRequestBytes)"
         : `declared cap is ${cap} bytes`),
   );
-}
-
-/** Build the stub text for one shrunk string (brief format, ~500 char head). */
-export function buildPresendStub(
-  label: string,
-  bytes: number,
-  path: string,
-  text: string,
-): string {
-  let stub = `[offloaded: ${label} result, ${bytes} bytes — flushed to disk: ${path}]`;
-  const head = text.slice(0, 500);
-  if (head) stub += `\n[first ${head.length} chars: ${head}]`;
-  return stub;
-}
-
-/** One oversized string found in a request message. */
-interface OversizedString {
-  messageIndex: number;
-  blockIndex: number; // -1 → the whole content is this string
-  text: string;
-  kind: "text" | "image-url";
-}
-
-/** Strings of at least `floorChars` in the messages, largest first. */
-function collectOversizedStrings(
-  messages: unknown[],
-  floorChars: number,
-): OversizedString[] {
-  const found: OversizedString[] = [];
-  messages.forEach((msg, messageIndex) => {
-    if (!msg || typeof msg !== "object") return;
-    const content = (msg as Record<string, unknown>).content;
-    if (typeof content === "string") {
-      if (content.length >= floorChars && !content.startsWith("[offloaded:")) {
-        found.push({
-          messageIndex,
-          blockIndex: -1,
-          text: content,
-          kind: "text",
-        });
-      }
-    } else if (Array.isArray(content)) {
-      (content as unknown[]).forEach((block, blockIndex) => {
-        if (!block || typeof block !== "object") return;
-        const b = block as {
-          type?: string;
-          text?: unknown;
-          image_url?: { url?: unknown };
-        };
-        if (
-          b.type === "text" &&
-          typeof b.text === "string" &&
-          b.text.length >= floorChars
-        ) {
-          found.push({ messageIndex, blockIndex, text: b.text, kind: "text" });
-        } else if (
-          b.type === "image_url" &&
-          typeof b.image_url?.url === "string" &&
-          b.image_url.url.length >= floorChars
-        ) {
-          found.push({
-            messageIndex,
-            blockIndex,
-            text: b.image_url.url,
-            kind: "image-url",
-          });
-        }
-      });
-    }
-  });
-  found.sort((a, b) => b.text.length - a.text.length);
-  return found;
-}
-
-/** Apply one stub to a cloned message at (messageIndex, blockIndex). */
-function stubMessage(
-  messages: unknown[],
-  cand: OversizedString,
-  stub: string,
-): void {
-  const original = messages[cand.messageIndex] as
-    | Record<string, unknown>
-    | undefined;
-  if (!original || typeof original !== "object") return;
-  if (cand.blockIndex === -1) {
-    messages[cand.messageIndex] = { ...original, content: stub };
-    return;
-  }
-  const content = original.content;
-  if (!Array.isArray(content)) return;
-  const blocks = [...(content as unknown[])];
-  const block = blocks[cand.blockIndex];
-  if (!block || typeof block !== "object") return;
-  // A base64 image block is REPLACED (type + body change); a text block keeps
-  // its other fields (toolCallId-adjacent metadata never rides on blocks).
-  blocks[cand.blockIndex] =
-    cand.kind === "text"
-      ? { ...(block as object), text: stub }
-      : { type: "text", text: stub };
-  messages[cand.messageIndex] = { ...original, content: blocks };
 }
 
 export interface PresendGuardResult {
@@ -681,3 +419,18 @@ export function shrinkDoomedPayload(
     measured,
   };
 }
+
+export {
+  buildContextWindowIndex,
+  normalizeModelId,
+} from "./presend-guard-window";
+export type {
+  CatalogWindowEntry,
+  ContextWindowIndex,
+} from "./presend-guard-window";
+
+export {
+  buildPresendStub,
+  estimateMessageContentChars,
+  estimatePayloadChars,
+} from "./presend-guard-payload";
