@@ -126,12 +126,12 @@ the watchdog `AGENTS.md`, `/modules` in `SETUP.md`.
 ## Appendix: standalone packages surfaced into the braid prompt
 
 The braid prompt surfaces every tool the loaded packages and pi-core provide via
-`getAllTools()` (`prompt-builder/index.ts:300`); documented tools render their
+`getAllTools()` (`prompt-builder/tools-section.ts:10`); documented tools render their
 `TOOL_GUIDELINES` reflection in the `Available tools:` list (single
 rendering; the per-tool guideline no longer appears twice in the guidelines
 section). Tools without a reflection - including the `context_compress` /
 `context_inspect` / `context_navigate` / `context_proposals` family, whose
-strategy is owned by `contextNavigationGuidelines` in `prompt-builder/index.ts`
+strategy is owned by `contextNavigationGuidelines` in `prompt-builder/guidelines-section.ts:74`
 (single home; a one-liner here would only restate it), and `offload_recover`,
 whose affordance is named by the `[offloaded ...]` stub at exactly the moment
 it is needed (the stub carries the invocation; a standing reflection would
