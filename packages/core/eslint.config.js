@@ -107,13 +107,17 @@ export default tseslint.config(
       "no-console": "off",
     },
   },
-  {
-    // Files already over the cap when the rule landed keep linting until they
-    // are split. check-line-budget.mjs holds each entry to its recorded count
-    // and retires it once the file is at or under its cap.
-    files: coreLineBudgetAllowlist,
-    rules: { "max-lines": "off" },
-  },
+  ...(coreLineBudgetAllowlist.length > 0
+    ? [
+        {
+          // Files already over the cap when the rule landed keep linting until
+          // they are split. check-line-budget.mjs holds each entry to its
+          // recorded count and retires it once the file is at or under its cap.
+          files: coreLineBudgetAllowlist,
+          rules: { "max-lines": "off" },
+        },
+      ]
+    : []),
   {
     ignores: [
       "dist/**",
