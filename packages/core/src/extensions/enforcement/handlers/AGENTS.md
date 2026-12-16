@@ -61,6 +61,19 @@ and delegate to the actual enforcement logic.
 See `./analysis/AGENTS.md` for the 6 analysis handlers
 (bpe, dreamer, drift, feedback, mars, reflection).
 
+### Over-correction gate parts
+
+The accusation-triggered irreversible-action gate is split across four sibling
+files in this directory. `over-correction-gate.ts` stays the entry that
+`register-tool-call.ts` imports and re-exports every original name.
+
+| File                             | Purpose                                                                              |
+| -------------------------------- | ------------------------------------------------------------------------------------ |
+| `over-correction-gate.ts`        | Entry: mode dispatch, lift check, block reason, `checkOverCorrectionGate`.           |
+| `over-correction-matchers.ts`    | EN/RU accusation and owner-confirmation regex matchers.                              |
+| `over-correction-destructive.ts` | Destructive bash/write classification (git, rm, emptying tracked or manifest files). |
+| `over-correction-transcript.ts`  | Inbound message collection, latest user message, acceptance-signal hot check.        |
+
 ## Why so mixed?
 
 Historical: enforcement grew organically as new concerns were added.
