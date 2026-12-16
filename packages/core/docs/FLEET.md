@@ -138,15 +138,21 @@ is past it.
 
 ## Where the code is
 
-| File                                                                           | What it owns                                                      |
-| ------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| [`../scripts/fleet/cli.mjs`](../scripts/fleet/cli.mjs)                         | The four commands, argv, the help text, the tier reporting.       |
-| [`../scripts/fleet/journal.mjs`](../scripts/fleet/journal.mjs)                 | The schema, the claim, the transaction, the busy timeout.         |
-| [`../scripts/fleet/supervisor.mjs`](../scripts/fleet/supervisor.mjs)           | The loop, reconciliation, the drain, leases, the control socket.  |
-| [`../scripts/fleet/driver-rpc.mjs`](../scripts/fleet/driver-rpc.mjs)           | The driver that runs a node through a real pi child.              |
-| [`../scripts/fleet/driver-scripted.mjs`](../scripts/fleet/driver-scripted.mjs) | The deterministic driver the crash drill uses.                    |
-| [`../scripts/fleet/tool-guard.mjs`](../scripts/fleet/tool-guard.mjs)           | The pre-execution guard that refuses a repeated effect on resume. |
-| [`../scripts/fleet/procs.mjs`](../scripts/fleet/procs.mjs)                     | Process liveness and resident memory, read from the kernel.       |
+| File                                                                                         | What it owns                                                      |
+| -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| [`../scripts/fleet/cli.mjs`](../scripts/fleet/cli.mjs)                                       | The four commands, argv, the help text, the tier reporting.       |
+| [`../scripts/fleet/journal.mjs`](../scripts/fleet/journal.mjs)                               | The schema, the claim, the transaction, the busy timeout.         |
+| [`../scripts/fleet/supervisor.mjs`](../scripts/fleet/supervisor.mjs)                         | Control channel, stop, status and the entry point.                |
+| [`../scripts/fleet/supervisor-core.mjs`](../scripts/fleet/supervisor-core.mjs)               | Construction, start and reconciliation of dead turns.             |
+| [`../scripts/fleet/supervisor-maintenance.mjs`](../scripts/fleet/supervisor-maintenance.mjs) | The ask drain, store deferral, fencing, scheduling and idle exit. |
+| [`../scripts/fleet/supervisor-drive.mjs`](../scripts/fleet/supervisor-drive.mjs)             | Driving one node: driver, prompt, events, settle.                 |
+| [`../scripts/fleet/supervisor-prompts.mjs`](../scripts/fleet/supervisor-prompts.mjs)         | The prompts the supervisor sends and the parsers for replies.     |
+| [`../scripts/fleet/supervisor-control.mjs`](../scripts/fleet/supervisor-control.mjs)         | The control socket path, identity and request client.             |
+| [`../scripts/fleet/supervisor-store.mjs`](../scripts/fleet/supervisor-store.mjs)             | Store and deferral facts shared by the supervisor parts.          |
+| [`../scripts/fleet/driver-rpc.mjs`](../scripts/fleet/driver-rpc.mjs)                         | The driver that runs a node through a real pi child.              |
+| [`../scripts/fleet/driver-scripted.mjs`](../scripts/fleet/driver-scripted.mjs)               | The deterministic driver the crash drill uses.                    |
+| [`../scripts/fleet/tool-guard.mjs`](../scripts/fleet/tool-guard.mjs)                         | The pre-execution guard that refuses a repeated effect on resume. |
+| [`../scripts/fleet/procs.mjs`](../scripts/fleet/procs.mjs)                                   | Process liveness and resident memory, read from the kernel.       |
 
 The guarantee the supervisor is built around is narrower than "it resumes": no
 completed effect is repeated and no node is silently lost, across a crash. The
