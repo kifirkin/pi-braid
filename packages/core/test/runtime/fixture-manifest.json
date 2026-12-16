@@ -10,6 +10,12 @@
     "lib/test-timer-wake-retry/cancel-recovery.mjs": "a registration factory: the timer failed-wake retry fixture calls it at load to register its cancel, grace, settings and recovery cases, and it registers nothing when the runner loads it on its own",
     "lib/test-timer-wake-retry/e2e.mjs": "a registration factory: the timer failed-wake retry fixture calls it at load to register its end-to-end wiring cases, and it registers nothing when the runner loads it on its own",
     "test-all.mjs": "the root aggregator: it spawns every file beside it, so counting it as a pass would count the suite twice",
-    "lib/suite-lock-bench.mjs": "a shared helper: the suite-lock fixtures build their bench repository with it, and it asserts nothing when the runner loads it on its own"
+    "lib/suite-lock-bench.mjs": "a shared helper: the suite-lock fixtures build their bench repository with it, and it asserts nothing when the runner loads it on its own",
+    "lib/test-worker-registry/helpers.mjs": "the worker-registry fixtures' temp-dir, git, session and result-block builders, imported by the four registration factories; exports functions and asserts nothing on its own",
+    "lib/test-worker-registry/tests-core.mjs": "the worker-registry CRUD registration factory, called by the entry fixture at load; exports one function and asserts nothing on its own",
+    "lib/test-worker-registry/tests-registry.mjs": "the worker-registry persistence/lookup/schema registration factory, called by the entry fixture at load; exports one function and asserts nothing on its own",
+    "lib/test-worker-registry/tests-verdict.mjs": "the worker-registry verdict and effect-evidence registration factory, called by the entry fixture at load; exports one function and asserts nothing on its own",
+    "lib/test-worker-registry/tests-tool-actions.mjs": "the worker-registry tool-action registration factory, called by the entry fixture at load; exports one function and asserts nothing on its own",
+    "lib/test-worker-registry/tests-tool-lifecycle.mjs": "the worker-registry lifecycle-tool registration factory, called by the entry fixture at load; exports one function and asserts nothing on its own"
   }
 }
