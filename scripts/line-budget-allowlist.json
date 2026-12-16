@@ -29,7 +29,6 @@
   "packages/core/src/extensions/memory/three-memory-stores/episodes.ts": 597,
   "packages/core/src/extensions/memory/three-memory-stores/index.ts": 576,
   "packages/core/src/extensions/self/watchdog/index.ts": 589,
-  "packages/core/src/lib/ai/text-classifier.ts": 746,
   "packages/core/src/lib/detection/degradation-detector.ts": 583,
   "packages/core/src/lib/detection/tool-loop-detector.ts": 508,
   "packages/core/src/lib/enforcement/adherence-meter.ts": 668,
