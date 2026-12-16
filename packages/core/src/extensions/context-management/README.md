@@ -53,7 +53,7 @@ marker, not by name:
 | `deep`      | Deep code analysis, dependency graph |
 
 The role family is a list of deferred tools keyed by role; the named profiles
-are exact sets. See `PROFILES` and `ROLE_FAMILY` in `index.ts`.
+are exact sets. See `PROFILES` and `ROLE_FAMILY` in `profiles.ts`.
 
 ## How It Works
 
@@ -95,8 +95,8 @@ set_tool_profile profile=research
 
 ## Adding a Profile
 
-Edit `PROFILES` in `index.ts`, then add the name to the `Type.Union` literals in
-`createSetToolProfileTool`:
+Edit `PROFILES` in `profiles.ts`, then add the name to the `Type.Union` literals in
+`createSetToolProfileTool` in `tool.ts`:
 
 ```typescript
 const PROFILES: Record<string, string[]> = {
@@ -117,7 +117,7 @@ const PROFILES: Record<string, string[]> = {
 - **Named profiles are flat tool lists**, not additive layers. A profile
   replaces the active set entirely. This keeps the token count predictable.
 - **`set_tool_profile` is in every named profile** (see the `PROFILES` table in
-  `index.ts`), so a profile switch can never lock the agent out of switching
+  `profiles.ts`), so a profile switch can never lock the agent out of switching
   to another profile. It stays registered whether or not it is active.
 - **The role default only activates deferred tools.** A direct tool stays
   active; the profile has no authority to remove one.
