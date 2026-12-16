@@ -16,6 +16,10 @@
     "lib/test-worker-registry/tests-registry.mjs": "the worker-registry persistence/lookup/schema registration factory, called by the entry fixture at load; exports one function and asserts nothing on its own",
     "lib/test-worker-registry/tests-verdict.mjs": "the worker-registry verdict and effect-evidence registration factory, called by the entry fixture at load; exports one function and asserts nothing on its own",
     "lib/test-worker-registry/tests-tool-actions.mjs": "the worker-registry tool-action registration factory, called by the entry fixture at load; exports one function and asserts nothing on its own",
-    "lib/test-worker-registry/tests-tool-lifecycle.mjs": "the worker-registry lifecycle-tool registration factory, called by the entry fixture at load; exports one function and asserts nothing on its own"
+    "lib/test-worker-registry/tests-tool-lifecycle.mjs": "the worker-registry lifecycle-tool registration factory, called by the entry fixture at load; exports one function and asserts nothing on its own",
+    "scripts/test-check-result/revision-cases.mjs": "the check-result fixture's section (a)-(f) runner, called by the entry fixture at load; exports one function and asserts nothing on its own",
+    "scripts/test-check-result/stamp-capability-cases.mjs": "the check-result fixture's section (g)-(h) runner, called by the entry fixture at load; exports one function and asserts nothing on its own",
+    "scripts/test-check-result/freshness-evidence-cases.mjs": "the check-result fixture's section (i)-(n) runner, called by the entry fixture at load; exports one function and asserts nothing on its own",
+    "scripts/test-check-result/parity-session-cases.mjs": "the check-result fixture's section (o)-(q) runner, called by the entry fixture at load; exports one function and asserts nothing on its own"
   }
 }
