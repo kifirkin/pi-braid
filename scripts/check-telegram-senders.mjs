@@ -322,13 +322,27 @@ const ROWS = [
     bound: "nothing is posted",
   },
   {
-    key: "packages/telegram/src/lib/pause-control.ts",
-    calls: 4,
-    why: "the pause control keyboard: two module constants, a tap answer, and the placement edit that re-applies the same body, no caller text",
+    key: "packages/telegram/src/lib/pause-control-keyboard.ts",
+    calls: 1,
+    why: "the pause control keyboard: two module constants, the keyboard builder and the shared body renderer controlBody; sends only that body, no caller text",
     gate: "exempt:constant",
     constants: ["CONTROL_RUNNING_TEXT", "CONTROL_PAUSED_TEXT"],
     maxLength: 49,
     bound: "49 characters, the longer of the two constants re-measured below",
+  },
+  {
+    key: "packages/telegram/src/lib/pause-control-placement.ts",
+    calls: 1,
+    why: "control placement after the pause-control split: posts or edits the shared controlBody only, no caller text",
+    gate: "control-body",
+    bound: "the controlBody constants: 49 characters",
+  },
+  {
+    key: "packages/telegram/src/lib/pause-control-tap.ts",
+    calls: 2,
+    why: "pause-control tap handler: answers the callback and refreshes the shared controlBody keyboard, no caller text",
+    gate: "control-body",
+    bound: "the controlBody constants: 49 characters",
   },
   {
     key: "packages/telegram/src/lib/inbound-poller/poller.ts",
@@ -559,6 +573,12 @@ function verifyRow(row, text, absolute, kind, calls) {
         );
       if (!/from\s+["']\.\/outbound\.js["']/.test(text))
         problems.push("does not import the wire module ./outbound.js");
+      break;
+    case "control-body":
+      if (!has(/\bcontrolBody\s*\(/))
+        problems.push(
+          "does not build from controlBody: this row covers no caller text",
+        );
       break;
     case "gate":
       if (!has(/export\s+function\s+planOutbound\b/))
