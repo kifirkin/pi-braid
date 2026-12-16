@@ -28,7 +28,7 @@ SOP extraction, optional hint-quality classification). These calls
 
 The contract (verified by `test/runtime/lib/test-classifier-abort-handling.mjs`):
 
-1. `tryModelCall` in `src/lib/ai/text-classifier.ts` threads `ctx.signal`
+1. `tryModelCall` in `src/lib/ai/text-classifier-model-call.ts` threads `ctx.signal`
    through to `callLlm`. When `ctx.signal` is set (agent streaming or
    session signal active), ESC aborts parallel braid LLM calls cleanly.
 2. `callLlm` in `src/lib/ai/llm-call-core.ts` checks `signal?.aborted === true`
