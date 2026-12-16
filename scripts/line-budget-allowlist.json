@@ -1,7 +1,6 @@
 {
   "packages/contrib/browser/cdp.ts": 505,
   "packages/contrib/design/adapter.ts": 506,
-  "packages/contrib/git/argv.ts": 592,
   "packages/contrib/state-paths.test.ts": 516,
   "packages/core/scripts/check-journal.mjs": 1013,
   "packages/core/scripts/check-result.mjs": 1166,
