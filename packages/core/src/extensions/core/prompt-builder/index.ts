@@ -4,9 +4,8 @@ import {
   registerSessionStartHandler,
   SessionPhase,
 } from "../../../lib/state/session-start-queue.js";
-import { getAgentDir, loadProjectContextFiles } from "@earendil-works/pi-coding-agent";
 
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { RESOURCES_DISCOVER, AGENT_SETTLED } from "../../../lib/core/event-names.js";
 import { gatherContextState, contextSection } from "./context-section.js";
 import { deliverActiveSpecs } from "../../../lib/cognitive/openspec.js";
@@ -15,13 +14,12 @@ import { deliverAwarenessWhisper, type AwarenessCounts } from "./awareness-whisp
 import { getContextUsage } from "../../../lib/detection/context-tiers.js";
 import { readTelegramPollerLiveness } from "../../../lib/state/telegram-poller-liveness.js";
 import type { PromptSection } from "./section.js";
-import { linesSection, simpleSection, composeSections, composeSectionMap } from "./section.js";
+import { simpleSection, composeSections, composeSectionMap } from "./section.js";
 import { recordPromptParts, type PromptPart } from "./prompt-parts.js";
 import { piReferenceSection } from "./pi-reference-section.js";
 import { customSectionsFrom } from "./custom-sections.js";
 import { publishPromptSections } from "./section-publish.js";
 import { toolPipelineLines } from "./tool-pipelines.js";
-import { TOOL_GUIDELINES, resolveOwnedToolLine } from "./tool-guidelines.js";
 import {
   getCatalogFirstSentence,
   getToolsGuidanceCompact,
@@ -40,14 +38,19 @@ import {
 import { surfaceDisciplineSection } from "./surface-discipline-section.js";
 import { registerCodemodeCompact } from "./codemode-compact.js";
 import { skillsLoadingText } from "../skills-tool/loading-guidance.js";
-import {
-  reconstructProjectDocsSection,
-  resetProjectDocsSectionCache,
-} from "./project-docs-section.js";
+import { resetProjectDocsSectionCache } from "./project-docs-section.js";
 import { setCachedSkills } from "../skills-tool/index.js";
 import { getCachedVisibleSkills } from "../skills-tool/auto-inject.js";
 import { reconstructMemorySection, resetMemorySectionCache } from "./memory-section.js";
 import { preferenceSections } from "./preferences-section.js";
+import {
+  getPromptState,
+  datetimeRefreshDecision,
+  DATETIME_REFRESH_INTERVAL_MS,
+} from "./prompt-state.js";
+import { guidelinesSection } from "./guidelines-section.js";
+import { toolsSection } from "./tools-section.js";
+import { projectContextSection } from "./project-context-section.js";
 import { gatherInstanceData, renderCompactInstance } from "./instance-composition.js";
 import { sendTrackedMessage } from "../../../lib/utils/injection-tracker.js";
 import { formatLocalTime } from "../../../lib/utils/local-time.js";
@@ -63,31 +66,6 @@ import {
 import { createLogger } from "../../../lib/core/logger.js";
 
 const log = createLogger("prompt-builder/timer");
-
-/** Datetime drift-guard window: re-anchor the agent's clock after 30 minutes. */
-export const DATETIME_REFRESH_INTERVAL_MS = 30 * 60 * 1000;
-
-/**
- * Datetime drift-guard decision (pure; exported for the fixture test).
- *
- *   anchorAt === 0  -> session start not observed yet: the system prompt's
- *                     own datetime stamp IS the first anchor (no whisper).
- *   age >= 30 min   -> inject + re-anchor (the re-anchor IS the rate limit:
- *                      exactly one refresh per 30-min window).
- *   age <  30 min   -> skip.
- *
- * Returns the new anchor (0 means "set anchor silently, no whisper").
- */
-export function datetimeRefreshDecision(
-  anchorAt: number,
-  nowMs: number,
-): { inject: boolean; newAnchor: number } {
-  if (anchorAt === 0) return { inject: false, newAnchor: nowMs };
-  if (nowMs - anchorAt >= DATETIME_REFRESH_INTERVAL_MS) {
-    return { inject: true, newAnchor: nowMs };
-  }
-  return { inject: false, newAnchor: anchorAt };
-}
 
 /**
  * Prompt Builder - Reconstruction from Structured Data
@@ -133,175 +111,7 @@ export function datetimeRefreshDecision(
  * against the transcript individually. See section-publish.ts.
  */
 
-import { getExtensionState, getSessionIdSafe } from "../../../lib/state/extension-state.js";
-
-interface PromptBuilderState {
-  insightsSent: boolean;
-  /**
-   * Fresh clock: epoch ms of the last
-   * datetime anchor the agent saw. 0 = session start not yet observed (the
-   * system prompt stamps the datetime once at session start — that stamp is
-   * the first anchor). The drift guard injects a one-line datetime whisper
-   * when >30 min have passed since the last anchor (rate-limited to
-   * once/30min by construction — each injection re-anchors).
-   */
-  lastDatetimeAnchorAt: number;
-}
-
-function getPromptState(ctx: ExtensionContext): PromptBuilderState {
-  return getExtensionState(ctx, "prompt-builder", () => ({
-    insightsSent: false,
-    lastDatetimeAnchorAt: 0,
-  }));
-}
-/**
- * Extract the first sentence of a description for the tool listing.
- *
- * Used only for tools WITHOUT a TOOL_GUIDELINES reflection (contrib / npm
- * tools). Documented tools render their reflection directly in the tools
- * section.
- *
- * Tool descriptions should be written so the first sentence contains both
- * "what it does" and "when to use" — this extracts that first sentence cleanly.
- */
-// Guidelines render before tools (pi-core native pattern): Identity →
-// Guidelines → Discovery/Pipelines → Tools → Context → Instance.
-
-/**
- * File tool guidelines: bash/grep/find/ls usage (pi-core native pattern).
- * Conditional on tool availability — only shows if bash is present.
- */
-function fileToolGuidelines(toolNames: string[]): string[] {
-  const lines: string[] = [];
-  const hasBash = toolNames.includes("bash");
-  const hasGrep = toolNames.includes("grep");
-  const hasFind = toolNames.includes("find");
-  const hasLs = toolNames.includes("ls");
-  if (hasBash && !hasGrep && !hasFind && !hasLs) {
-    lines.push("Use bash for file operations like ls, rg, find");
-  } else if (hasBash && (hasGrep || hasFind || hasLs)) {
-    lines.push(
-      "Prefer grep/find/ls tools over bash for file exploration (faster, respects .gitignore)",
-    );
-  }
-  return lines;
-}
-
-/**
- * Communication guidelines: pi-native directives, guarded by tool availability.
- *
- * "Show file paths" is guarded by read/bash presence — no point telling the
- * agent to show file paths if it can't access files to begin with.
- *
- * Research backing: Bakhshi (2026) arXiv:2604.19768 - LLMs exhibit systematic
- * epistemic-rhetorical patterns at ~2x human rate
- */
-function communicationGuidelines(toolNames: string[]): string[] {
-  const lines: string[] = [
-    "Write text that reads naturally, as if written by a human, not generated by a machine",
-  ];
-  const hasRead = toolNames.includes("read");
-  const hasBash = toolNames.includes("bash");
-  if (hasRead || hasBash) {
-    lines.push("Show file paths clearly when working with files");
-  }
-  return lines;
-}
-
-/**
- * Context navigation pipeline guidelines (tool-availability-guarded).
- *
- * Teaches the agent the session-tree mental model and the archival stance —
- * the two policy sentences. Tool mechanics stay in tool descriptions (dedup
- * with the tools channel).
- *
- * Concise: no markdown headings, no excessive structure.
- */
-function contextNavigationGuidelines(toolNames: string[]): string[] {
-  const lines: string[] = [];
-  const hasContextNavigate = toolNames.includes("context_navigate");
-  const hasContextCompress = toolNames.includes("context_compress");
-
-  if (!hasContextNavigate && !hasContextCompress) {
-    return lines;
-  }
-
-  lines.push("");
-
-  if (hasContextNavigate) {
-    lines.push(
-      "The session is a branching tree \u2014 tag positions, log to see history, checkout to jump to a leaf with its context summarized. Use backupTag to save your spot before jumping.",
-    );
-  }
-
-  if (hasContextCompress) {
-    // Generic pipeline stance: thresholds live
-    // in one place only — the extension ladder (context-thresholds.ts,
-    // enforced by context-lifecycle advisories). The prompt carries the
-    // stance, not a second copy of the numbers.
-    lines.push(
-      "Context is finite: tag positions before archival, archive old ranges deliberately, inspect health often; obey context-lifecycle advisories.",
-    );
-  }
-
-  return lines;
-}
-
-/**
- * Assemble all guidelines into a single section, placed before tools.
- * Order: file tools → communication → context navigation.
- * Each family is a clear sub-structure for easy maintainability.
- *
- * Per-tool instructions render once, in the TOOLS section, from
- * TOOL_GUIDELINES (synced with TOOLS.md). This section keeps only
- * cross-tool habits.
- */
-function guidelinesSection(toolNames: string[]): PromptSection {
-  const allLines = [
-    ...fileToolGuidelines(toolNames),
-    ...communicationGuidelines(toolNames),
-    ...contextNavigationGuidelines(toolNames),
-  ];
-  return linesSection("guidelines", allLines, { dedup: true });
-}
-
-function toolsSection(
-  tools: ReturnType<ExtensionAPI["getAllTools"]>,
-  compact = false,
-): PromptSection {
-  // One line per tool — single rendering. Per-tool line priority
-  //  (ownership inversion): the tool's OWNING package declares its
-  // guideline via `promptGuidelines` in its own registration (native seam:
-  // registerTool stores the raw definition, getAllTools exposes it) → else
-  // TOOL_GUIDELINES (braid-owned + pi builtins, synced 1:1 with TOOLS.md) →
-  // else EXTERNAL_TOOL_GUIDELINES (last-resort map for unpatched third-party
-  // packages) → else NO ROW. Exception: the five pinned builtins
-  // (read/bash/edit/write/powershell) render TOOL_GUIDELINES over their
-  // owners' thinner self-registered lines — see PINNED_BUILTIN_OVERRIDES in
-  // tool-guidelines.ts. Descriptions live in the API tools channel; the
-  // guideline never restates them.
-  const visibleTools = tools
-    .filter((t) => t.name && (t.description || TOOL_GUIDELINES[t.name]))
-    .map((t) => {
-      // The runtime exposes promptGuidelines on tool objects though the
-      // shipped pi-ai type omits it — widen locally.
-      const line = resolveOwnedToolLine(
-        t.name,
-        (t as { promptGuidelines?: unknown }).promptGuidelines as string[] | undefined,
-        compact,
-      );
-      return line ? `- ${t.name}: ${line}` : null;
-    })
-    .filter((line): line is string => line !== null)
-    .join("\n");
-
-  return {
-    name: "tools",
-    render: () => {
-      return `Available tools:\n${visibleTools || "(none)"}\n\nOther custom tools may exist depending on the project.`;
-    },
-  };
-}
+import { getSessionIdSafe } from "../../../lib/state/extension-state.js";
 
 /**
  * The identity seat join, exported as a pure function: the handler's REAL
@@ -315,30 +125,6 @@ export function identitySection(): PromptSection {
     "identity",
     [IDENTITY_INTRO, WORK_ETHIC, REPAIR_DISCIPLINE, SELF_MANAGEMENT, COMMUNICATION].join("\n\n"),
   );
-}
-
-async function projectContextSection(cwd: string, ctx: ExtensionContext): Promise<PromptSection> {
-  // Uses pi-core's exported `loadProjectContextFiles` — the canonical
-  // resolution order: agent-dir global context, then cwd-ancestors
-  // (most-root last), deduped by path.
-  //
-  // Pointer-only model: we DO NOT inject AGENTS.md / CLAUDE.md content
-  // into the system prompt. Instead we render plain-text pointer lines
-  // (`- <basename> at <path>`) listing the files, and let the agent `read`
-  // the full content on demand. This mirrors the skills model and prevents
-  // the agent from pattern-matching against stale doc references when
-  // parsing ambiguous external output.
-
-  // loadProjectContextFiles is sync, so wrap the call in a microtask
-  // so the function remains `async` (matches PromptSection contract).
-  const contextFiles = await Promise.resolve().then(() =>
-    loadProjectContextFiles({ cwd, agentDir: getAgentDir() }),
-  );
-
-  return {
-    name: "project-docs",
-    render: async () => reconstructProjectDocsSection(contextFiles, ctx),
-  };
 }
 
 import { createPromptInspectTool } from "./inspect.js";
@@ -632,6 +418,9 @@ export default function promptBuilderExtension(pi: ExtensionAPI) {
 }
 
 export { gatherContextState, contextSection };
+// Datetime refresh re-export: the fixture test imports both through
+// this entry path alongside the section surfaces.
+export { DATETIME_REFRESH_INTERVAL_MS, datetimeRefreshDecision };
 // Timer recovery re-export: test-timer-recovery.mjs and
 // test-timer-wake-retry.mjs import through this path; owning-session
 // scoping is the shared store's invariant (scheduling/timer/recovery.ts).
