@@ -1,7 +1,6 @@
 {
   "packages/contrib/browser/cdp.ts": 505,
   "packages/contrib/design/adapter.ts": 506,
-  "packages/contrib/state-paths.test.ts": 516,
   "packages/core/scripts/check-journal.mjs": 1013,
   "packages/core/scripts/check-result.mjs": 1166,
   "packages/core/scripts/check-write-scope.mjs": 1206,
@@ -12,7 +11,6 @@
   "packages/core/src/extensions/core/polyfill/index.ts": 506,
   "packages/core/src/extensions/memory/session-recall/ask.ts": 506,
   "packages/core/src/lib/detection/tool-loop-detector.ts": 508,
-  "packages/core/src/lib/store/versioned.ts": 523,
   "packages/core/test/runtime/core/test-skill-stats.mjs": 1059,
   "packages/core/test/runtime/fleet/drill.mjs": 1042,
   "packages/core/test/runtime/lib/test-check-write-scope.mjs": 1047,
@@ -20,7 +18,6 @@
   "packages/core/test/runtime/lib/test-timer-wake-retry.mjs": 1657,
   "packages/core/test/runtime/lib/test-worker-registry.mjs": 1468,
   "packages/core/test/runtime/scripts/test-check-result.mjs": 1209,
-  "packages/providers/rotation-census.ts": 541,
   "packages/providers/test/ring-health.test.mjs": 1240,
   "packages/providers/test/rotation-engine.test.mjs": 1014,
   "packages/providers/test/route-walk-classes.test.mjs": 1559,
