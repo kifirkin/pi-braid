@@ -94,7 +94,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -102,8 +102,7 @@ import { fileURLToPath } from "node:url";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "../../..");
 const SCRIPT = join(ROOT, "scripts", "check-write-scope.mjs");
-const COLLECT = join(ROOT, "scripts", "lib", "collect-files.mjs");
-
+const LIB = join(ROOT, "scripts", "lib");
 /** Build a throwaway repo with one planted file, run the check, remove it. */
 function runCase(relPath, content, extras = {}) {
   const tree = mkdtempSync(join(tmpdir(), "writescan-"));
@@ -111,7 +110,8 @@ function runCase(relPath, content, extras = {}) {
     const scriptsDir = join(tree, "packages/core/scripts");
     mkdirSync(join(scriptsDir, "lib"), { recursive: true });
     copyFileSync(SCRIPT, join(scriptsDir, "check-write-scope.mjs"));
-    copyFileSync(COLLECT, join(scriptsDir, "lib", "collect-files.mjs"));
+    copyFileSync(join(LIB, "collect-files.mjs"), join(scriptsDir, "lib", "collect-files.mjs"));
+    cpSync(join(LIB, "write-scope"), join(scriptsDir, "lib", "write-scope"), { recursive: true });
     for (const [path, text] of Object.entries(extras)) {
       const extra = join(tree, path);
       mkdirSync(dirname(extra), { recursive: true });
