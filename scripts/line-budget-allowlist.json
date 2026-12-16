@@ -1,6 +1,4 @@
 {
-  "packages/core/scripts/check-journal.mjs": 1013,
-  "packages/core/scripts/check-result.mjs": 1166,
   "packages/core/scripts/gen-braid-schema.mjs": 1108,
   "packages/core/test/runtime/core/test-skill-stats.mjs": 1059,
   "packages/core/test/runtime/fleet/drill.mjs": 1042,
@@ -19,6 +17,5 @@
   "packages/telegram/test/index.test.mjs": 3114,
   "packages/telegram/test/live-update.test.mjs": 1125,
   "packages/telegram/test/poller-guard.test.mjs": 1479,
-  "packages/telegram/test/tool-logic.test.mjs": 1096,
-  "scripts/dead-code-census.mjs": 1033
+  "packages/telegram/test/tool-logic.test.mjs": 1096
 }
