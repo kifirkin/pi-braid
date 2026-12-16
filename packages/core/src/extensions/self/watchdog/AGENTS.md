@@ -11,7 +11,10 @@ conditions with no model call and escalates them.
 
 | File                      | Purpose                                                                                                                                            |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `index.ts`                | Extension surface: per-session state, whisper/tg delivery, engine wiring, turn-progress feeds, session shutdown.                                   |
+| `index.ts`                | Extension surface: session lifecycle handlers, turn-progress feeds, status command.                                                                |
+| `session-state.ts`        | Per-session registries (passive observer map, live engine map) and their accessors; the extension's only module-level mutable state.               |
+| `session-lifecycle.ts`    | Builds, starts and disposes the per-session engine, its wake-delivery feed publication and keyring probe wrapper.                                  |
+| `delivery.ts`             | Escalation delivery: wake/quiet/terminal-stop whisper channels and the optional one-line tg signal.                                                |
 | `engine.ts`               | Entry point: public exports, shared helpers (latch read, escalation action, milestone/budget gates), tracker wiring, detect pass, snapshot.        |
 | `engine-types.ts`         | Shared types and code-constant defaults (`WatchdogConfig`, condition/snapshot records, re-warn and latch constants, `formatWatchdogDuration`).     |
 | `engine-stall.ts`         | Turn-stall episodes: per-session stall map, progress observers, classification gate, resume-marker plus abort remediation, terminal hand-backs.    |
