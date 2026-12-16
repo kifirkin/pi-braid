@@ -33,7 +33,9 @@ further:
 | `corpus-index-read.ts`   | fail-closed shard reader, directory loader, freshness drift bound         |
 | `corpus-index-build.ts`  | the incremental writer: walks sessions, writes one shard per project      |
 | `ask.ts`                 | BM25 retrieval over that index and the cited answer's rendering           |
-| `analyze.ts`             | multi-session LLM analysis                                                |
+| `analyze.ts`             | multi-session LLM analysis entry: prompt, analysis input, re-exports      |
+| `analyze-events.ts`      | analyze event types and JSONL event extraction                            |
+| `analyze-digest.ts`      | `summarizeSession` and the bounded compressed digest                      |
 | `context-aggregate.ts`   | the `context` action's aggregation                                        |
 | `stats.ts`               | session-file statistics                                                   |
 
