@@ -1,6 +1,6 @@
 /**
  * Skills auto-inject — the module-level visible-skill cache and its accessors
- * (written by index.ts's setCachedSkills).
+ * (written by skill-cache.ts's setCachedSkills).
  */
 
 import type { CatalogEntry } from "../loading-guidance.js";
@@ -8,8 +8,8 @@ import type { TriggerSource } from "../skill-triggers.js";
 
 // Cached skills access
 // Populated by prompt-builder's before_agent_start via setCachedSkills().
-// We import the module-level cache from index.ts (the setter is already
-// exported; we add an export for the getter).
+// The single module-level skill cache: skill-cache.ts writes it through
+// updateSkillCache, and auto-inject reads it through getCachedSkills.
 
 export interface CachedSkill {
   name: string;
@@ -28,11 +28,11 @@ export interface CachedSkill {
 }
 
 // Shared module-level variable rather than a per-module copy: the import
-// cycle is safe — index.ts calls setCachedSkills, auto-inject reads
+// cycle is safe — skill-cache.ts calls setCachedSkills, auto-inject reads
 // getCachedSkills.
 let _skillsCache: CachedSkill[] = [];
 
-/** Called by index.ts's setCachedSkills to keep the auto-inject cache in sync. */
+/** Called by skill-cache.ts's setCachedSkills to write the cache. */
 export function updateSkillCache(skills: CachedSkill[]): void {
   _skillsCache = skills;
 }
