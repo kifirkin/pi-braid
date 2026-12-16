@@ -1,8 +1,4 @@
 {
-  "packages/core/test/runtime/core/test-skill-stats.mjs": 1059,
-  "packages/core/test/runtime/fleet/drill.mjs": 1042,
-  "packages/core/test/runtime/lib/test-check-write-scope.mjs": 1047,
   "packages/providers/test/rotation-engine.test.mjs": 1014,
-  "packages/telegram/test/decision-buttons.test.mjs": 1006,
-  "packages/telegram/test/inbound-poller.test.mjs": 1036
+  "packages/telegram/test/decision-buttons.test.mjs": 1006
 }
