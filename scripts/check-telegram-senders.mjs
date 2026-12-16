@@ -301,11 +301,11 @@ const ROWS = [
     bound: "the gate's: 280 characters plain, chunked when formatted",
   },
   {
-    key: "packages/telegram/src/lib/tool-logic.ts",
+    key: "packages/telegram/src/lib/tool-logic-types.ts",
     calls: 0,
-    why: "the tool's send logic: resolves the chat, the reply markup and the configured cap, then sends through the outbound sender",
-    gate: "formatter",
-    bound: "the configured sendMaxChars (4096 by default)",
+    why: "type declarations only: the quoted Bot API names are key literals of the client field in the send deps, and the module has no call site",
+    gate: "exempt:type",
+    bound: "nothing is posted",
   },
   {
     key: "packages/telegram/src/lib/notify/live-update/tracker.ts",
