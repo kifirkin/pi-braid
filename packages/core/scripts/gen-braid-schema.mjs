@@ -633,7 +633,7 @@ const OVERLAY_ROWS = [
     type: "object",
     default: null,
     description: "Per-extension-ref enable/disable overlay (manifest defaults when unset).",
-    read: { file: `${CORE}/src/loader/loader.ts`, line: 197, evidence: "modules ?? {}" },
+    read: { file: `${CORE}/src/loader/loader.ts`, line: 342, evidence: "modules ?? {}" },
   },
   {
     path: "braid.contrib",
