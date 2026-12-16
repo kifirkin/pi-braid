@@ -66,6 +66,12 @@ const SHIPPED_FLEET_FILES = [
   "driver-scripted.mjs",
   "journal.mjs",
   "procs.mjs",
+  "supervisor-control.mjs",
+  "supervisor-core.mjs",
+  "supervisor-drive.mjs",
+  "supervisor-maintenance.mjs",
+  "supervisor-prompts.mjs",
+  "supervisor-store.mjs",
   "supervisor.mjs",
   "tool-guard.mjs",
 ];
