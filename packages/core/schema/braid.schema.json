@@ -89,7 +89,7 @@
                   "default": true,
                   "description": "Pre-send shrink guard against a model's context window.",
                   "type": "boolean",
-                  "x-source": "packages/providers/presend-guard.ts:88"
+                  "x-source": "packages/providers/presend-guard.ts:102"
                 }
               },
               "type": "object"

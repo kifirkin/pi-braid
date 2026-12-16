@@ -257,7 +257,7 @@ const MECHANICAL_ROWS = [
     description: "Pre-send shrink guard against a model's context window.",
     read: {
       file: "packages/providers/presend-guard.ts",
-      line: 88,
+      line: 102,
       evidence: "raw?.braid?.context?.presendGuard?.enabled",
     },
     mech: { const: "PRESGUARD_DEFAULT_ENABLED", prop: null },
