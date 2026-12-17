@@ -107,11 +107,8 @@ npm run check:docs     # doc status markers
 npm run check:deps     # dependency and layer hygiene
 ```
 
-`.github/workflows/ci.yml` runs the same checks on every pull request. The doc gates live in
-`packages/core/scripts`: they fail on a broken in-repo link, an em dash in prose, a status marker
-that went missing, a domain literal in a shared layer, and a count that no longer matches its
-source. Contributor conventions are in [CONTRIBUTING.md](packages/core/CONTRIBUTING.md) and
-[AGENTS.md](AGENTS.md).
+`.github/workflows/ci.yml` runs the same checks on every pull request. Contributor
+conventions are in [CONTRIBUTING.md](packages/core/CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 
 ## Support
 
