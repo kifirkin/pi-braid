@@ -14,7 +14,7 @@
  *       control half is not optional;
  *   (d) over this repository's own two packs, the merged `code-search` is
  *       absent while its successor `code-refactoring` is present, and the
- *       three deprecated pack skills are absent.
+ *       restored pack skills (meme, socratic-irony, twitter) are advertised.
  *
  * Hermetic: HOME is redirected to a temp dir BEFORE the dist imports, so the
  * real agent tree is never touched.
@@ -205,7 +205,7 @@ test("a retired skill's row is still cached, so an explicit read still resolves"
   );
 });
 
-test("this repository's packs: code-search is not advertised, code-refactoring is", () => {
+test("this repository's packs: code-search is not advertised, code-refactoring and the restored skills are", () => {
   const rows = repoSkillRows();
   assert.ok(rows.length > 0, "the repository must ship skills for this assertion to mean anything");
   setCachedSkills(rows);
@@ -232,7 +232,10 @@ test("this repository's packs: code-search is not advertised, code-refactoring i
     "no part of the assembled catalog block may name code-search",
   );
   for (const name of ["socratic-irony", "twitter", "meme"]) {
-    assert.ok(!rowNames.includes(name), `${name} declares status: deprecated and must not be advertised`);
+    assert.ok(
+      rowNames.includes(name),
+      `${name} is active and must be advertised in the catalog block`,
+    );
   }
 
   // History: the merged file is on disk and its row is still in the cache.
