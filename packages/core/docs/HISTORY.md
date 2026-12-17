@@ -105,6 +105,5 @@ in git.
 ## Where it stands
 
 The monorepo publishes weekly `main.N` iterations, gates every change behind
-typecheck, lint, tests, doc checks, and the private-data scan, and stays an
-early-stage project by its own README's honest label. The open working set is
-in [ROADMAP.md](ROADMAP.md).
+typecheck, lint, tests, doc checks, and the private-data scan. The open working
+set is in [ROADMAP.md](ROADMAP.md).

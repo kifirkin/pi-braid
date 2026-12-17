@@ -13,9 +13,6 @@ register tools, listen for session events, and shape the system prompt. pi-braid
 five npm workspaces, each declaring what it adds through the `pi.extensions` / `pi.skills` fields in
 its `package.json`. pi does not auto-discover workspaces, so you register the packages you want.
 
-> **Early-stage software.** Entry points and settings keys track pi's extension API, so expect
-> changes before 1.0. Not production-hardened.
-
 ## Packages
 
 | Package   | What you get                                                                                                    | npm name             |
@@ -116,10 +113,9 @@ that went missing, a domain literal in a shared layer, and a count that no longe
 source. Contributor conventions are in [CONTRIBUTING.md](packages/core/CONTRIBUTING.md) and
 [AGENTS.md](AGENTS.md).
 
-## Status and support
+## Support
 
-Single-maintainer project in active development; no support channel. Bugs and requests go to the
-[issue tracker](https://github.com/kifirkin/pi-braid/issues).
+Bugs and feature requests go to the [issue tracker](https://github.com/kifirkin/pi-braid/issues).
 
 ## License
 

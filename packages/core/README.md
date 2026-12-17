@@ -13,8 +13,6 @@ stop claiming unfinished work.
 
 <!-- braid:intro:end -->
 
-> **Early-stage software.** APIs may change. Not production-hardened.
-
 ## Install
 
 ```bash
