@@ -32,7 +32,7 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -372,14 +372,18 @@ describe("trigger caps", () => {
     it("a phrase past the character cap fails naming the skill, the length and the cap", () => {
       const { copy, tree } = copyPack();
       try {
-        const target = nearestCapSkill(scan([{ dir: copy, label: "copy" }]));
+        const name = "trigger-cap-char-control";
         const phrase = `planted ${"x".repeat(MAX_TRIGGER_CHARS + 1 - "planted ".length)}`;
-        plantFrontmatter(join(copy, target.name, "SKILL.md"), `trigger: "${phrase}"`);
+        mkdirSync(join(copy, name));
+        writeFileSync(
+          join(copy, name, "SKILL.md"),
+          `---\nname: ${name}\ndescription: "planted control for the character cap"\nvalidated: 2026-12-17\nverdict: UNVALIDATED\ntriggers:\n  - "${phrase}"\n---\n`,
+        );
 
         const red = runCheck(copy);
         assert.equal(red.status, 1, `a planted over-long phrase must fail:\n${red.out}`);
-        const line = lineNaming(red.out, target.name);
-        assert.ok(line !== "", `the failure must name ${target.name}:\n${red.out}`);
+        const line = lineNaming(red.out, name);
+        assert.ok(line !== "", `the failure must name ${name}:\n${red.out}`);
         assert.ok(
           line.includes(String(MAX_TRIGGER_CHARS + 1)),
           `the failure must name the length ${MAX_TRIGGER_CHARS + 1}:\n${line}`,
