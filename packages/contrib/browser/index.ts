@@ -28,7 +28,7 @@ import { registerBrowserCommand } from "./manager.js";
 import { makeBrowserRenderer, type BrowserToolResult } from "./renderer.js";
 import { browserScreenshot } from "./screenshot.js";
 import { readBrowserSettings } from "./settings.js";
-import { clearTabs, runSessionCleanups } from "./tabs.js";
+import { clearTabs, closeScrapingChrome, runSessionCleanups } from "./tabs.js";
 import { browserEval, browserNavigate, browserSnapshot } from "./tools-page.js";
 
 const log = createLogger("browser");
@@ -126,6 +126,7 @@ export default function browserExtension(pi: ExtensionAPI) {
   pi.on("session_shutdown", async () => {
     clearTabs();
     runSessionCleanups();
+    closeScrapingChrome();
   });
 
   // Core: always loaded (4 tools + the manager command)

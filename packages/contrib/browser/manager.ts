@@ -14,6 +14,7 @@ import type { BrowserSettings } from "./settings.js";
 import {
   DEBUG_PORTS,
   clearTabs,
+  closeScrapingChrome,
   ensureTab,
   getActiveTab,
   getAllTabs,
@@ -151,6 +152,7 @@ async function connectBrowser(ctx: ExtensionCommandContext): Promise<void> {
 async function disconnectBrowser(ctx: ExtensionCommandContext): Promise<void> {
   clearTabs();
   runSessionCleanups();
+  closeScrapingChrome();
   ctx.ui.notify("Browser disconnected", "info");
 }
 

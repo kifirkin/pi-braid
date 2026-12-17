@@ -7,9 +7,11 @@
 import {
   CdpClient,
   isBrowserAvailable,
+  killStaleScrapingChrome,
   spawnChrome,
   waitForChrome,
 } from "./cdp.js";
+import { browserProfileDir } from "../state-paths.js";
 
 export const DEBUG_PORTS = [9222, 9225];
 
@@ -83,8 +85,15 @@ export function switchToTab(id: string): TabEntry | undefined {
   return tab;
 }
 
-/** Close a tab and switch to another if needed */
-export function closeTab(id: string): TabEntry | undefined {
+/** Close a browser tab on the page and in the registry. */
+export async function closeTab(id: string): Promise<TabEntry | undefined> {
+  const target = getTab(id);
+  if (!target) return undefined;
+  try {
+    await target.client.send("Page.close");
+  } catch {
+    // The tab may already be closed; registry cleanup still runs.
+  }
   const tab = removeTab(id);
   if (!tab) return undefined;
 
@@ -96,6 +105,19 @@ export function closeTab(id: string): TabEntry | undefined {
     if (remaining.length > 0) setActiveTab(remaining[0].id);
   }
   return tab;
+}
+
+/** Close the scraping Chrome this extension started, if it is still running. */
+export function closeScrapingChrome(): number[] {
+  const profileDir = browserProfileDir();
+  if (profileDir === null) return [];
+  const killed = new Set<number>();
+  for (const port of DEBUG_PORTS) {
+    for (const pid of killStaleScrapingChrome({ port, profileDir })) {
+      killed.add(pid);
+    }
+  }
+  return [...killed];
 }
 
 /** Open a URL in a new tab, connecting the CDP client */

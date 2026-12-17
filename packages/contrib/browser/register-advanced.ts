@@ -136,7 +136,7 @@ export function registerAdvancedTools(pi: ExtensionAPI): void {
       "Close a browser tab by ID. If closing the active tab, switches to the most recent remaining tab.",
     parameters: tabsCloseParams,
     async execute(_id, params): Promise<BrowserToolResult> {
-      const tab = closeTab(params.tab_id);
+      const tab = await closeTab(params.tab_id);
       if (!tab) {
         return {
           content: [{ type: "text", text: `Tab not found: ${params.tab_id}` }],
