@@ -58,7 +58,7 @@
       "claim": "how many skills the package ships",
       "stated": {
         "file": "README.md",
-        "line": 26,
+        "line": 24,
         "pattern": "the (\\S+) skills that ship"
       },
       "derived": {
@@ -71,7 +71,7 @@
       "claim": "how many extensions the manifest registers",
       "stated": {
         "file": "README.md",
-        "line": 44,
+        "line": 42,
         "pattern": "The suite is (\\S+) extensions"
       },
       "derived": {
