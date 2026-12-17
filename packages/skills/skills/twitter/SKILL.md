@@ -1,27 +1,21 @@
 ---
 name: twitter
-description: "Deprecated: the X-specific selectors here are stale by design and meme is the skill to use for the attachment and verification rules. Use when an action on a web app must be verified rather than assumed: perform it, then confirm in the source of truth; treat a redirect as no evidence; distrust self-confirming text. Everything platform-shaped rots; the general rules at the end are the durable part."
-status: deprecated
-successor: meme carries the attachment-verification rules
-validated: 2026-10-27
-verdict: DEPRECATE
+description: "Use when posting, replying, or checking whether an account answered on X through a browser: intent URL compose, Draft.js hydration, attachment verification, and post verification. Gives the selectors and failure modes observed on one X build plus the durable rule: perform the action, then confirm it on an independent surface. Not for reading public posts without a browser (research), and not for non-X web apps except through the verification rules."
+validated: 2026-12-17
+verdict: UNVALIDATED
 governs:
   - browser
 triggers:
   - post to x
   - verify a post
   - web app action
+  - reply on x
+  - check x replies
+  - x thread
+  - post a tweet
 ---
 
-> **Deprecated: `meme` is the successor for attachment and verification.** The
-> platform-specific material below reads as history, not as instructions: the
-> selectors and flows were observations of one UI at one time, and that UI
-> ships weekly. The verification rules at the end are the durable part, and
-> `meme` carries the sequence that uses them.
->
-> Reading a public post needs no browser and no login - the `research` skill carries the oEmbed method (publish.x.com/oembed), which returns the post text as JSON.
-
-# Twitter Interaction Skill
+# X Interaction Skill
 
 You are an agent working through a browser. You navigate to tweet pages, fill reply forms, and verify the bot responded.
 

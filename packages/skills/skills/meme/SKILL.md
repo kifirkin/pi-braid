@@ -1,10 +1,8 @@
 ---
 name: meme
-description: "Deprecated: no skill in this pack replaces it, and the animated and collaged GIF work it used to cover has moved out of the pack. Use only when the deliverable is one static image macro: a template with Impact captions, rendered on a canvas, then attached to a post. Gives the canvas recipe, the stroke and fill values that stay legible on any template, template-specific caption coordinates, and the attachment failures that silently drop the image from a post."
-status: deprecated
-successor: no skill in this pack; animated and collaged GIF work is out of scope for this package
-validated: 2026-10-27
-verdict: DEPRECATE
+description: "Use when a static image macro is the deliverable: a template with Impact caps, rendered on a canvas, then attached to a post. Gives the canvas recipe, stroke and fill values that stay legible on any template, template-specific caption coordinates, attachment verification, and alt-text rules. Not for animated GIFs, collage pipelines, or general UI design."
+validated: 2026-12-17
+verdict: UNVALIDATED
 governs:
   - browser
 triggers:
@@ -15,16 +13,10 @@ triggers:
   - post meme to x
 ---
 
-> **Deprecated. No skill in this pack replaces it**, and the animated/collaged
-> GIF work this file used to carry has moved out of the pack entirely. What
-> remains is the part that works with no browser harness: the canvas recipe and
-> the template placement rules. For static image macros, those are still right.
-
 # Meme Generation Skill
 
 One static image macro, rendered on a canvas, then attached to a post. The
-canvas technique is self-contained; the posting flows this file used to carry
-are gone.
+canvas technique is self-contained; posting mechanics live in `twitter`.
 
 ## When to Use
 

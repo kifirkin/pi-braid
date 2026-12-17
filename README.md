@@ -18,7 +18,7 @@ its `package.json`. pi does not auto-discover workspaces, so you register the pa
 | Package   | What you get                                                                                                    | npm name             |
 | --------- | --------------------------------------------------------------------------------------------------------------- | -------------------- |
 | core      | The agent's memory and work discipline: three-store memory, working memory across compaction, completion checks | `pi-braid`           |
-| skills    | Eight skill files the agent reads on demand: papers, brand systems, visuals, critique                           | `pi-braid-skills`    |
+| skills    | Thirteen skill files the agent reads on demand: papers, brand systems, visuals, critique                        | `pi-braid-skills`    |
 | contrib   | Twelve tool extensions: browser, repo analysis, diffs, tunnel and system monitors, tool toggles                 | `pi-braid-contrib`   |
 | providers | Multi-key rotation, provider failover, route health                                                             | `pi-braid-providers` |
 | telegram  | A Telegram channel: answers out, messages and decisions in                                                      | `pi-braid-telegram`  |

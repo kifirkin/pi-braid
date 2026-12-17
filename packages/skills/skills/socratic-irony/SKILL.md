@@ -1,10 +1,8 @@
 ---
 name: socratic-irony
-description: "Deprecated: nothing in this pack supersedes it wholesale; adversarial-engagement carries the incongruity engine and tone-quality covers prose voice. Kept for the perimeter test and the four patterns: use when a public argument needs a sharper line and the line must not become cruelty. Not for private conflict, not for pile-ons, and not a substitute for making the argument."
-status: deprecated
-successor: adversarial-engagement for the incongruity engine and tone-quality for prose voice; no wholesale replacement
-validated: 2026-10-27
-verdict: DEPRECATE
+description: "Use when writing a roast, satire, or sharp public critique for a human audience: structure the set-up, reveal and gap, pick a voice, and stop at the ethical perimeter so the target can laugh with the joke rather than lose face. Not for defensive systems or classifiers (adversarial-engagement), not for private conflict or pile-ons, and not a substitute for making the argument."
+validated: 2026-12-17
+verdict: UNVALIDATED
 triggers:
   - roast
   - satire
@@ -13,11 +11,6 @@ triggers:
   - witty reply
   - social commentary
 ---
-
-> **Deprecated: no wholesale successor.** The incongruity engine lives in
-> `adversarial-engagement` and prose voice in `tone-quality`. This file stays
-> for the two parts nothing else states: the perimeter test and the four
-> patterns below. It is not the skill to reach for first.
 
 # Socratic Irony: The Art of Roasting with Depth
 
