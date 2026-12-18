@@ -11,7 +11,7 @@ import type { RunStream } from "./run-types.js";
 const LINE_WINDOW_SLACK = 8 * 1024;
 
 /** Share of the cap kept from the head; the tail keeps the rest. */
-const HEAD_SHARE = 0.6;
+const HEAD_SHARE = 1 / 3;
 
 export function statSize(file: string): number {
   try {
@@ -66,6 +66,41 @@ function stripSplitCharacter(text: string, edge: "start" | "end"): string {
   return edge === "end" ? text.replace(/\uFFFD$/, "") : text.replace(/^\uFFFD/, "");
 }
 
+/**
+ * Keep what a terminal would show from a line a carriage return rewrote in
+ * place: the last non-empty segment, so a progress bar ends on its final
+ * state. A CRLF line ending is a newline, not an overwrite.
+ */
+function collapseCarriageReturns(text: string): string {
+  if (!text.includes("\r")) return text;
+  return text
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => {
+      const parts = line.split("\r");
+      for (let i = parts.length - 1; i >= 0; i--) {
+        if (parts[i] !== "") return parts[i];
+      }
+      return "";
+    })
+    .join("\n");
+}
+
+/**
+ * The marker that replaces the dropped middle. When the full stream was saved,
+ * it names the file and how to search or page through it.
+ */
+function omissionMarker(droppedBytes: number, fullTextPath?: string): string {
+  if (fullTextPath === undefined) {
+    return `\n[... ${droppedBytes} bytes omitted ...]\n`;
+  }
+  return (
+    `\n[... ${droppedBytes} bytes omitted; full text: ${fullTextPath}. ` +
+    `Search it with grep -n PATTERN ${fullTextPath}, or print a range with ` +
+    `sed -n 'START,ENDp' ${fullTextPath}. ...]\n`
+  );
+}
+
 /** Apply the byte cap to one captured stream, keeping a head and a tail. */
 export function boundStream(file: string, cap: number, fullTextPath?: string): RunStream {
   const bytes = statSize(file);
@@ -73,7 +108,7 @@ export function boundStream(file: string, cap: number, fullTextPath?: string): R
     const buffer = Buffer.allocUnsafe(bytes);
     const read = bytes === 0 ? 0 : readFrom(openSync(file, "r"), buffer, bytes, 0);
     return {
-      text: buffer.subarray(0, read).toString("utf8"),
+      text: collapseCarriageReturns(buffer.subarray(0, read).toString("utf8")),
       bytes,
       shownBytes: read,
       droppedBytes: 0,
@@ -87,9 +122,9 @@ export function boundStream(file: string, cap: number, fullTextPath?: string): R
   const tail = readTail(file, tailBudget);
   const kept = Buffer.byteLength(head) + Buffer.byteLength(tail);
   const droppedBytes = Math.max(0, bytes - kept);
-  const marker = `\n[... ${droppedBytes} bytes omitted ...]\n`;
+  const marker = omissionMarker(droppedBytes, fullTextPath);
   return {
-    text: `${head}${marker}${tail}`,
+    text: `${collapseCarriageReturns(head)}${marker}${collapseCarriageReturns(tail)}`,
     bytes,
     shownBytes: kept,
     droppedBytes,

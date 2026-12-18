@@ -130,27 +130,47 @@ function renderStream(label: "stdout" | "stderr", stream: RunStream): string {
   return sections.join("\n");
 }
 
+/** A call that ran this long carries its elapsed time as a note on the status line. */
+const SLOW_CALL_MS = 30_000;
+
+/**
+ * The `[took ...]` note for a call that ran at least 30 seconds: one decimal of
+ * seconds under a minute, minutes and two-digit seconds above.
+ */
+export function formatTookNote(durationMs: number): string | undefined {
+  if (!(durationMs >= SLOW_CALL_MS)) return undefined;
+  if (durationMs < 60_000) {
+    return `[took ${(Math.floor(durationMs / 100) / 10).toFixed(1)}s]`;
+  }
+  const totalSeconds = Math.floor(durationMs / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `[took ${minutes}m${String(seconds).padStart(2, "0")}s]`;
+}
+
 /**
  * The one-line outcome, so a failure is readable before the output: an `exit N`
  * line for a program that returned a status, an error line naming what could
  * not happen for a tool that failed. `isToolFailure` decides the error flag.
  */
-function statusLine(params: RunParameters, capture: RunCapture): string {
+export function statusLine(params: RunParameters, capture: RunCapture): string {
+  const took = formatTookNote(capture.durationMs);
+  const suffix = took === undefined ? "" : ` · ${took}`;
   if (capture.spawnError !== undefined) {
-    return `could not start ${params.argv[0]}: ${capture.spawnError}`;
+    return `could not start ${params.argv[0]}: ${capture.spawnError}${suffix}`;
   }
   if (capture.timedOut) {
-    return `timed out after ${params.timeout_ms}ms: killed`;
+    return `timed out after ${params.timeout_ms}ms: killed${suffix}`;
   }
   if (capture.aborted) {
-    return `aborted: killed after ${capture.durationMs}ms`;
+    return `aborted: killed after ${capture.durationMs}ms${suffix}`;
   }
   if (capture.signal !== null) {
-    return `killed by ${capture.signal} after ${capture.durationMs}ms`;
+    return `killed by ${capture.signal} after ${capture.durationMs}ms${suffix}`;
   }
   const code = capture.exitCode ?? "none";
   const cwd = params.cwd === undefined ? "" : ` · cwd ${capture.cwd}`;
-  return `exit ${code} · ${capture.durationMs}ms${cwd}`;
+  return `exit ${code} · ${capture.durationMs}ms${cwd}${suffix}`;
 }
 
 export function createRunTool(): ToolDefinition<typeof runParameters, RunToolDetails> {

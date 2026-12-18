@@ -11,8 +11,12 @@
  *     timeout, destructive verb leaving the workspace, missing cwd);
  *   - no shell: `$(...)` in an argument is refused, and the same text on stdin
  *     reaches the program literally, so the sentinel is never created;
- *   - bounded output: a stream past the cap keeps its head and tail, reports the
- *     dropped bytes, and the full text is on disk at the named path.
+ *   - bounded output: a stream past the cap keeps its head and tail at a 1/3
+ *     to 2/3 byte split, collapses carriage-return rewrites to their last
+ *     state while byte counts stay the file's, reports the dropped bytes, and
+ *     names the full text on disk with a grep/sed hint;
+ *   - slow calls: a call that ran at least 30 seconds carries a `[took ...]`
+ *     note on its status line;
  *
  * The workspace guard is exercised directly too: a symlink inside the
  * workspace that points outside is an escape, while a destructive verb with a
@@ -30,6 +34,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -41,11 +46,16 @@ import { join } from "node:path";
 const ROOT = realpathSync(mkdtempSync(join(tmpdir(), "run-tool-fixture-")));
 process.env.BRAID_HOME = join(ROOT, "braid-home");
 
-const { createRunTool } = await import(
+const { createRunTool, formatTookNote, statusLine } = await import(
   "../../../dist/extensions/core/run-tool/index.js"
 );
-const { findRefusal, executeArgv, isGlobExpression, DESTRUCTIVE_VERBS } =
-  await import("../../../dist/extensions/core/run-tool/run.js");
+const {
+  findRefusal,
+  executeArgv,
+  isGlobExpression,
+  DESTRUCTIVE_VERBS,
+  boundStream,
+} = await import("../../../dist/extensions/core/run-tool/run.js");
 const { findWorkspaceEscape, pathCandidates, isBelow } = await import(
   "../../../dist/lib/tools/workspace-guard.js"
 );
@@ -106,6 +116,7 @@ describe("run: execution", () => {
     assert.match(text, /^exit 0 · \d+ms/);
     assert.match(text, /stdout:\nout/);
     assert.match(text, /stderr:\nerr/);
+    assert.ok(!text.includes("[took "), "a short call has no took note");
   });
 
   it("passes a non-zero exit code through as a result, with no error flag", async () => {
@@ -306,6 +317,138 @@ describe("run: execution", () => {
     assert.equal(readFileSync(path, "utf8").length, 200_000);
     assert.equal(result.details.stderr.truncated, false);
     assert.equal(result.details.stderr.full_text_path, undefined);
+    const body = textOf(result);
+    assert.ok(body.includes(`full text: ${path}.`), "the marker names the full text file");
+    assert.ok(body.includes(`grep -n PATTERN ${path}`), "the marker gives the grep hint");
+    assert.ok(body.includes(`sed -n 'START,ENDp' ${path}`), "the marker gives the sed hint");
+  });
+});
+
+describe("run: bounded output shaping", () => {
+  it("keeps one third of the cap as head and two thirds as tail on a line-boundary file", () => {
+    const dir = join(ROOT, `split-${seq++}`);
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "lines.txt");
+    const lines = Array.from(
+      { length: 1000 },
+      (_, index) => `line-${String(index).padStart(4, "0")}\n`,
+    ).join("");
+    writeFileSync(file, lines);
+    const fullPath = join(dir, "full.txt");
+    writeFileSync(fullPath, lines);
+    const cap = 3000;
+    const stream = boundStream(file, cap, fullPath);
+    assert.equal(stream.truncated, true);
+    assert.equal(stream.bytes, statSync(file).size);
+    const markerAt = stream.text.indexOf("\n[... ");
+    const markerEnd = stream.text.indexOf("]\n", markerAt);
+    assert.ok(markerAt > 0 && markerEnd > markerAt, "the marker separates head and tail");
+    const head = stream.text.slice(0, markerAt);
+    const tail = stream.text.slice(markerEnd + 2);
+    assert.equal(Buffer.byteLength(head), Math.floor(cap / 3));
+    assert.equal(Buffer.byteLength(tail), cap - Math.floor(cap / 3));
+    assert.ok(head.startsWith("line-0000\n") && head.endsWith("line-0099\n"));
+    assert.ok(tail.startsWith("line-0800\n") && tail.endsWith("line-0999\n"));
+    assert.equal(stream.shownBytes, Buffer.byteLength(head) + Buffer.byteLength(tail));
+    assert.equal(stream.shownBytes + stream.droppedBytes, stream.bytes);
+  });
+
+  it("collapses carriage-return progress rewrites to their last state and keeps real byte counts", () => {
+    const dir = join(ROOT, `cr-small-${seq++}`);
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "progress.txt");
+    const raw = "load 10%\rload 55%\rload 100%\nready\n";
+    writeFileSync(file, raw);
+    const stream = boundStream(file, 1024);
+    assert.equal(stream.truncated, false);
+    assert.equal(stream.text, "load 100%\nready\n");
+    assert.equal(stream.bytes, statSync(file).size);
+    assert.equal(stream.shownBytes, Buffer.byteLength(raw));
+    assert.equal(stream.droppedBytes, 0);
+  });
+
+  it("collapses progress lines inside a truncated stream while byte counts stay the file's", () => {
+    const dir = join(ROOT, `cr-cut-${seq++}`);
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "progress.log");
+    const raw =
+      "build 10%\rbuild 45%\rbuild 100%\n" +
+      "x".repeat(400) +
+      "\n" +
+      "m".repeat(4000) +
+      "\n" +
+      "y".repeat(400) +
+      "\ndeploy 20%\rdeploy 80%\rdeploy done\n";
+    writeFileSync(file, raw);
+    const fullPath = join(dir, "full.log");
+    writeFileSync(fullPath, raw);
+    const stream = boundStream(file, 600, fullPath);
+    assert.equal(stream.truncated, true);
+    assert.equal(stream.bytes, statSync(file).size);
+    assert.equal(stream.shownBytes + stream.droppedBytes, stream.bytes);
+    assert.ok(!stream.text.includes("\r"), "no carriage return remains in the shown text");
+    assert.ok(stream.text.includes("build 100%"));
+    assert.ok(!stream.text.includes("build 45%"));
+    assert.ok(stream.text.includes("deploy done"));
+    assert.ok(!stream.text.includes("deploy 80%"));
+  });
+
+  it("names the full text path and the grep and sed hint in the omission marker", () => {
+    const dir = join(ROOT, `marker-${seq++}`);
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "stream.log");
+    const fullPath = join(dir, "full.log");
+    const raw = "a".repeat(3000);
+    writeFileSync(file, raw);
+    writeFileSync(fullPath, raw);
+    const stream = boundStream(file, 1024, fullPath);
+    assert.match(stream.text, /\[\.\.\. \d+ bytes omitted; full text: /);
+    assert.ok(stream.text.includes(`full text: ${fullPath}.`));
+    assert.ok(stream.text.includes(`grep -n PATTERN ${fullPath}`));
+    assert.ok(stream.text.includes(`sed -n 'START,ENDp' ${fullPath}`));
+    assert.equal(readFileSync(fullPath, "utf8"), raw);
+    const bare = boundStream(file, 1024);
+    assert.match(bare.text, /\[\.\.\. \d+ bytes omitted \.\.\.\]/);
+    assert.ok(!bare.text.includes("grep -n"));
+    assert.equal(bare.fullTextPath, undefined);
+  });
+});
+
+describe("run: slow-call note", () => {
+  it("formats the took note from 30 seconds up without sleeping", () => {
+    assert.equal(formatTookNote(0), undefined);
+    assert.equal(formatTookNote(29_999), undefined);
+    assert.equal(formatTookNote(30_000), "[took 30.0s]");
+    assert.equal(formatTookNote(45_500), "[took 45.5s]");
+    assert.equal(formatTookNote(59_999), "[took 59.9s]");
+    assert.equal(formatTookNote(60_000), "[took 1m00s]");
+    assert.equal(formatTookNote(90_000), "[took 1m30s]");
+    assert.equal(formatTookNote(125_000), "[took 2m05s]");
+  });
+
+  it("appends the took note to the status line only past the threshold", () => {
+    const params = { argv: ["node", "-v"], cwd: "work", timeout_ms: 120_000 };
+    const capture = {
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      aborted: false,
+      durationMs: 31_250,
+      cwd: "/tmp/work",
+      argv: ["node", "-v"],
+      stdoutPath: "/tmp/stdout",
+      stderrPath: "/tmp/stderr",
+      stdoutBytes: 0,
+      stderrBytes: 0,
+    };
+    assert.equal(
+      statusLine(params, { ...capture, durationMs: 29_999 }),
+      "exit 0 · 29999ms · cwd /tmp/work",
+    );
+    assert.equal(
+      statusLine(params, capture),
+      "exit 0 · 31250ms · cwd /tmp/work · [took 31.2s]",
+    );
   });
 });
 
