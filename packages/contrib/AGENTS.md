@@ -1,7 +1,7 @@
 # pi-braid-contrib
 
 Standalone contrib extensions for pi. Each top-level directory is an extension module;
-all 14 are listed individually in `package.json` → `pi.extensions` for native pi loading.
+all 15 are listed individually in `package.json` → `pi.extensions` for native pi loading.
 
 **Loading methods:**
 
@@ -32,6 +32,7 @@ all 14 are listed individually in `package.json` → `pi.extensions` for native 
 | `observatory/`                                                        | live agent monitor                                                                                                                                                                                                                                                                                                                                    |
 | `path-security/`                                                      | read-only tool allowlist + write/bash vet                                                                                                                                                                                                                                                                                                             |
 | `rate-limiter/`, `repl/`, `sleep/`, `system-monitor/`, `tool-config/` | misc                                                                                                                                                                                                                                                                                                                                                  |
+| `voice/`                                                              | Fish Realtime full-duplex voice bridge: `/voice` starts or stops the child client; the seat answers `ask_braid` requests and progress notices                                                                                                                                                                                                         |
 
 ## Work guidance
 
@@ -57,7 +58,7 @@ at use time. The extension toggle behaves the same under native package
 loading and through the bundle.
 
 **Native pi way** (recommended): use pi's package filtering in settings.json to select
-which extensions to load from `pi.extensions` (all 14 listed individually in
+which extensions to load from `pi.extensions` (all 15 listed individually in
 `package.json`). See [`README.md`](README.md#native-pi-load-via-packages-recommended).
 
 **Convenience bundle**: load `index.ts` via `extensions` array and use

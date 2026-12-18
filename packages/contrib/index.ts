@@ -1,11 +1,11 @@
 /**
  * pi-braid-contrib — Convenience bundle loader
  *
- * Loads all 14 contrib extensions at once, with per-extension toggling via
+ * Loads all 15 contrib extensions at once, with per-extension toggling via
  * `braid.contrib.<name>` in `~/.pi/agent/settings.json`.
  *
  * This is a CONVENIENCE entry point. The native pi way to load contrib
- * extensions is via `pi.extensions` in package.json (all 14 listed
+ * extensions is via `pi.extensions` in package.json (all 15 listed
  * individually) — loaded automatically when the package is registered:
  *
  *   {
@@ -60,6 +60,7 @@ import repl from "./repl/index.js";
 import sleep from "./sleep/index.js";
 import systemMonitor from "./system-monitor/index.js";
 import toolConfig from "./tool-config/index.js";
+import voice from "./voice/index.js";
 
 // Extension registry. Adding a new contrib extension: add the import above
 // and an entry here. The `name` is the key users reference in settings.json.
@@ -78,6 +79,7 @@ const EXTENSIONS: Record<string, (pi: ExtensionAPI) => void> = {
   sleep,
   systemMonitor,
   toolConfig,
+  voice,
 };
 
 const SETTINGS_PATH = join(homedir(), ".pi", "agent", "settings.json");

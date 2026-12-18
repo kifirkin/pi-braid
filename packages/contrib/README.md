@@ -1,6 +1,6 @@
 # pi-braid-contrib
 
-14 focused extensions for [pi](https://pi.dev): a real browser, repo analysis, guarded tool calls,
+15 focused extensions for [pi](https://pi.dev): a real browser, repo analysis, guarded tool calls,
 and the operational detail a long session needs, each loadable on its own.
 
 ## Install
@@ -11,7 +11,7 @@ pi install npm:pi-braid-contrib
 
 ## What you get
 
-14 extensions, each loadable individually. One line per extension:
+15 extensions, each loadable individually. One line per extension:
 
 | Extension         | What it adds                                                                                                                                                                                                                          |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -29,10 +29,13 @@ pi install npm:pi-braid-contrib
 | `sleep`           | Pause N seconds, then resume on its own                                                                                                                                                                                               |
 | `system-monitor`  | CPU, memory, disk and top processes                                                                                                                                                                                                   |
 | `tool-config`     | Per-tool enable and disable lists behind `/tools`                                                                                                                                                                                     |
+| `voice`           | Fish Realtime full-duplex voice interface: `/voice` starts and stops the child client that pipes the microphone to Fish Realtime and speaks the seat's answers                                                                        |
+
+`/voice` starts and stops the bridge. It needs macOS, `ffmpeg` with `avfoundation` input, and a Fish API key via `FISH_API_KEY` or `$HOME/.zshenv`; `FISH_VOICE_ECHO_GATE=0` disables microphone gating while the assistant speaks. Headphones are advised to avoid echo.
 
 ## Configuration
 
-The package declares all 14 entry files in `pi.extensions`, so pi discovers them once the package is
+The package declares all 15 entry files in `pi.extensions`, so pi discovers them once the package is
 registered. Settings are read at extension load: restart the agent after changing one.
 
 | Setting                                                          | Default                          | Effect                                                                                                                  |

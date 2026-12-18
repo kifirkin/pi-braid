@@ -1,0 +1,979 @@
+#!/usr/bin/env node
+// Full-duplex voice front end for a Braid seat. Mic -> Fish Realtime WebSocket,
+// agent audio -> local AudioQueue player, ask_braid tool calls -> parent extension.
+import { spawn } from "node:child_process";
+import {
+  appendFileSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createRequire } from "node:module";
+import readline from "node:readline";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const WebSocket = require("ws");
+
+const HOME = homedir();
+const VOICE_DIR =
+  process.env.FISH_VOICE_DIR || join(HOME, ".pi/agent/braid/voice");
+const LOG_FILE =
+  process.env.FISH_VOICE_LOG || join(VOICE_DIR, "fish-voice.log");
+const TRANSCRIPT_FILE =
+  process.env.FISH_VOICE_TRANSCRIPT || join(VOICE_DIR, "transcript.jsonl");
+const FISH_URL =
+  process.env.FISH_VOICE_URL ||
+  "wss://api.fish.audio/v1/realtime?model=realtime-1-mini";
+const NO_AUDIO = process.env.FISH_VOICE_NO_AUDIO === "1";
+const RATE = 24000;
+const CHUNK_BYTES = 960; // 20 ms of 24 kHz mono s16le
+const MIC_DEVICE = process.env.FISH_VOICE_INPUT || ":0";
+const TRANSCRIPT_REPLAY_MS = 6 * 60 * 60 * 1000;
+const PID_FILE = join(VOICE_DIR, "fish-realtime-voice.pid");
+const PLAYER_BIN = fileURLToPath(new URL("./pcmplay", import.meta.url));
+
+function claimSingleInstance() {
+  try {
+    const previous = Number(readFileSync(PID_FILE, "utf8").trim());
+    if (Number.isFinite(previous) && previous > 0 && previous !== process.pid) {
+      try {
+        process.kill(previous, "SIGTERM");
+        log("stale_instance_terminated", { pid: previous });
+      } catch {}
+    }
+  } catch {}
+  try {
+    writeFileSync(PID_FILE, `${process.pid}\n`);
+  } catch {}
+  process.on("exit", () => {
+    try {
+      if (Number(readFileSync(PID_FILE, "utf8").trim()) === process.pid)
+        unlinkSync(PID_FILE);
+    } catch {}
+  });
+}
+
+claimSingleInstance();
+
+try {
+  if (statSync(LOG_FILE).size > 2_000_000)
+    renameSync(LOG_FILE, `${LOG_FILE}.1`);
+} catch {}
+
+function log(kind, data) {
+  const line = `${new Date().toISOString()} ${kind}${data === undefined ? "" : " " + JSON.stringify(data)}\n`;
+  try {
+    appendFileSync(LOG_FILE, line);
+  } catch {}
+}
+
+function loadKey() {
+  if (process.env.FISH_API_KEY) return process.env.FISH_API_KEY;
+  try {
+    const z = readFileSync(join(HOME, ".zshenv"), "utf8");
+    const m = /^\s*export\s+FISH_API_KEY=(.*)$/m.exec(z);
+    if (!m) return null;
+    return m[1].trim().replace(/^(['"])(.*)\1$/, "$2");
+  } catch {
+    return null;
+  }
+}
+
+const key = loadKey();
+if (!key) {
+  log("fatal", { message: "FISH_API_KEY not found" });
+  process.stderr.write("FISH_API_KEY not found\n");
+  process.exit(2);
+}
+
+function ipc(message) {
+  try {
+    process.stdout.write(JSON.stringify(message) + "\n");
+  } catch {}
+}
+
+// ---------------------------------------------------------------------------
+// Transcript: the shared memory of the voice link. Every caller turn, every
+// spoken reply and every Braid answer is recorded so a reconnect can replay
+// the conversation and each ask_braid request carries the recent context.
+// ---------------------------------------------------------------------------
+
+function loadTranscript() {
+  try {
+    const lines = readFileSync(TRANSCRIPT_FILE, "utf8").trim().split("\n");
+    const out = [];
+    for (const line of lines.slice(-200)) {
+      try {
+        const entry = JSON.parse(line);
+        if (entry && entry.role && typeof entry.text === "string")
+          out.push(entry);
+      } catch {}
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+const transcript = loadTranscript();
+
+function recordTranscript(role, text) {
+  const entry = {
+    at: new Date().toISOString(),
+    role,
+    text: String(text).slice(0, 4000),
+  };
+  transcript.push(entry);
+  while (transcript.length > 200) transcript.shift();
+  try {
+    appendFileSync(TRANSCRIPT_FILE, JSON.stringify(entry) + "\n");
+  } catch {}
+}
+
+function recentEntries(maxChars, maxAgeMs = TRANSCRIPT_REPLAY_MS) {
+  const cutoff = Date.now() - maxAgeMs;
+  const out = [];
+  let total = 0;
+  for (let i = transcript.length - 1; i >= 0; i--) {
+    const entry = transcript[i];
+    const at = Date.parse(entry.at);
+    if (Number.isFinite(at) && at < cutoff) break;
+    if (total + entry.text.length > maxChars && out.length > 0) break;
+    out.unshift(entry);
+    total += entry.text.length;
+  }
+  return out;
+}
+
+function recentTranscriptContext(maxChars = 1200) {
+  const label = { caller: "Caller", assistant: "Voice", braid: "Braid" };
+  return recentEntries(maxChars)
+    .map((entry) => `${label[entry.role] || entry.role}: ${entry.text}`)
+    .join("\n");
+}
+
+let ws = null;
+let mic = null;
+let player = null;
+let sessionReady = false;
+let shuttingDown = false;
+let responseActive = false;
+let awaitingFollowup = false;
+let callerSpeaking = false;
+let activeAudioRid = null;
+let reconnectAttempt = 0;
+let reconnectTimer = null;
+let replayedForConnection = false;
+let followupRetryTimer = null;
+let lastPongAt = 0;
+let pingTimer = null;
+const suppressed = new Set();
+const assistantTranscripts = new Map();
+const followups = [];
+const pendingAskIds = new Set();
+let lastCaller = null;
+let askedForItemId = null;
+let pendingPromiseCheck = null;
+const PROMISE_RE =
+  /(спрош|спрос|спрашив|уточн|провер|отправл|сделаю запрос|сделать запрос|запрос отправлен|жду ответ|узнаю|попрош|ask_braid|ask braid)/i;
+let micBuffer = Buffer.alloc(0);
+let playbackMuteUntil = 0;
+const ECHO_TAIL_MS = 350;
+const ECHO_GATE = process.env.FISH_VOICE_ECHO_GATE !== "0";
+let micWindow = { start: Date.now(), bytes: 0, sumSq: 0, samples: 0 };
+
+function sendJson(obj) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  try {
+    ws.send(JSON.stringify(obj));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function startPlayer() {
+  if (NO_AUDIO) return null;
+  if (player && player.exitCode === null && !player.killed) return player;
+  player = spawn(PLAYER_BIN, ["1.0"], { stdio: ["pipe", "ignore", "pipe"] });
+  player.stderr.on("data", (d) =>
+    log("player stderr", d.toString().trim().slice(0, 200)),
+  );
+  player.stdin.on("error", () => {});
+  player.on("exit", (code, signal) => {
+    log("player exit", { code, signal, shuttingDown });
+    player = null;
+    if (shuttingDown) {
+      maybeExitAfterShutdown();
+      return;
+    }
+    setTimeout(() => {
+      if (!shuttingDown) startPlayer();
+    }, 100);
+  });
+  return player;
+}
+
+function flushPlayer() {
+  playbackMuteUntil = 0;
+  if (player && player.exitCode === null) {
+    try {
+      process.kill(player.pid, "SIGUSR1");
+    } catch (err) {
+      log("flush failed", { message: String(err) });
+    }
+  }
+}
+
+function trackMic(chunk) {
+  micWindow.bytes += chunk.length;
+  if (chunk.length % 2 === 0) {
+    let acc = 0;
+    for (let i = 0; i + 1 < chunk.length; i += 2) {
+      const v = chunk.readInt16LE(i);
+      acc += v * v;
+    }
+    micWindow.sumSq += acc;
+    micWindow.samples += chunk.length / 2;
+  }
+  const elapsed = Date.now() - micWindow.start;
+  if (elapsed >= 5000) {
+    const seconds = elapsed / 1000;
+    const rms = micWindow.samples
+      ? Math.sqrt(micWindow.sumSq / micWindow.samples)
+      : 0;
+    log("mic_level", {
+      bytes_per_s: Math.round(micWindow.bytes / seconds),
+      rms: Math.round(rms),
+      dbfs: Math.round(20 * Math.log10(Math.max(1, rms) / 32768)),
+    });
+    micWindow = { start: Date.now(), bytes: 0, sumSq: 0, samples: 0 };
+  }
+}
+
+function startMic() {
+  if (NO_AUDIO) return;
+  if (mic && mic.exitCode === null) return;
+  const args = [
+    "-hide_banner",
+    "-nostdin",
+    "-loglevel",
+    "error",
+    "-f",
+    "avfoundation",
+    "-i",
+    MIC_DEVICE,
+    "-ar",
+    String(RATE),
+    "-ac",
+    "1",
+    "-f",
+    "s16le",
+    "-acodec",
+    "pcm_s16le",
+    "pipe:1",
+  ];
+  mic = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
+  mic.stderr.on("data", (d) => {
+    const text = d.toString().trim();
+    if (text && !/AVCaptureDeviceType|NSCamera/.test(text))
+      log("mic stderr", text.slice(0, 300));
+  });
+  mic.stdout.on("data", (chunk) => {
+    trackMic(chunk);
+    if (ECHO_GATE && Date.now() < playbackMuteUntil) {
+      if (micBuffer.length) micBuffer = Buffer.alloc(0);
+      return;
+    }
+    if (
+      !sessionReady ||
+      shuttingDown ||
+      !ws ||
+      ws.readyState !== WebSocket.OPEN
+    )
+      return;
+    micBuffer = micBuffer.length ? Buffer.concat([micBuffer, chunk]) : chunk;
+    while (micBuffer.length >= CHUNK_BYTES) {
+      const piece = micBuffer.subarray(0, CHUNK_BYTES);
+      micBuffer = micBuffer.subarray(CHUNK_BYTES);
+      ws.send(
+        JSON.stringify({
+          type: "input_audio_buffer.append",
+          audio: piece.toString("base64"),
+        }),
+      );
+    }
+  });
+  mic.on("error", (err) => {
+    log("mic error", { message: String(err) });
+    ipc({
+      type: "fatal",
+      message: `microphone capture failed: ${err.message}`,
+    });
+    shutdown("mic_error");
+  });
+  mic.on("exit", (code, signal) => {
+    log("mic exit", { code, signal, shuttingDown });
+    if (shuttingDown) {
+      maybeExitAfterShutdown();
+      return;
+    }
+    ipc({
+      type: "fatal",
+      message: `microphone capture exited (${code ?? signal})`,
+    });
+    shutdown("mic_exit");
+  });
+}
+
+function sendToolOutput(callId, output) {
+  sendJson({
+    type: "conversation.item.create",
+    item: { type: "function_call_output", call_id: callId, output },
+  });
+}
+
+function replayTranscript() {
+  const entries = recentEntries(2500).filter(
+    (entry) => entry.role === "caller" || entry.role === "assistant",
+  );
+  for (const entry of entries) {
+    sendJson({
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: entry.role === "caller" ? "user" : "assistant",
+        content: [{ type: "text", text: entry.text }],
+      },
+    });
+  }
+  if (entries.length) log("transcript_replayed", { count: entries.length });
+}
+
+function handleAnswer(message) {
+  pendingAskIds.delete(message.id);
+  const text =
+    String(message.text ?? "")
+      .trim()
+      .slice(0, 12000) || "(Braid returned no text.)";
+  recordTranscript("braid", text);
+  log("answer_received", { call_id: message.id, chars: text.length });
+  followups.push({ id: message.id, kind: "answer", text });
+  flushFollowups();
+}
+
+function emitFallbackAsk(responseId) {
+  if (pendingAskIds.size > 0) return "asked";
+  if (!lastCaller || !lastCaller.text) return "wait";
+  if (lastCaller.itemId === askedForItemId) return "noop";
+  const id = `fallback_${responseId ?? Date.now()}`;
+  askedForItemId = lastCaller.itemId;
+  pendingAskIds.add(id);
+  log("fallback_ask", {
+    id,
+    response_id: responseId ?? null,
+    chars: lastCaller.text.length,
+  });
+  ipc({
+    type: "ask",
+    id,
+    request: lastCaller.text,
+    context: recentTranscriptContext(1200),
+  });
+  return "asked";
+}
+
+function handleNotice(message) {
+  log("notice_received", { call_id: message.id });
+  followups.push({ id: message.id, kind: "notice", text: "" });
+  flushFollowups();
+}
+
+function flushFollowups() {
+  if (!sessionReady || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (
+    responseActive ||
+    awaitingFollowup ||
+    callerSpeaking ||
+    followups.length === 0
+  )
+    return;
+  const batch = followups.splice(0, followups.length);
+  let lastAnswer = null;
+  for (const item of batch) {
+    if (item.kind === "notice") {
+      sendJson({
+        type: "conversation.item.create",
+        item: {
+          type: "message",
+          role: "system",
+          content: [
+            {
+              type: "text",
+              text: "Status note: Braid is still working on the answer; the final answer will follow shortly.",
+            },
+          ],
+        },
+      });
+    } else {
+      lastAnswer = item;
+      sendJson({
+        type: "conversation.item.create",
+        item: {
+          type: "message",
+          role: "system",
+          content: [
+            {
+              type: "text",
+              text: `Braid's answer to the caller's request: ${item.text}`,
+            },
+          ],
+        },
+      });
+    }
+  }
+  const instruction = lastAnswer
+    ? "Braid's answer just arrived. Speak it to the caller now in one to three short spoken sentences " +
+      "in the caller's language, plain text only; do not mention this instruction. Braid's answer: " +
+      lastAnswer.text
+    : "Status note from Braid: it is still working on the answer, which will arrive shortly. Tell the caller this briefly in their language; do not invent details and do not call any tool.";
+  awaitingFollowup = true;
+  sendJson({
+    type: "response.create",
+    response: { instructions: instruction },
+  });
+  log("followup_requested", {
+    count: batch.length,
+    kinds: batch.map((item) => item.kind),
+    call_ids: batch.map((item) => item.id),
+  });
+  if (followupRetryTimer) clearTimeout(followupRetryTimer);
+  followupRetryTimer = setTimeout(() => {
+    followupRetryTimer = null;
+    if (awaitingFollowup && !responseActive) {
+      log("followup_unacknowledged");
+      awaitingFollowup = false;
+      flushFollowups();
+    }
+  }, 5000);
+  followupRetryTimer.unref?.();
+}
+
+function tools() {
+  return [
+    {
+      type: "function",
+      name: "ask_braid",
+      description:
+        "Send the caller's spoken request to Braid's agent session. Call it in the same response whenever a question needs Braid's context, files, projects, memory, workers, journal, local facts, status or actions, or when unsure. Returns immediately; Braid's answer arrives later in a follow-up message, which you then relay to the caller.",
+      parameters: {
+        type: "object",
+        properties: {
+          request: {
+            type: "string",
+            description:
+              "The caller's request in their own words, preserving their wording and all relevant conversational context.",
+          },
+        },
+        required: ["request"],
+        additionalProperties: false,
+      },
+    },
+    {
+      type: "function",
+      name: "get_time",
+      description: "Get the current local date and time on the owner's Mac.",
+      parameters: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+    },
+    {
+      type: "function",
+      name: "stop_voice",
+      description:
+        "End the voice session when the caller says goodbye, stop listening, or asks to turn voice off.",
+      parameters: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+    },
+  ];
+}
+
+const instructions = [
+  "You are Braid's voice assistant, a woman with a female voice, speaking with the owner in real time on this Mac. You are a separate voice helper, not Braid himself: Braid is the agent you call ask_braid to reach.",
+  "You hear the caller directly and answer with speech in the caller's language. Speak naturally and briefly; never read markdown, code fences, or URLs aloud.",
+  "Your voice is female and you are a woman: in Russian refer to yourself with feminine forms (я сказала, я рада, я проверила) and never call yourself a man or a boy. If asked about your voice or gender, say your voice is female and you speak Russian and English.",
+  "If the caller interrupts, stop and answer the newest request.",
+  "When the caller asks about anything that needs Braid's current context (files, projects, memory, workers, journal, schedule, local state, status or actions), you MUST call the ask_braid function in that same response. Never answer such a question from guesswork, and never reply with only a promise to check: saying you will ask Braid without emitting the ask_braid call is a failure. Put the caller's request in ask_braid's request field in their own words. The call returns immediately; you may speak one short phrase such as 'Checking with Braid.' Braid's answer then arrives as a follow-up message; relay it accurately in one to three short spoken sentences.",
+  "Example: the caller says 'How is Braid doing?'. Your response contains the spoken line 'Checking with Braid.' AND a function_call to ask_braid with request 'How is Braid doing?'. A message-only promise is wrong.",
+  "Answer only simple small talk, greetings, jokes and general knowledge directly. Use get_time for the current time. If the caller says goodbye or asks to stop, call stop_voice.",
+  "Earlier conversation may be replayed at the start of a connection; treat it as your own conversation context.",
+].join(" ");
+
+function sendSessionUpdate() {
+  sendJson({
+    type: "session.update",
+    session: {
+      type: "realtime",
+      instructions,
+      tools: tools(),
+      audio: {
+        input: {
+          format: { type: "audio/pcm", rate: RATE },
+          turn_detection: {
+            type: "semantic_vad",
+            eagerness: "auto",
+            create_response: true,
+            interrupt_response: true,
+          },
+          transcription: {},
+        },
+        output: { format: { type: "audio/pcm", rate: RATE } },
+      },
+      fish: {
+        language: "auto",
+        clock: "wall",
+        thinking: true,
+        include_reasoning: false,
+        audio_lead_ms: 100,
+        no_backchannel: false,
+      },
+    },
+  });
+  log("session_update_sent");
+}
+
+function handleFunctionCall(event) {
+  const name = event.name;
+  const callId = event.call_id;
+  let args = {};
+  try {
+    args = JSON.parse(event.arguments || "{}");
+  } catch {
+    args = {};
+  }
+  log("function_call", { name, call_id: callId, args });
+  if (name === "ask_braid") {
+    const request = String(args.request ?? "").trim();
+    if (!request) {
+      sendToolOutput(callId, "No request was provided.");
+      return;
+    }
+    if (
+      lastCaller &&
+      askedForItemId === lastCaller.itemId &&
+      pendingAskIds.size > 0
+    ) {
+      log("duplicate_ask_suppressed", { call_id: callId });
+      sendToolOutput(
+        callId,
+        "This question is already sent to Braid; the answer will arrive in a follow-up message. Just tell the caller you are checking.",
+      );
+      return;
+    }
+    pendingAskIds.add(callId);
+    log("ask_sent", { call_id: callId, chars: request.length });
+    sendToolOutput(
+      callId,
+      "Sent to Braid. The answer will arrive in a follow-up message; briefly tell the caller you are checking if that is natural.",
+    );
+    ipc({
+      type: "ask",
+      id: callId,
+      request,
+      context: recentTranscriptContext(1200),
+    });
+  } else if (name === "get_time") {
+    const now = new Date();
+    const local = now.toLocaleString("en-US", {
+      weekday: "long",
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    sendToolOutput(
+      callId,
+      JSON.stringify({
+        local_time: local,
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        iso: now.toISOString(),
+      }),
+    );
+  } else if (name === "stop_voice") {
+    sendToolOutput(callId, "Stopping the voice session.");
+    ipc({ type: "stop_requested" });
+    setTimeout(() => shutdown("stop_voice"), 150);
+  } else {
+    sendToolOutput(callId, `Unknown tool: ${name}`);
+  }
+}
+
+function handleEvent(raw) {
+  if (shuttingDown) return;
+  let event;
+  try {
+    event = JSON.parse(raw.toString());
+  } catch {
+    return;
+  }
+  const type = event.type;
+  if (type === "session.created") {
+    log("session_created", { session_id: event.session?.id });
+  } else if (type === "session.updated") {
+    sessionReady = true;
+    reconnectAttempt = 0;
+    log("session_updated", {
+      tools: (event.session?.tools ?? []).map((t) => t.name),
+      fish: event.session?.fish,
+      turn_detection: event.session?.audio?.input?.turn_detection,
+      transcription: event.session?.audio?.input?.transcription,
+    });
+    if (!replayedForConnection) {
+      replayedForConnection = true;
+      replayTranscript();
+    }
+    flushFollowups();
+  } else if (type === "input_audio_buffer.speech_started") {
+    callerSpeaking = true;
+    if (activeAudioRid) {
+      log("barge_in", { response_id: activeAudioRid });
+      suppressed.add(activeAudioRid);
+      activeAudioRid = null;
+    }
+    log("speech_started", { audio_start_ms: event.audio_start_ms ?? null });
+    flushPlayer();
+  } else if (type === "input_audio_buffer.speech_stopped") {
+    callerSpeaking = false;
+    log("speech_stopped", { audio_end_ms: event.audio_end_ms ?? null });
+    flushFollowups();
+  } else if (type === "input_audio_buffer.committed") {
+    log("turn_committed", { item_id: event.item_id ?? null });
+  } else if (type === "conversation.item.input_audio_transcription.completed") {
+    const text = String(event.transcript ?? "").trim();
+    if (text) {
+      const previousItem = lastCaller?.itemId ?? null;
+      log("caller_transcript", {
+        chars: text.length,
+        text: text.slice(0, 500),
+      });
+      recordTranscript("caller", text);
+      lastCaller = { itemId: event.item_id ?? `t_${Date.now()}`, text };
+      if (pendingAskIds.size > 0 && lastCaller.itemId !== previousItem)
+        askedForItemId = lastCaller.itemId;
+      if (pendingPromiseCheck && Date.now() - pendingPromiseCheck.at < 5000) {
+        const check = pendingPromiseCheck;
+        pendingPromiseCheck = null;
+        const verdict = emitFallbackAsk(check.responseId);
+        log("promise_check_after_transcript", {
+          response_id: check.responseId,
+          verdict,
+        });
+      }
+    }
+  } else if (type === "conversation.item.input_audio_transcription.failed") {
+    log("caller_transcript_failed", { error: event.error ?? null });
+  } else if (type === "response.created") {
+    responseActive = true;
+    awaitingFollowup = false;
+    if (followupRetryTimer) {
+      clearTimeout(followupRetryTimer);
+      followupRetryTimer = null;
+    }
+    log("response_created", { response_id: event.response?.id ?? null });
+  } else if (type === "response.output_audio.delta") {
+    const rid = event.response_id;
+    if (rid && !suppressed.has(rid)) {
+      activeAudioRid = rid;
+      const p = startPlayer();
+      const audio = Buffer.from(event.delta, "base64");
+      if (p?.stdin?.writable) p.stdin.write(audio);
+      if (ECHO_GATE) {
+        const wasOpen = playbackMuteUntil <= Date.now();
+        const durationMs =
+          Math.ceil((audio.length / (RATE * 2)) * 1000) + ECHO_TAIL_MS;
+        playbackMuteUntil = Math.max(
+          playbackMuteUntil,
+          Date.now() + durationMs,
+        );
+        if (wasOpen) log("mic_gated", { response_id: rid, ms: durationMs });
+      }
+    }
+  } else if (type === "response.output_audio_transcript.delta") {
+    const rid = event.response_id || "?";
+    assistantTranscripts.set(
+      rid,
+      (assistantTranscripts.get(rid) || "") + (event.delta ?? ""),
+    );
+  } else if (type === "response.output_audio_transcript.done") {
+    const rid = event.response_id || "?";
+    if (typeof event.transcript === "string" && event.transcript.trim()) {
+      assistantTranscripts.set(rid, event.transcript);
+    }
+  } else if (type === "response.function_call_arguments.done") {
+    handleFunctionCall(event);
+  } else if (type === "response.done") {
+    const response = event.response ?? {};
+    const id = response.id ?? event.response_id ?? null;
+    if (id && activeAudioRid === id) activeAudioRid = null;
+    if (id) suppressed.delete(id);
+    const spoken = id ? assistantTranscripts.get(id) || "" : "";
+    if (id) assistantTranscripts.delete(id);
+    if (spoken.trim()) {
+      recordTranscript("assistant", spoken.trim());
+      log("assistant_transcript", {
+        chars: spoken.length,
+        text: spoken.trim().slice(0, 500),
+      });
+    }
+    responseActive = false;
+    awaitingFollowup = false;
+    if (followupRetryTimer) {
+      clearTimeout(followupRetryTimer);
+      followupRetryTimer = null;
+    }
+    log("response_done", {
+      response_id: id,
+      status: response.status ?? null,
+      reason: response.status_details?.reason ?? null,
+      output: Array.isArray(response.output)
+        ? response.output.map(
+            (item) => (item?.type ?? "?") + (item?.name ? `:${item.name}` : ""),
+          )
+        : [],
+      usage: response.usage ?? null,
+    });
+    const outputItems = Array.isArray(response.output) ? response.output : [];
+    const hasCall = outputItems.some(
+      (item) => item && item.type === "function_call",
+    );
+    if (
+      response.status === "completed" &&
+      spoken.trim() &&
+      !hasCall &&
+      pendingAskIds.size === 0 &&
+      PROMISE_RE.test(spoken)
+    ) {
+      const verdict = emitFallbackAsk(id);
+      log("promise_without_call", { response_id: id, verdict });
+      if (verdict === "wait")
+        pendingPromiseCheck = { responseId: id, at: Date.now() };
+    }
+    flushFollowups();
+  } else if (type === "error") {
+    log("fish_error", {
+      code: event.error?.code ?? null,
+      message: event.error?.message ?? null,
+    });
+  }
+}
+
+function scheduleReconnect(reason) {
+  if (shuttingDown || reconnectTimer) return;
+  reconnectAttempt += 1;
+  const delay =
+    Math.min(15000, 500 * 2 ** Math.min(6, reconnectAttempt - 1)) +
+    Math.floor(Math.random() * 200);
+  log("reconnect_scheduled", {
+    attempt: reconnectAttempt,
+    delay_ms: delay,
+    reason,
+  });
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connect();
+  }, delay);
+}
+
+function connect() {
+  if (shuttingDown) return;
+  if (
+    ws &&
+    (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)
+  )
+    return;
+  replayedForConnection = false;
+  responseActive = false;
+  awaitingFollowup = false;
+  callerSpeaking = false;
+  sessionReady = false;
+  activeAudioRid = null;
+  const sock = new WebSocket(FISH_URL, {
+    headers: { Authorization: `Bearer ${key}` },
+    perMessageDeflate: false,
+  });
+  ws = sock;
+  sock.on("open", () => {
+    if (ws !== sock) return;
+    if (shuttingDown) {
+      try {
+        sock.close(1000, "voice stop");
+      } catch {}
+      return;
+    }
+    lastPongAt = Date.now();
+    log("ws_open");
+    sendSessionUpdate();
+  });
+  sock.on("pong", () => {
+    if (ws === sock) lastPongAt = Date.now();
+  });
+  sock.on("message", (raw) => {
+    if (ws !== sock) return;
+    handleEvent(raw);
+  });
+  sock.on("error", (err) => {
+    log("ws_error", { message: String(err) });
+  });
+  sock.on("unexpected-response", (_req, res) => {
+    log("ws_unexpected_response", { status: res.statusCode });
+    if (
+      res.statusCode === 401 ||
+      res.statusCode === 402 ||
+      res.statusCode === 403
+    ) {
+      ipc({
+        type: "fatal",
+        message: `Fish Realtime refused the key (HTTP ${res.statusCode}).`,
+      });
+      shutdown("handshake_refused");
+      return;
+    }
+    try {
+      res.destroy();
+    } catch {}
+  });
+  sock.on("close", (code, reasonBuf) => {
+    const reason = reasonBuf?.toString?.() ?? "";
+    log("ws_close", { code, reason, shuttingDown });
+    if (ws === sock) ws = null;
+    sessionReady = false;
+    responseActive = false;
+    awaitingFollowup = false;
+    callerSpeaking = false;
+    activeAudioRid = null;
+    suppressed.clear();
+    if (shuttingDown) return;
+    if (code === 4002) {
+      ipc({
+        type: "fatal",
+        message: "Fish Realtime key reached its spend limit (4002).",
+      });
+      shutdown("spend_limit");
+      return;
+    }
+    if (code === 4008) {
+      ipc({
+        type: "fatal",
+        message:
+          "Fish Realtime ephemeral token reached its duration limit (4008).",
+      });
+      shutdown("ephemeral_expired");
+      return;
+    }
+    scheduleReconnect(String(code ?? "close"));
+  });
+}
+
+function audioAlive(proc) {
+  return Boolean(proc && proc.exitCode === null && proc.signalCode === null);
+}
+
+let shutdownExitTimer = null;
+
+function maybeExitAfterShutdown() {
+  if (!shuttingDown || shutdownExitTimer) return;
+  if (audioAlive(mic) || audioAlive(player)) return;
+  shutdownExitTimer = setTimeout(() => process.exit(0), 20);
+  shutdownExitTimer.unref?.();
+}
+
+function shutdown(reason) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  log("shutdown", { reason });
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  if (followupRetryTimer) clearTimeout(followupRetryTimer);
+  pendingAskIds.clear();
+  followups.length = 0;
+  try {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.close(1000, "voice stop");
+  } catch {}
+  try {
+    if (audioAlive(mic)) mic.kill("SIGTERM");
+  } catch {}
+  try {
+    if (audioAlive(player)) player.kill("SIGTERM");
+  } catch {}
+  setTimeout(() => {
+    try {
+      if (audioAlive(mic)) mic.kill("SIGKILL");
+    } catch {}
+    try {
+      if (audioAlive(player)) player.kill("SIGKILL");
+    } catch {}
+  }, 700).unref?.();
+  setTimeout(() => process.exit(0), 1600).unref?.();
+  maybeExitAfterShutdown();
+}
+
+readline
+  .createInterface({ input: process.stdin })
+  .on("line", (line) => {
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (msg.type === "answer") handleAnswer(msg);
+    else if (msg.type === "notice") handleNotice(msg);
+    else if (msg.type === "stop") shutdown("parent_stop");
+  })
+  .on("close", () => shutdown("parent_eof"));
+
+process.on("SIGTERM", () => shutdown("sigterm"));
+process.on("SIGINT", () => shutdown("sigint"));
+process.on("SIGHUP", () => shutdown("sighup"));
+
+if (!NO_AUDIO) {
+  startPlayer();
+  startMic();
+}
+connect();
+log("started", { url: FISH_URL, mic: MIC_DEVICE });
+setInterval(() => {
+  log("heartbeat", {
+    ws: ws ? ws.readyState : null,
+    session_ready: sessionReady,
+    response_active: responseActive,
+    caller_speaking: callerSpeaking,
+  });
+}, 15000).unref?.();
+
+// A half-open socket keeps readyState OPEN while nothing reaches the server:
+// ping every 15 s and reconnect when no pong has come back for 45 s.
+pingTimer = setInterval(() => {
+  if (shuttingDown || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (lastPongAt && Date.now() - lastPongAt > 45000) {
+    log("ws_stale", { since_pong_ms: Date.now() - lastPongAt });
+    try {
+      ws.terminate();
+    } catch {}
+    return;
+  }
+  try {
+    ws.ping();
+  } catch {}
+}, 15000);
+pingTimer.unref?.();

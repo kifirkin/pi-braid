@@ -1,7 +1,7 @@
 {
   "name": "pi-braid-contrib",
-  "version": "0.3.4",
-  "description": "Fourteen pi extensions that give your agent a real browser, repo analysis, guarded tool calls, live system metrics, and a design audit.",
+  "version": "0.4.0",
+  "description": "Fifteen pi extensions that give your agent a real browser, repo analysis, guarded tool calls, live system metrics, and a design audit.",
   "type": "module",
   "files": [
     "index.ts",
@@ -24,6 +24,7 @@
     "sleep/",
     "system-monitor/",
     "tool-config/",
+    "voice/",
     "README.md",
     "AGENTS.md",
     "LICENSE",
@@ -34,7 +35,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node test/manifest-deps.test.mjs && node --experimental-strip-types network-monitor/test.ts && node --experimental-strip-types state-paths.test.ts && node --experimental-strip-types --import ./test/lib/register-ts-resolve.mjs test/contrib-toggles.test.mjs && node --experimental-strip-types --import ./test/lib/register-ts-resolve.mjs test/network-monitor-live-config.test.mjs && node test/browser-tool-inputs.test.mjs && node test/tool-input-defaults.test.mjs && node test/git-tool.test.mjs && node --experimental-strip-types --import ./test/lib/register-ts-resolve.mjs test/test-healthcheck-coldstart.mjs && node --experimental-strip-types --import ./test/lib/register-ts-resolve.mjs test/design/fixture.test.mjs && node --experimental-strip-types --import ./test/lib/register-ts-resolve.mjs test/design/board.test.mjs && node --experimental-strip-types --import ./test/lib/register-ts-resolve.mjs test/design/adapter-idle.test.mjs && node --experimental-strip-types test/design/vision.test.mjs",
+    "test": "node test/manifest-deps.test.mjs && node --experimental-strip-types network-monitor/test.ts && node --experimental-strip-types state-paths.test.ts && node --experimental-strip-types --import ./test/lib/register-ts-resolve.mjs test/contrib-toggles.test.mjs && node --experimental-strip-types --import ./test/lib/register-ts-resolve.mjs test/network-monitor-live-config.test.mjs && node test/browser-tool-inputs.test.mjs && node test/tool-input-defaults.test.mjs && node test/git-tool.test.mjs && node --experimental-strip-types --import ./test/lib/register-ts-resolve.mjs test/test-healthcheck-coldstart.mjs && node --experimental-strip-types --import ./test/lib/register-ts-resolve.mjs test/design/fixture.test.mjs && node --experimental-strip-types --import ./test/lib/register-ts-resolve.mjs test/design/board.test.mjs && node --experimental-strip-types --import ./test/lib/register-ts-resolve.mjs test/design/adapter-idle.test.mjs && node --experimental-strip-types test/design/vision.test.mjs && node test/voice-client.test.mjs && node --experimental-strip-types --import ./test/lib/register-ts-resolve.mjs test/voice-extension.test.mjs",
     "prepack": "node ../core/scripts/pack-provenance.mjs write",
     "postpack": "node ../core/scripts/pack-provenance.mjs remove"
   },
@@ -48,7 +49,8 @@
     "monitoring"
   ],
   "dependencies": {
-    "acorn": "^8.0.0"
+    "acorn": "^8.0.0",
+    "ws": "^8.23.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "^1.9.0",
@@ -86,7 +88,8 @@
       "./repl/index.ts",
       "./sleep/index.ts",
       "./system-monitor/index.ts",
-      "./tool-config/index.ts"
+      "./tool-config/index.ts",
+      "./voice/index.ts"
     ]
   }
 }

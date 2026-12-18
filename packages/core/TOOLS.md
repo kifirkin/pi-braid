@@ -29,7 +29,7 @@ fails until the other catches up.
 | Braid-registered tools             | 28                                                                                                           | Registered via `pi.registerTool()` in `src/extensions/` - owned by this package                                                                                                                                                                                                    |
 | pi-native core tools               | 9                                                                                                            | `read`/`bash`/`edit`/`write`/`grep`/`find`/`ls`/`powershell` - pi builtins surfaced through the package with stable one-liners (`TOOL_GUIDELINES`, `prompt-builder/tool-guidelines.ts`); `tool_search` is pi's built-in tool-search extension, activated by braid at session start |
 | **Documented catalog**             | **37**                                                                                                       | the rows between the markers below                                                                                                                                                                                                                                                 |
-| In-repo sibling `pi-braid-contrib` | 14 extensions                                                                                                | browser, codebase, diff, healthcheck, observatory, repl, sleep, system-monitor - **not owned by this package**, see appendix                                                                                                                                                       |
+| In-repo sibling `pi-braid-contrib` | 15 extensions                                                                                                | browser, codebase, diff, healthcheck, observatory, repl, sleep, system-monitor - **not owned by this package**, see appendix                                                                                                                                                       |
 | Third-party npm packages           | web_search/fetch_content/source_check/get_search_content (pi-web-access); herdr\*\* (@ogulcancelik/pi-herdr) | **not owned by this package**, see appendix                                                                                                                                                                                                                                        |
 
 ## Enablement reference
@@ -152,7 +152,7 @@ fall back to the first sentence of their description.
 ### pi-braid-contrib (in-repo workspace)
 
 `pi-braid-contrib` is the sibling `packages/contrib` workspace of this monorepo.
-Its 14 extensions are all enabled by default with a per-extension toggle via
+Its 15 extensions are all enabled by default with a per-extension toggle via
 `braid.contrib.<name>` in
 `~/.pi/agent/settings.json` (e.g. `"browser": false` drops the whole browser family).
 Tool families it registers:

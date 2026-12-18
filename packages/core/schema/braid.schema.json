@@ -340,7 +340,7 @@
             }
           },
           "type": "object",
-          "x-source": "packages/contrib/index.ts:102"
+          "x-source": "packages/contrib/index.ts:104"
         },
         "enforcement": {
           "properties": {
