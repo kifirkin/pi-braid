@@ -197,6 +197,27 @@ interface BraidConfig {
       floorMs?: number;
     };
   };
+  /**
+   * Tool-layer config. `tools.bash.defaultTimeoutSeconds` bounds a bash call
+   * that omits `timeout`: default 300, integer 0..86400. 0 disables the
+   * default so an omitted timeout means no timeout, as before; invalid or
+   * out-of-range values resolve to 300.
+   *
+   * Example:
+   *   "braid": { "tools": { "bash": { "defaultTimeoutSeconds": 300 } } }
+   */
+  tools?: {
+    /**
+     * Default timeout, in seconds, for a bash call that omits `timeout`.
+     * Integer 0..86400: 0 disables the default (an omitted timeout is
+     * unbounded); invalid or out-of-range values resolve to 300. A timeout
+     * sends SIGINT to the process group first and then SIGKILLs the shell, so
+     * a foreground trap runs and a background job that ignores SIGINT survives.
+     */
+    bash?: {
+      defaultTimeoutSeconds?: number;
+    };
+  };
   timers?: {
     /**
      * Redelivery bound for a failed wake fire. Default 3

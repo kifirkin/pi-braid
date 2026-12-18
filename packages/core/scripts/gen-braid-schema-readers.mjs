@@ -14,7 +14,7 @@ export const settingsReader = (part) => `${CORE}/src/lib/config/braid-settings/$
 
 /** The reader files the braid.* surface is derived from. Explicit allowlist. */
 export const READER_FILES = [
-  ...["core-settings", "skills-prompt-settings", "context-offload-settings", "context-lifecycle-settings", "wake-settings", "context-window-settings"].map(settingsReader),
+  ...["core-settings", "skills-prompt-settings", "context-offload-settings", "context-lifecycle-settings", "wake-settings", "context-window-settings", "bash-settings"].map(settingsReader),
   "packages/core/src/lib/config/per-tool-settings.ts",
   "packages/core/src/lib/memory/write-quality.ts",
   "packages/core/src/lib/memory/constants.ts",
@@ -43,6 +43,7 @@ export const CONST_SOURCES = {
   MEMORY_WRITE_GATE_DEFAULTS: `${CORE}/src/lib/memory/write-quality.ts`,
   RESERVED_PROVENANCE_DEFAULTS: `${CORE}/src/lib/memory/constants.ts`,
   MAX_WAKE_ATTEMPTS_DEFAULT: settingsReader("wake-settings"),
+  BASH_DEFAULT_TIMEOUT_SECONDS: settingsReader("bash-settings"),
   WAKE_DELIVERY_ALERT_DEFAULT: settingsReader("wake-settings"),
   TOOL_RESULT_SIZE_CAP_DEFAULTS: settingsReader("context-lifecycle-settings"),
   IMAGE_AGE_DEFAULTS: settingsReader("context-lifecycle-settings"),

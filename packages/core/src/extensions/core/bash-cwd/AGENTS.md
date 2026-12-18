@@ -3,11 +3,24 @@
 # bash-cwd - the shell's working directory across calls
 
 Registers a `bash` tool under pi-core's own tool name, so pi's built-in shell
-tool is replaced by one that carries a per-session working directory. The shell,
-the timeout, the output accumulator, the offload and the renderers are still
+tool is replaced by one that carries a per-session working directory. The shell
+contract, the output accumulator, the offload and the renderers are still
 pi's: the override delegates to `createBashToolDefinition` with a `spawnHook`
-that pins the directory, and only appends one `[cwd ...]` line to the result's
-model-facing text.
+that pins the directory and `operations` from `lib/tools/bash-operations.ts`.
+That backend mirrors pi's local shell backend and swaps only the timeout stop
+for the graceful ladder in `lib/tools/process-tree.ts`: SIGINT to the process
+group first, a bounded grace while the shell exits, then SIGKILL of the shell
+alone, so a foreground trap runs and a background job that ignored SIGINT
+survives (on Linux the group's non-ignoring members are also swept from
+`/proc/<pid>/status`; a platform without `/proc` does not sweep). The override
+appends one `[cwd ...]` line to the result's model-facing text.
+
+A call that omits `timeout` is bounded by
+`braid.tools.bash.defaultTimeoutSeconds` (default 300; 0 leaves an omitted
+timeout unbounded), and an explicit `timeout` always wins. The tool
+description and the `timeout` parameter description state the effective
+default; a timed-out call throws, so the exit-0 gate below never treats it as a
+move.
 
 ## Files
 
@@ -22,9 +35,10 @@ replay, so the state machine the measurement scores is the one the tool runs.
 ## What does NOT belong here
 
 - **Nothing about process execution.** No `spawn`, no shell resolution, no
-  output handling, no truncation, no offload path. If pi's shell tool needs a
-  different behaviour, the seam is pi-core's `BashOperations` interface <!-- doc-ref-exempt: pi-core's interface, not a braid symbol -->
-  or its definition options, not a second implementation here.
+  output handling, no truncation, no offload path, no stop ladder. If pi's
+  shell tool needs a different behaviour, the seam is pi-core's `BashOperations` interface <!-- doc-ref-exempt: pi-core's interface, not a braid symbol -->
+  or its definition options: the stop ladder lives in `lib/tools/process-tree.ts`
+  and the operations backend that calls it in `lib/tools/bash-operations.ts`.
 - **No prompt text asking callers to use absolute paths or to `cd` less.** The
   state is the mechanism; a prompt sentence would be a second, advisory copy of
   it. `prompt-builder` owns the `bash` row in `TOOL_GUIDELINES` (it is a pinned

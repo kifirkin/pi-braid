@@ -711,6 +711,22 @@
           "description": "Owner time zone (IANA) for local-time rendering.",
           "type": "string",
           "x-source": "packages/core/src/lib/config/braid-settings/core-settings.ts:273"
+        },
+        "tools": {
+          "properties": {
+            "bash": {
+              "properties": {
+                "defaultTimeoutSeconds": {
+                  "default": 300,
+                  "description": "Default timeout, in seconds, for a bash call that omits timeout; 0 disables the default.",
+                  "type": "integer",
+                  "x-source": "packages/core/src/lib/config/braid-settings/bash-settings.ts:59"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
         }
       },
       "type": "object"

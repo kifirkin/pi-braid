@@ -69,6 +69,18 @@ export const MECHANICAL_ROWS = [
     description: "Redelivery bound for a failed timer wake fire before drop.",
     read: { file: settingsReader("wake-settings"), line: 59, evidence: "readSettings().braid?.timers?.maxWakeAttempts" },
     mech: { const: "MAX_WAKE_ATTEMPTS_DEFAULT", prop: null },
+  },
+  {
+    path: "braid.tools.bash.defaultTimeoutSeconds",
+    type: "integer",
+    description:
+      "Default timeout, in seconds, for a bash call that omits timeout; 0 disables the default.",
+    read: {
+      file: settingsReader("bash-settings"),
+      line: 59,
+      evidence: "readSettings().braid?.tools?.bash?.defaultTimeoutSeconds",
+    },
+    mech: { const: "BASH_DEFAULT_TIMEOUT_SECONDS", prop: null },
   },  {
     path: "braid.enforcement.overCorrectionGate.mode",
     type: "string",

@@ -25,7 +25,12 @@
  *   - a call that exited non-zero moves nothing, and a directory that no longer
  *     exists falls back to the session start;
  *   - a result that ran outside the start directory, or that moved the session,
- *     ends with one `[cwd ...]` line, so the state is visible to its inheritor.
+ *     ends with one `[cwd ...]` line, so the state is visible to its inheritor;
+ *   - a call that omits `timeout` is bounded by
+ *     `braid.tools.bash.defaultTimeoutSeconds` (default 300; 0 keeps an omitted
+ *     timeout unbounded); an explicit `timeout` always wins. A timed-out call
+ *     stops the foreground gracefully (SIGINT, then SIGKILL of the shell) and
+ *     leaves a background job that ignored SIGINT alive.
  *
  * The state lives in the extension's session-scoped bucket, not in the prompt:
  * see `session-cwd.ts` for the rules and `AGENTS.md` beside this file for why
@@ -45,7 +50,9 @@ import type {
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Static } from "typebox";
+import { getBashDefaultTimeoutSeconds } from "../../../lib/config/braid-settings/bash-settings.js";
 import { getExtensionState } from "../../../lib/state/extension-state.js";
+import { createBashOperations } from "../../../lib/tools/bash-operations.js";
 import {
   createSessionCwd,
   cwdNote,
@@ -60,34 +67,47 @@ import type { SessionCwd } from "./session-cwd.js";
 const STATE_KEY = "bash-cwd";
 
 /**
- * pi's own arguments, plus the one this tool adds. The shared two are spelled
- * the way pi spells them and a fixture compares them against pi's schema, so a
- * change upstream reddens here rather than drifting into two tool surfaces.
+ * pi's own arguments, plus the one this tool adds. `command` is pi's spelling
+ * and a fixture compares it against pi's schema; `timeout` keeps pi's shape
+ * but its description states this tool's default, because the extension applies
+ * one. The `cwd` argument is this tool's own.
  */
-const bashCwdParameters = Type.Object({
-  command: Type.String({ description: "Shell command to execute" }),
-  timeout: Type.Optional(
-    Type.Number({ description: "Timeout in seconds (optional, no default timeout)" }),
-  ),
-  cwd: Type.Optional(
-    // `{ anyOf: [{ type: "string" }, { type: "null" }] }` written as its own
-    // keywords: the builder's named constructors have no null literal, and the
-    // schema this hand-built object emits is plain JSON Schema.
-    Type.Unsafe<string | null>({
-      anyOf: [{ type: "string" }, { type: "null" }],
-      description:
-        "Working directory for this call only, relative to the session's current directory. It does not change the directory the next call inherits; null means the same as omitting it.",
-    }),
-  ),
-});
+function bashCwdParameters(defaultTimeoutSeconds: number) {
+  const timeoutSecondsLabel = `${defaultTimeoutSeconds} second${defaultTimeoutSeconds === 1 ? "" : "s"}`;
+  const timeoutDescription =
+    defaultTimeoutSeconds > 0
+      ? `Timeout in seconds (optional; stopped after ${timeoutSecondsLabel} when omitted - braid.tools.bash.defaultTimeoutSeconds; 0 disables). A timeout sends SIGINT first and lets background jobs survive.`
+      : "Timeout in seconds (optional; unbounded when omitted - braid.tools.bash.defaultTimeoutSeconds is 0). A timeout sends SIGINT first and lets background jobs survive.";
+  return Type.Object({
+    command: Type.String({ description: "Shell command to execute" }),
+    timeout: Type.Optional(Type.Number({ description: timeoutDescription })),
+    cwd: Type.Optional(
+      // `{ anyOf: [{ type: "string" }, { type: "null" }] }` written as its own
+      // keywords: the builder's named constructors have no null literal, and the
+      // schema this hand-built object emits is plain JSON Schema.
+      Type.Unsafe<string | null>({
+        anyOf: [{ type: "string" }, { type: "null" }],
+        description:
+          "Working directory for this call only, relative to the session's current directory. It does not change the directory the next call inherits; null means the same as omitting it.",
+      }),
+    ),
+  });
+}
 
-export type BashCwdParameters = Static<typeof bashCwdParameters>;
+export type BashCwdParameters = Static<ReturnType<typeof bashCwdParameters>>;
 
 export interface BashCwdToolOptions {
   /** Directory the tool falls back to when the session has not named one. */
   fallbackCwd?: string;
   /** Filesystem check for a directory; defaults to `statSync`. Fixtures and the replay inject it. */
   isDirectory?: (path: string) => boolean;
+  /**
+   * Default timeout in seconds when a call omits `timeout`; 0 leaves an omitted
+   * timeout unbounded. Defaults to `braid.tools.bash.defaultTimeoutSeconds`.
+   */
+  defaultTimeoutSeconds?: number;
+  /** Grace between SIGINT and SIGKILL for a timed-out foreground (fixtures shorten it). */
+  graceMs?: number;
 }
 
 function isDirectoryOnDisk(path: string): boolean {
@@ -141,17 +161,26 @@ const DEFAULT_CWD = process.cwd();
 
 export function createBashCwdTool(
   options: BashCwdToolOptions = {},
-): ToolDefinition<typeof bashCwdParameters, BashToolDetails | undefined> {
+): ToolDefinition<ReturnType<typeof bashCwdParameters>, BashToolDetails | undefined> {
   const fallbackCwd = options.fallbackCwd ?? DEFAULT_CWD;
   const isDirectory = options.isDirectory ?? isDirectoryOnDisk;
+  const defaultTimeoutSeconds = options.defaultTimeoutSeconds ?? getBashDefaultTimeoutSeconds();
+  const timeoutSecondsLabel = `${defaultTimeoutSeconds} second${defaultTimeoutSeconds === 1 ? "" : "s"}`;
+  const timeoutDescription =
+    defaultTimeoutSeconds > 0
+      ? `a call that omits it is stopped after ${timeoutSecondsLabel} (braid.tools.bash.defaultTimeoutSeconds; 0 disables), and an explicit timeout always wins. A timeout sends SIGINT to the command first and lets background jobs survive.`
+      : "an omitted timeout is unbounded (braid.tools.bash.defaultTimeoutSeconds is 0), and an explicit timeout always wins. A timeout sends SIGINT to the command first and lets background jobs survive.";
+  const parameters = bashCwdParameters(defaultTimeoutSeconds);
+  const operations = createBashOperations({ graceMs: options.graceMs });
 
   return {
     name: "bash",
     label: "bash",
     description:
-      "Execute a bash command. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first); if truncated, full output is saved to a temp file. Optionally provide a timeout in seconds. " +
+      "Execute a bash command. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first); if truncated, full output is saved to a temp file. Optionally provide a timeout in seconds; " +
+      `${timeoutDescription} ` +
       "The shell's working directory carries across calls: the last `cd` a successful command performed becomes the next call's directory, a relative `cd` resolves against the directory that call ran in, and a command that fails moves nothing. Pass `cwd` to run one call somewhere else without changing what the next call inherits. A result that ran outside the session's start directory ends with a `[cwd ...]` line naming it.",
-    parameters: bashCwdParameters,
+    parameters,
     constrainedSampling: { type: "json_schema", strict: "prefer" },
     async execute(
       toolCallId: string,
@@ -184,15 +213,23 @@ export function createBashCwdTool(
         };
       }
 
-      // pi's definition owns the shell, the timeout, the output accumulator, the
-      // offload and the renderers. The hook is the whole override: it pins the
-      // directory this call was resolved to.
+      // pi's definition owns the shell contract, the output accumulator, the
+      // offload and the renderers. The spawn hook pins the directory this call
+      // was resolved to; the operations seam swaps only the timeout stop for the
+      // graceful ladder.
       const definition = createBashToolDefinition(fallbackCwd, {
         spawnHook: ({ command, env }) => ({ command, cwd: ranIn, env }),
+        operations,
       });
+      const effectiveTimeout =
+        params.timeout !== undefined
+          ? params.timeout
+          : defaultTimeoutSeconds > 0
+            ? defaultTimeoutSeconds
+            : undefined;
       const result = await definition.execute(
         toolCallId,
-        { command: params.command, timeout: params.timeout },
+        { command: params.command, timeout: effectiveTimeout },
         signal,
         onUpdate,
         ctx,
