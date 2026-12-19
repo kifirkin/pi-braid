@@ -432,7 +432,7 @@ Two extension sets share a `module` field on their manifest entry; toggling the 
 | `memory`     | three-memory-stores, memory-agent-bridge, session-recall, context-manager, context-lifecycle | enabled |
 | `heartbeat`  | heartbeat-scheduler, analytics                                                               | enabled |
 
-The manifest's `module` label has no structural role beyond this shorthand. Opt-in extensions (`disabledByDefault: true` in the manifest): `error-tracking`, `health-maintenance`.
+The manifest's `module` label has no structural role beyond this shorthand. Opt-in extensions (`disabledByDefault: true` in the manifest): `error-tracking`, `health-maintenance`, `codemode-rlm`.
 
 ### Per-extension overrides
 

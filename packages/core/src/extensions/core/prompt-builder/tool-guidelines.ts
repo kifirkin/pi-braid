@@ -146,6 +146,9 @@ export const TOOL_GUIDELINES: Record<string, string> = {
     "when: provider errors / auth / balance events occurred; args: action get/diagnose/recover; caveat: recover only after the user acted",
   health_maintenance:
     "when: agent self-state hygiene (check/commit/rollback/benchmark); args: action; caveat: rollback needs a checkpoint hash",
+
+  // ── codemode-rlm (opt-in) ──
+  rlm: "when: a script must work over many files or a corpus (page bytes, search literals on the host, ask a leaf model about chosen items) under host-enforced budgets; when-not: one file you can read directly, or a codemode script that needs other tools; args: code, paths, base_dir, max_pages, max_page_bytes, max_leaf_calls, max_leaf_input_tokens, leaf_model, timeout_ms; caveat: opt-in module codemode-rlm, the VM has no file system, network or tools, every path must resolve inside base_dir, only the script output reaches you; reference: packages/core/docs/RLM.md",
 };
 
 /**

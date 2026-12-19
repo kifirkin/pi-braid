@@ -26,6 +26,7 @@ import coreFeedToolFn from "./core/feed/index.js";
 import corePromptBuilderFn from "./core/prompt-builder/index.js";
 import { codemodeSwitchExtension as coreCodemodeFn } from "./core/codemode/index.js";
 import { codemodeGuardExtension as coreCodemodeGuardFn } from "./core/codemode-guard/index.js";
+import coreCodemodeRlmFn from "./core/codemode-rlm/index.js";
 
 // cognitive (reasoning tools + detectors: think, verify, topic-drift, MARS reflection, ...)
 import metacognitionFn from "./cognitive/metacognition/index.js";
@@ -310,6 +311,14 @@ export const MANIFEST: ManifestEntry[] = [
     disabledByDefault: true,
     dependencies: ["agent-environment"],
     desc: "Error logging tool (error)",
+  },
+
+  // RLM (opt-in): a script over declared sources with paged reads, host search and budgeted leaf model calls
+  {
+    id: "codemode-rlm",
+    fn: coreCodemodeRlmFn,
+    disabledByDefault: true,
+    desc: "rlm tool - a QuickJS script over declared source files: byte pages, host-side literal search, budgeted leaf model calls",
   },
 ];
 

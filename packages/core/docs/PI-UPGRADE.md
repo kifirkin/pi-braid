@@ -276,7 +276,10 @@ eight `@earendil-works` packages at 1.8.0, because `npm ci` is what CI runs.
 
 1. Change the exact pins in the root `package.json`. Leave the peer ranges where
    they are: they state the floor a consumer needs, and a floor above the release
-   that works only turns working installs away.
+   that works only turns working installs away. `@earendil-works/pi-codemode` is
+   pinned beside the three packages above it and moves with them: the `rlm` tool
+   builds its sandbox from that package, and pi-coding-agent ships it at its own
+   version, so the two pins are one number.
 2. Install, then run the reconciliation and read the declared section: every
    range against the version that landed.
 3. `--record`, then `git diff packages/core/pi-surface.json`. Each changed line

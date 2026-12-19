@@ -7,7 +7,7 @@ profiles it can be narrowed to on request, all through `pi.setActiveTools()`.
 
 ## Problem
 
-The core package alone documents 37 tools in [TOOLS.md](../../../TOOLS.md); a
+The core package alone documents 38 tools in [TOOLS.md](../../../TOOLS.md); a
 full install adds the contrib and third-party families on top. Most sessions
 use only a subset, and a declaration costs every request whether or not the
 session calls it.
