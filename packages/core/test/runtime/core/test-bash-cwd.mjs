@@ -45,6 +45,7 @@
 import { after, describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import {
   existsSync,
   mkdirSync,
@@ -77,6 +78,7 @@ const {
 const { BASH_DEFAULT_TIMEOUT_SECONDS, resolveBashDefaultTimeoutSeconds } = await import(
   "../../../dist/lib/config/braid-settings/bash-settings.js"
 );
+const { waitForChildProcess } = await import("../../../dist/lib/tools/bash-operations.js");
 const { createBashToolDefinition, getShellConfig } = await import("@earendil-works/pi-coding-agent");
 const { default: bashCwdExtension } = await import(
   "../../../dist/extensions/core/bash-cwd/index.js"
@@ -621,6 +623,158 @@ describe("bash: default timeout and graceful stop", () => {
     assert.ok(Number.isInteger(bgPid) && bgPid > 0, `pid file holds a pid: ${bgPid}`);
     assert.equal(isAlive(shellPid), false, "the timed-out shell is gone");
     assert.equal(isAlive(bgPid), true, "the background job survived the timeout");
+  });
+});
+
+describe("bash: the post-exit wait", () => {
+  class FakeStream extends EventEmitter {
+    destroyed = false;
+    destroy() {
+      this.destroyed = true;
+    }
+  }
+
+  function fakeChild() {
+    const child = new EventEmitter();
+    child.stdout = new FakeStream();
+    child.stderr = new FakeStream();
+    child.signalCode = null;
+    return child;
+  }
+
+  it("resolves only after both pipes end and keeps data written after exit", async () => {
+    const child = fakeChild();
+    const seen = [];
+    child.stdout.on("data", (chunk) => seen.push(chunk.toString()));
+    let exits = 0;
+    const promise = waitForChildProcess(child, () => {
+      exits++;
+    });
+    let settled = false;
+    promise.then(() => {
+      settled = true;
+    });
+
+    child.emit("exit", 7, null);
+    assert.equal(exits, 1, "the exit callback flips the stop-ladder flag");
+    assert.equal(child.stdout.destroyed, false, "the streams survive exit");
+    child.stdout.emit("data", Buffer.from("after-exit\n"));
+    child.stdout.emit("end");
+    await Promise.resolve();
+    assert.equal(settled, false, "one ended pipe does not finalize the wait");
+    child.stderr.emit("end");
+
+    const code = await promise;
+    assert.equal(code, 7);
+    assert.deepEqual(seen, ["after-exit\n"], "data written after exit is still delivered");
+    assert.equal(child.stdout.destroyed, true);
+    assert.equal(child.stderr.destroyed, true);
+    assert.equal(child.listenerCount("close"), 0, "the helper cleaned its listeners");
+  });
+
+  it("releases a quiet inherited pipe after the idle drain", async () => {
+    const child = fakeChild();
+    const started = Date.now();
+    const promise = waitForChildProcess(child, () => {});
+    child.emit("exit", 0, null);
+    const code = await promise;
+    const elapsed = Date.now() - started;
+    assert.equal(code, 0);
+    assert.ok(elapsed >= 80, `waited for the idle drain (${elapsed} ms)`);
+    assert.ok(elapsed < 1000, `released within a second (${elapsed} ms)`);
+    assert.equal(child.stdout.destroyed, true);
+    assert.equal(child.stderr.destroyed, true);
+  });
+
+  it("delivers a chunked background writer's output past the shell's exit", async () => {
+    const { ctx } = session("post-exit-output");
+    const result = await call(ctx, {
+      command: "(for i in 1 2 3; do sleep 0.05; echo late-$i; done) & echo early",
+    });
+    const text = textOf(result);
+    for (const piece of ["early", "late-1", "late-2", "late-3"]) {
+      assert.ok(text.includes(piece), `${piece} is in the output: ${JSON.stringify(text)}`);
+    }
+  });
+
+  it("returns promptly when a quiet background job holds stdout open", async () => {
+    const { dir, ctx } = session("quiet-background-holder");
+    const pidfile = join(dir, "quiet-bg.pid");
+    let bgPid;
+    try {
+      const started = Date.now();
+      const result = await call(ctx, {
+        command: `sleep 30 & echo $! > ${JSON.stringify(pidfile)}; echo started`,
+      });
+      const elapsed = Date.now() - started;
+      assert.ok(elapsed < 2000, `the call returned within two seconds (${elapsed} ms)`);
+      assert.ok(!result.isError);
+      assert.ok(
+        textOf(result).includes("started"),
+        `the output names started: ${JSON.stringify(textOf(result))}`,
+      );
+      bgPid = Number(readFileSync(pidfile, "utf8").trim());
+      trackPid(bgPid);
+      assert.ok(Number.isInteger(bgPid) && bgPid > 0, `pid file holds a pid: ${bgPid}`);
+      assert.equal(isAlive(bgPid), true, "the quiet background job is still alive");
+    } finally {
+      if (bgPid === undefined) {
+        try {
+          bgPid = Number(readFileSync(pidfile, "utf8").trim());
+        } catch {
+          // The pid file was never written; nothing to clean up.
+        }
+      }
+      if (Number.isInteger(bgPid) && bgPid > 0) {
+        trackPid(bgPid);
+        try {
+          process.kill(bgPid, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
+    }
+  });
+
+  it("a timed-out call returns while a surviving background job holds stdout open", async () => {
+    const { dir, ctx } = session("background-holds-stdout");
+    const pidfile = join(dir, "bg-open.pid");
+    const definition = createBashCwdTool({ defaultTimeoutSeconds: 1, graceMs: 200 });
+    let bgPid;
+    try {
+      const started = Date.now();
+      await assert.rejects(
+        () =>
+          callWith(definition, ctx, {
+            command: `sleep 30 & echo $! > ${JSON.stringify(pidfile)}; sleep 30`,
+          }),
+        /Command timed out after 1 seconds/,
+      );
+      const elapsed = Date.now() - started;
+      // Timeout + SIGINT grace + the post-exit idle drain (100 ms), with slack
+      // for a loaded box; a wait that insisted on the held pipe would blow this.
+      assert.ok(elapsed < 5000, `the call returned promptly (${elapsed} ms)`);
+      bgPid = Number(readFileSync(pidfile, "utf8").trim());
+      trackPid(bgPid);
+      assert.ok(Number.isInteger(bgPid) && bgPid > 0, `pid file holds a pid: ${bgPid}`);
+      assert.equal(isAlive(bgPid), true, "the background job holding stdout open survived");
+    } finally {
+      if (bgPid === undefined) {
+        try {
+          bgPid = Number(readFileSync(pidfile, "utf8").trim());
+        } catch {
+          // The pid file was never written; nothing to clean up.
+        }
+      }
+      if (Number.isInteger(bgPid) && bgPid > 0) {
+        trackPid(bgPid);
+        try {
+          process.kill(bgPid, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
+    }
   });
 });
 
