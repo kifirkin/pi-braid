@@ -66,6 +66,53 @@ function quoted(value: string): string {
   return JSON.stringify(value);
 }
 
+/** The type label a schema node declares, reading a union as `a | b`. */
+function schemaType(node: unknown): string {
+  const schema = nodeOf(node);
+  if (!schema) return "unknown";
+  if (typeof schema.type === "string") return schema.type;
+  const branches = Array.isArray(schema.anyOf)
+    ? schema.anyOf
+    : Array.isArray(schema.oneOf)
+      ? schema.oneOf
+      : undefined;
+  if (branches) {
+    const types = [...new Set(branches.map((branch) => schemaType(branch)))];
+    return types.length > 0 ? types.join(" | ") : "unknown";
+  }
+  if (Array.isArray(schema.enum)) {
+    const types = [...new Set(schema.enum.map((value) => typeof value))];
+    return types.join(" | ") || "unknown";
+  }
+  if (schema.const !== undefined) return typeof schema.const;
+  return "unknown";
+}
+
+/**
+ * One line naming every parameter the schema declares, as
+ * `name: type (required|optional)`, read from its `properties` and `required`.
+ * A tool's schema is the only copy of this list, so a refusal built from it
+ * never names a parameter the validator would reject or omits one it accepts.
+ */
+export function expectedParameters(schema: unknown): string {
+  const root = nodeOf(schema);
+  const properties = nodeOf(root?.properties);
+  if (!root || !properties) return "none";
+  const required = new Set(
+    Array.isArray(root.required)
+      ? root.required.filter((key): key is string => typeof key === "string")
+      : [],
+  );
+  const names = Object.keys(properties);
+  if (names.length === 0) return "none";
+  return names
+    .map(
+      (name) =>
+        `${name}: ${schemaType(properties[name])} (${required.has(name) ? "required" : "optional"})`,
+    )
+    .join(", ");
+}
+
 /**
  * Throw the refusal a model can act on, when this module can say more than the
  * validator does. Returns silently otherwise, leaving pi's own message intact.
@@ -79,16 +126,27 @@ export function checkArgumentValues(toolName: string, schema: unknown, args: unk
   const input = nodeOf(args);
   if (!root || !properties || !input) return;
 
-  // A required field with a stated purpose: say both, once.
+  // A required field with a stated purpose: say both, once, and name every
+  // parameter the tool declares so the model can correct the whole call.
   if (Array.isArray(root.required)) {
     for (const key of root.required) {
       if (typeof key !== "string") continue;
       const value = (input as Record<string, unknown>)[key];
       if (value !== undefined && value !== null) continue;
       const purpose = nodeOf(properties[key])?.description;
-      if (typeof purpose !== "string" || purpose.length === 0) continue;
-      throw new Error(`${toolName}: ${key} is required (${purpose})`);
+      const purposeText = typeof purpose === "string" && purpose.length > 0 ? ` (${purpose})` : "";
+      throw new Error(
+        `${toolName}: ${key} is required${purposeText}. Parameters: ${expectedParameters(schema)}`,
+      );
     }
+  }
+
+  // A key the schema does not declare: name it and every parameter it does.
+  for (const key of Object.keys(input as Record<string, unknown>)) {
+    if (Object.prototype.hasOwnProperty.call(properties, key)) continue;
+    throw new Error(
+      `${toolName}: unknown argument ${key}. Parameters: ${expectedParameters(schema)}`,
+    );
   }
 
   // A value outside its declared list: name the list.

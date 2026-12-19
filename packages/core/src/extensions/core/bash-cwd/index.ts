@@ -52,6 +52,7 @@ import { Type } from "typebox";
 import type { Static } from "typebox";
 import { getBashDefaultTimeoutSeconds } from "../../../lib/config/braid-settings/bash-settings.js";
 import { getExtensionState } from "../../../lib/state/extension-state.js";
+import { BASH_ALIASES, withAliases } from "../../../lib/utils/argument-aliases.js";
 import { createBashOperations } from "../../../lib/tools/bash-operations.js";
 import {
   createSessionCwd,
@@ -181,6 +182,10 @@ export function createBashCwdTool(
       `${timeoutDescription} ` +
       "The shell's working directory carries across calls: the last `cd` a successful command performed becomes the next call's directory, a relative `cd` resolves against the directory that call ran in, and a command that fails moves nothing. Pass `cwd` to run one call somewhere else without changing what the next call inherits. A result that ran outside the session's start directory ends with a `[cwd ...]` line naming it.",
     parameters,
+    prepareArguments: withAliases("bash", BASH_ALIASES, parameters) as ToolDefinition<
+      ReturnType<typeof bashCwdParameters>,
+      BashToolDetails | undefined
+    >["prepareArguments"],
     constrainedSampling: { type: "json_schema", strict: "prefer" },
     async execute(
       toolCallId: string,

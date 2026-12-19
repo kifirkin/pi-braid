@@ -52,11 +52,11 @@ export const TOOL_GUIDELINES: Record<string, string> = {
   // ── pi-native core tools (curated; the owning pi-core package
   //    self-registers thinner promptGuidelines — PINNED_BUILTIN_OVERRIDES
   //    makes these rows win) ──
-  read: "when: ground truth for anything on disk, incl. images as attachments, instead of cat or sed; when-not: content search (grep/find); args: path, offset for long files; caveat: text truncated at 2000 lines / 50KB",
+  read: "when: ground truth for anything on disk, incl. images as attachments, instead of cat or sed; when-not: content search (grep/find); args: path, offset for long files; caveat: text truncated at 2000 lines / 50KB; an image result names the path (Image <path> [<mime>]), a text result stays pi's",
   bash: "when: tests, builds, git, shell pipelines, or inspecting PI-prefixed env vars for model/session details — anything without a dedicated tool; when-not: file read/edit; args: command + timeout + optional cwd; caveat: output truncated to 2000 lines / 50KB, an omitted timeout defaults to 300 seconds (braid.tools.bash.defaultTimeoutSeconds; 0 disables) and a timeout sends SIGINT first so a background job survives; the directory carries across calls (a trailing cd from a successful command is inherited, a failed command moves nothing, cwd is one call, and a result off the session start ends with [cwd ...])",
-  edit: "when: one precise change to a known file; when-not: new files (write) or whole-file overhauls; args: oldText must match a UNIQUE region exactly; caveat: multiple edits in one call must not overlap",
+  edit: "when: one precise change to a known file; when-not: new files (write) or whole-file overhauls; args: oldText must match a UNIQUE region exactly; caveat: multiple edits in one call must not overlap; the result carries the replacement count and the changed lines from pi's diff (cut at 3000 characters)",
   write:
-    "when: create or overwrite a whole file; when-not: small tweaks to an existing file (edit); args: path + full content; caveat: truncates in place; a failed write can leave a partial file",
+    "when: create or overwrite a whole file; when-not: small tweaks to an existing file (edit); args: path + full content; caveat: truncates in place; a failed write can leave a partial file; the result carries the line and byte counts",
   grep: "when: find where a symbol/string lives (file:line); when-not: full file contents (read); args: pattern + optional glob/path; caveat: respects .gitignore, 100-match / 50KB cap, long lines cut at 500 chars",
   find: "when: locate files by name or glob without shelling out; when-not: content search (grep); args: glob pattern + optional path; caveat: respects .gitignore",
   ls: "when: see what is actually in a directory before reading or running; args: path + limit; caveat: includes dotfiles, '/' suffix marks directories",

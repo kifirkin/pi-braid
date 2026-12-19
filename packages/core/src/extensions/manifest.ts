@@ -19,6 +19,7 @@ import orchestratorFn from "./orchestrator/index.js";
 import contextManagementFn from "./context-management/index.js";
 import coreAgentEnvFn from "./core/agent-environment/index.js";
 import coreBashCwdFn from "./core/bash-cwd/index.js";
+import coreFileToolShapeFn from "./core/file-tool-shape/index.js";
 import coreRunToolFn from "./core/run-tool/index.js";
 import coreFilterToolFn from "./core/filter/index.js";
 import coreSinkToolFn from "./core/sink/index.js";
@@ -138,6 +139,11 @@ export const MANIFEST: ManifestEntry[] = [
     id: "bash-cwd",
     fn: coreBashCwdFn,
     desc: "bash tool override - the shell's working directory carries across calls",
+  },
+  {
+    id: "file-tool-shape",
+    fn: coreFileToolShapeFn,
+    desc: "read/edit/write override - path, diff and count shaping plus argument aliases and loud argument errors",
   },
   {
     id: "workspace-snapshot",

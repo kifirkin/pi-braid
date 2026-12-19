@@ -44,6 +44,7 @@ import {
   offloadText,
 } from "./run.js";
 import type { RunCapture, RunRequest, RunStream, StreamDetails } from "./run.js";
+import { RUN_ALIASES, withAliases } from "../../../lib/utils/argument-aliases.js";
 
 /** Whether a path is a directory, with a missing path answering false. */
 function isDirectory(path: string): boolean {
@@ -180,6 +181,10 @@ export function createRunTool(): ToolDefinition<typeof runParameters, RunToolDet
     description:
       "Execute one program with an argument list, without a shell. Returns stdout and stderr separately, each capped at max_output_bytes with the dropped bytes named and the full text in a file. Use for a single program and its arguments: tests, builds, git, wc, node, python, rg. A shell-only command keeps needing bash, and is refused here rather than reinterpreted: pipes, redirection, heredocs and command substitution (an argument carrying |, &&, ;, a backtick or $( is refused), glob expansion (a glob-shaped path such as *.md or src/* is refused; pass the paths or use find/grep), and a shell invoked with -c. argv[0] from a destructive set (rm, mv, dd, chmod, shred, truncate) is refused when a path argument resolves outside the session workspace. There is no TTY: a program that needs a terminal fails on its own terms. timeout_ms is required, and a program that outlives it is killed.",
     parameters: runParameters,
+    prepareArguments: withAliases("run", RUN_ALIASES, runParameters) as ToolDefinition<
+      typeof runParameters,
+      RunToolDetails
+    >["prepareArguments"],
     async execute(
       toolCallId: string,
       params: RunParameters,
