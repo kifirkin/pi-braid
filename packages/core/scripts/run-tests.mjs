@@ -268,6 +268,27 @@ function flagOn(name) {
   return argv.some((arg) => arg === `--${name}` || arg.startsWith(`--${name}=`));
 }
 
+/** Flags whose value is the next argv token, so that token is not a test path. */
+const VALUE_FLAGS = new Set(["--jobs", "--timings-json"]);
+
+/**
+ * The positional arguments: every token that is neither a flag nor a flag's
+ * value. `--jobs 4` leaves no path behind, while `--list` and a trailing path
+ * keep the path selectable.
+ */
+function positionalArgs(args) {
+  const paths = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg.startsWith("--")) {
+      if (!arg.includes("=") && VALUE_FLAGS.has(arg)) i += 1;
+      continue;
+    }
+    paths.push(arg);
+  }
+  return paths;
+}
+
 /**
  * The pool width, from the flag, the environment, or DEFAULT_JOBS.
  *
@@ -462,6 +483,52 @@ function displayPath(file) {
 }
 
 /**
+ * Resolve the files named on the command line to coordinates in the walked
+ * population.
+ *
+ * A relative path is read from the package root (`packages/core`) first, then
+ * the repository root, so both `node scripts/run-tests.mjs test/runtime/x.mjs`
+ * and `node packages/core/scripts/run-tests.mjs packages/core/test/runtime/x.mjs`
+ * name one file. The test root and the caller's cwd follow, for a bench that
+ * points PI_TEST_ROOT somewhere else. A path that names no counted test file
+ * exits non-zero before anything runs, naming the argument as the caller typed
+ * it; a path the tree declares a non-fixture says so instead.
+ */
+function resolveNamedTests(args) {
+  const packageRoot = root;
+  const repoRoot = resolve(root, "..", "..");
+  const byPath = new Map();
+  const notFixtureByPath = new Map();
+  for (const file of counted) byPath.set(resolve(join(testDir, file)), file);
+  for (const file of notFixtures.keys()) {
+    notFixtureByPath.set(resolve(join(testDir, file)), file);
+  }
+  const selected = [];
+  for (const arg of args) {
+    const candidates = isAbsolute(arg)
+      ? [resolve(arg)]
+      : [packageRoot, repoRoot, testDir, process.cwd()].map((base) => resolve(base, arg));
+    const match = candidates.map((candidate) => byPath.get(candidate)).find(Boolean);
+    if (match) {
+      if (!selected.includes(match)) selected.push(match);
+      continue;
+    }
+    const declared = candidates
+      .map((candidate) => notFixtureByPath.get(candidate))
+      .find(Boolean);
+    if (declared) {
+      console.error(
+        `test file "${arg}" is declared not a fixture in ${MANIFEST_NAME} (${declared}), so the run does not judge it`,
+      );
+      process.exit(1);
+    }
+    console.error(`no test file matches "${arg}" (resolved from ${packageRoot} and ${repoRoot})`);
+    process.exit(1);
+  }
+  return selected;
+}
+
+/**
  * SIGKILL a file's process group.
  *
  * The whole group, not the direct child: a file that started helpers leaves
@@ -607,7 +674,9 @@ const timings = flagOn("timings");
 const timingsPath = flagValue("timings-json") ?? process.env.PI_TEST_TIMINGS ?? "";
 const notFixtures = readNotFixtures(testDir);
 const walked = findTests(testDir).sort();
-const tests = walked.filter((file) => !notFixtures.has(file));
+const counted = walked.filter((file) => !notFixtures.has(file));
+const named = positionalArgs(argv);
+const tests = named.length > 0 ? resolveNamedTests(named) : counted;
 
 /**
  * `--list` prints the population this run would be over and exits without
