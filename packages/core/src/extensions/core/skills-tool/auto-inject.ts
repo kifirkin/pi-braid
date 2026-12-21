@@ -133,6 +133,7 @@ export {
   COOLDOWN_TURNS,
   FULL_BODY_MAX_CHARS,
   LOADED_COOLDOWN_TURNS,
+  MAX_ALSO_READ,
   MAX_EXCERPT_CHARS,
   MAX_INJECTED,
   MIN_NON_NAME_SIGNALS,
@@ -159,10 +160,16 @@ export type { DeterministicRanking, RankedSkill, RankingBasis } from "./auto-inj
 export {
   RANK_MARGIN_THRESHOLD,
   RANK_SHORT_TASK_CHARS,
+  filterAlsoRead,
   filterRanked,
   rankSkillsDeterministic,
 } from "./auto-inject/ranking.js";
-export type { DeliveredBody, SkillBody, WhisperContent } from "./auto-inject/whisper-content.js";
+export type {
+  AlsoReadSkill,
+  DeliveredBody,
+  SkillBody,
+  WhisperContent,
+} from "./auto-inject/whisper-content.js";
 export {
   cutSkillBody,
   extractSkillExcerpt,

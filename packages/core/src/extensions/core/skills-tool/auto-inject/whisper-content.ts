@@ -108,6 +108,20 @@ const WHISPER_HEADER =
 const WHISPER_TRAILER =
   "(Use `list_skills` to see all available skills; read a SKILL.md file for full context.)";
 
+/** The opening line for the extra read pointers beside the slotted rows. */
+const ALSO_HEADER = "Also suggested to read (read the SKILL.md if the task needs it):";
+
+/** One also-read pointer: name, the ranker's why clause, and the read path. */
+function alsoRow(skill: AlsoReadSkill): string {
+  const why = toOneLine(skill.why).replace(/[.;,\s]+$/, "");
+  return `- ${skill.name}: ${why} — read \`${skill.filePath}\` for the full skill.`;
+}
+
+/** The also-read block, or empty when no skill was named beside the slots. */
+function alsoBlock(also: readonly AlsoReadSkill[]): string {
+  return also.length ? [ALSO_HEADER, ...also.map(alsoRow)].join("\n") : "";
+}
+
 /**
  * One pointer row: a bounded body excerpt (or the description when the file
  * is unreadable), collapsed to one line, followed by the read pointer.
@@ -120,6 +134,13 @@ function pointerRow(skill: CachedSkill): string {
     .replace(/\.\.\.$/, "")
     .replace(/…$/, "");
   return `- ${skill.name}: ${lead} — read \`${skill.filePath}\` for the full skill.`;
+}
+
+/** A skill named beyond the slot budget as an advisory read pointer. */
+export interface AlsoReadSkill {
+  name: string;
+  filePath: string;
+  why: string;
 }
 
 /** The body a whisper carried first-class, and whether the cap cut it. */
@@ -161,11 +182,16 @@ export function formatWhisperContent(
   skills: CachedSkill[],
   fullBodySkill?: string,
   why?: string,
+  also: readonly AlsoReadSkill[] = [],
 ): WhisperContent {
   const lead = fullBodySkill ? skills.find((s) => s.name === fullBodySkill) : undefined;
   const body = lead ? readSkillBody(lead.filePath) : undefined;
+  const alsoText = alsoBlock(also);
   if (!lead || !body) {
-    return { text: `${WHISPER_HEADER}\n${skills.map(pointerRow).join("\n")}\n${WHISPER_TRAILER}` };
+    const parts = [WHISPER_HEADER];
+    if (alsoText) parts.push(alsoText);
+    parts.push(skills.map(pointerRow).join("\n"), WHISPER_TRAILER);
+    return { text: parts.join("\n") };
   }
   const rows = skills.filter((s) => s.name !== lead.name).map(pointerRow);
   const on = why ? `; ${why.replace(/[.;,\s]+$/, "")}` : "";
@@ -174,11 +200,14 @@ export function formatWhisperContent(
       ? `[SKILL SUGGESTION] ${lead.name} is the best match for this task${on}; its text is included below up to ${FULL_BODY_MAX_CHARS} characters.`
       : `[SKILL SUGGESTION] ${lead.name} is the best match for this task${on}; its full text is included below, so no read call is needed for it.`,
     "",
+  ];
+  if (alsoText) parts.push(alsoText, "");
+  parts.push(
     body.truncated
       ? `## ${lead.name} (first ${FULL_BODY_MAX_CHARS} characters, \`${lead.filePath}\`)`
       : `## ${lead.name} (full text, \`${lead.filePath}\`)`,
     body.text,
-  ];
+  );
   if (body.truncated) {
     parts.push(
       "",
@@ -197,8 +226,12 @@ export function formatWhisperContent(
  * every row; pass `fullBodySkill` to deliver one body first-class — see
  * formatWhisperContent, which this delegates to.
  */
-export function formatWhisper(skills: CachedSkill[], fullBodySkill?: string): string {
-  return formatWhisperContent(skills, fullBodySkill).text;
+export function formatWhisper(
+  skills: CachedSkill[],
+  fullBodySkill?: string,
+  also: readonly AlsoReadSkill[] = [],
+): string {
+  return formatWhisperContent(skills, fullBodySkill, undefined, also).text;
 }
 
 /**

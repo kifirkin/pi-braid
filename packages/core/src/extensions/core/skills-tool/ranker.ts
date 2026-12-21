@@ -46,8 +46,8 @@ export const RANKER_PROMPT_CHARS = 2_000;
  */
 export const RANKER_MIN_PROMPT_CHARS = 40;
 
-/** Entries the model may return. The whisper has two slots; the third is the tie. */
-export const RANKER_LIMIT = 3;
+/** Entries the model may return. The whisper has two slots; the rest become read pointers. */
+export const RANKER_LIMIT = 5;
 
 /** Characters of one catalog row's description: the first sentence, cut here if it runs. */
 export const RANKER_DESCRIPTION_CHARS = 200;
@@ -69,8 +69,8 @@ export const RANKER_TIMEOUT_MS = 10_000;
 /** Prompts the session keeps an answer for, oldest evicted first. */
 export const RANKER_CACHE_ENTRIES = 8;
 
-/** Output tokens the answer needs: at most three short entries. */
-const RANKER_MAX_TOKENS = 400;
+/** Output tokens the answer needs: at most five short entries. */
+const RANKER_MAX_TOKENS = 600;
 
 /**
  * The system prompt. Two sentences carry the contract: the task may be written
@@ -83,7 +83,7 @@ export const RANKER_SYSTEM_PROMPT =
   "The task may be written in any language. Judge what the task asks for, " +
   "never whether its words occur in a skill's text, and never the language " +
   "it is written in.\n" +
-  "Answer with a JSON array and nothing else: at most three entries, each " +
+  "Answer with a JSON array and nothing else: at most five entries, each " +
   '{"name": "<exact name from the catalog>", "why": "<one clause naming what ' +
   'in the task makes this skill apply>"}, best first. Answer [] when no ' +
   "catalog entry applies: an empty answer is a correct answer, and a wrong " +

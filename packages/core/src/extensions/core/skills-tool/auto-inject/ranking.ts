@@ -32,6 +32,33 @@ export function filterRanked(
   return available.slice(0, slotBudget);
 }
 
+/**
+ * Qualified entries beyond the slot budget, as advisory read pointers: each
+ * carries the ranker's why clause and the skill's file path, no excerpt and no
+ * body. A skill on cooldown is skipped here exactly as it is for a slot, so a
+ * recent suggestion is not re-named.
+ */
+export function filterAlsoRead(
+  entries: readonly RankedEntry[],
+  byName: ReadonlyMap<string, CachedSkill>,
+  injected: InjectedSkill[],
+  currentTurn: number,
+  exclude: ReadonlySet<string>,
+  limit: number,
+): { skill: CachedSkill; why: string }[] {
+  if (!entries.length || limit <= 0) return [];
+  const out: { skill: CachedSkill; why: string }[] = [];
+  for (const entry of entries) {
+    if (exclude.has(entry.name)) continue;
+    const skill = byName.get(entry.name);
+    if (!skill) continue;
+    if (onCooldown(skill.name, injected, currentTurn)) continue;
+    out.push({ skill, why: entry.why });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 // Deterministic ranking for the catalog read
 
 /**

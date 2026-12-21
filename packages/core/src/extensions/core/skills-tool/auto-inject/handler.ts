@@ -13,7 +13,7 @@ import { rankSkills } from "../ranker.js";
 import { noteDriftSurface } from "../loading-guidance.js";
 import { recordSkillFullDelivery, recordSkillSuggestion } from "./adoption-stats.js";
 import { getCachedSkills } from "./cached-skills.js";
-import { LOADED_COOLDOWN_TURNS } from "./constants.js";
+import { LOADED_COOLDOWN_TURNS, MAX_ALSO_READ } from "./constants.js";
 import {
   getDiscoveryState,
   noteBodyLanded,
@@ -21,7 +21,7 @@ import {
   stepCompactionReload,
 } from "./compaction.js";
 import { noteObligationSuggested } from "./obligation.js";
-import { filterRanked } from "./ranking.js";
+import { filterAlsoRead, filterRanked } from "./ranking.js";
 import { getState } from "./state.js";
 import { detectSkillLoad, stepDrift, stepFamilyCalls, stepInform } from "./tool-result.js";
 import type { ToolResultEvent } from "./tool-result.js";
@@ -155,15 +155,23 @@ export function registerAutoInject(pi: ExtensionAPI): void {
 
       // Delivery state is all this handler adds to the answer: cooldowns and the
       // slot budget, in the ranker's order.
-      const rows = filterRanked(
-        answer.rows,
-        new Map(skills.map((s) => [s.name, s])),
-        state.injected,
-        state.currentTurn,
-      );
+      const byName = new Map(skills.map((s) => [s.name, s]));
+      const rows = filterRanked(answer.rows, byName, state.injected, state.currentTurn);
       if (!rows.length) return;
 
       const names = rows.map((r) => r.skill.name);
+      // Qualified entries beyond the slot budget stay visible as advisory read
+      // pointers (name + why + path), so one whisper names several skills to
+      // read without spending a slot or starting a cooldown.
+      const alsoRows = filterAlsoRead(
+        answer.rows,
+        byName,
+        state.injected,
+        state.currentTurn,
+        new Set(names),
+        MAX_ALSO_READ,
+      );
+      const alsoNames = alsoRows.map((r) => r.skill.name);
       const pick = rows[0];
       const skillsToInject = rows.map((r) => r.skill);
       // The body tier is the pick's, and only while this session has not
@@ -173,6 +181,7 @@ export function registerAutoInject(pi: ExtensionAPI): void {
         skillsToInject,
         pickFullBodySkill(skillsToInject, state.fullBodies),
         pick.why,
+        alsoRows.map((r) => ({ name: r.skill.name, filePath: r.skill.filePath, why: r.why })),
       );
       const text = content.text;
 
@@ -189,6 +198,7 @@ export function registerAutoInject(pi: ExtensionAPI): void {
             [BRAID_INJECTED]: true,
             [BRAID_SOURCE]: "skills-auto-inject",
             skills: names,
+            ...(alsoNames.length ? { also: alsoNames } : {}),
             pick: pick.skill.name,
             basis: answer.basis,
             ...(content.body ? { fullBody: content.body.name } : {}),
@@ -205,8 +215,9 @@ export function registerAutoInject(pi: ExtensionAPI): void {
       }
 
       log.info(
-        `[skills-auto-inject] Suggesting ${names.join(", ")} ` +
-          `(turn ${state.currentTurn}, ${answer.basis})`,
+        `[skills-auto-inject] Suggesting ${names.join(", ")}` +
+          (alsoNames.length ? ` (also: ${alsoNames.join(", ")})` : "") +
+          ` (turn ${state.currentTurn}, ${answer.basis})`,
       );
 
       // A delivered suggestion is a skill surface: the drift trigger stays
@@ -229,8 +240,10 @@ export function registerAutoInject(pi: ExtensionAPI): void {
           (i.loadedTurn !== undefined && state.currentTurn - i.loadedTurn < LOADED_COOLDOWN_TURNS),
       );
 
-      // E3: per-skill suggestion counter — counts deliveries, not intent.
-      recordSkillSuggestion(ctx, names);
+      // E3: per-skill suggestion counter — counts deliveries, not intent. The
+      // also-read pointers are suggestions the whisper actually made, so they
+      // share the counter and their conversion stays measurable.
+      recordSkillSuggestion(ctx, [...names, ...alsoNames]);
       // The same delivery is an obligation leg: the body was offered here.
       noteObligationSuggested(ctx, names);
       // The body tier is counted BESIDE the suggestion, not instead of it, and

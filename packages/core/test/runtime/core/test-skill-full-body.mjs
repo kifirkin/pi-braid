@@ -275,6 +275,20 @@ test("(c2) with no body named, every row is a pointer (the once-per-session shap
   assert.ok(row && leadOf(row).length <= MAX_EXCERPT_CHARS + 2, "the top row is bounded too");
 });
 
+test("(c3) also-read pointers render ahead of the body with why and path", () => {
+  const also = [{ name: "other-skill", filePath: "/skills/other/SKILL.md", why: "the task names it" }];
+  const text = formatWhisperContent([BIG], BIG.name, undefined, also).text;
+  const blockAt = text.indexOf("Also suggested to read");
+  const bodyAt = text.indexOf(`## ${BIG.name}`);
+  assert.ok(blockAt > 0 && bodyAt > blockAt, "the pointer list is visible before the long body");
+  assert.ok(
+    text.includes("other-skill: the task names it — read `/skills/other/SKILL.md` for the full skill."),
+    "name, why clause and read path",
+  );
+  const pointerTier = formatWhisper([BIG], undefined, also);
+  assert.ok(pointerTier.includes("Also suggested to read"), "the pointer tier carries it too");
+});
+
 test("(a2) the handler's own delivery carries the 8,000-character body whole", async () => {
   // The formatter cases above pin the render; this one pins the wiring, so a
   // delivery that silently falls back to the excerpt tier cannot pass both.

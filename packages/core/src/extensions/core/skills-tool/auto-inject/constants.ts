@@ -17,6 +17,19 @@
 export const MAX_INJECTED = 2;
 
 /**
+ * Max additional skills named as "also suggested to read" pointers beside the
+ * slotted rows.
+ *
+ * The slot cap above stays as measured; this is the cheaper lever: a skill
+ * beyond the slot budget gets a one-line name + why + read path (no excerpt,
+ * no body, no slot), so one whisper can name several skills to read at ~one
+ * line each instead of a 300-char row or a 12,000-char body. The pointer is
+ * advisory: the model reads it only when the task needs it, and a listed
+ * name does not consume a slot or start a cooldown.
+ */
+export const MAX_ALSO_READ = 3;
+
+/**
  * Global cooldown floor: minimum turns before ANY skill can be re-injected.
  * Every injected skill cools down at least this long, whatever its own history.
  */

@@ -40,7 +40,7 @@ process.env.HOME = FAKE_HOME;
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const DIST = join(ROOT, "dist");
 
-const { registerAutoInject, filterRanked } = await import(
+const { registerAutoInject, filterRanked, filterAlsoRead, getSkillStats } = await import(
   join(DIST, "extensions", "core", "skills-tool", "auto-inject.js")
 );
 const { setCachedSkills } = await import(
@@ -415,6 +415,58 @@ await test("(g2) a skill on cooldown is not re-sent; a loaded one keeps the long
     ["writing", "book-craft"],
     "and is eligible again once its own cooldown expires, its slot released by the load",
   );
+});
+
+await test("(g3) entries beyond the slot budget are named as also-read pointers", async () => {
+  const drafting = skill("drafting", "Draft from notes", "Turn notes into a draft.");
+  const stitched = skill("stitching", "Stitch two chapters", "Sew two chapters together.");
+  setCachedSkills([WRITING, BOOK, drafting, stitched]);
+  const stub = await installRanker(DIST, () => [
+    { name: "writing", why: "a" },
+    { name: "book-craft", why: "b" },
+    { name: "drafting", why: "the task names its draft" },
+    { name: "stitching", why: "two chapters are joined" },
+  ]);
+  try {
+    const { pi, ctx } = openSession();
+    await pi.handlers.before_agent_start({ prompt: RU_PROMPT }, ctx);
+    const sent = suggestions(pi);
+    assert.equal(sent.length, 1, "one whisper");
+    const text = textOf(sent[0]);
+    assert.deepEqual(namesOf(sent[0]), ["writing", "book-craft"], "the two slots stay slotted");
+    assert.deepEqual(sent[0].params.details.also, ["drafting", "stitching"], "the rest are named");
+    assert.ok(text.includes("Also suggested to read"), "the whisper says several skills are suggested");
+    assert.ok(text.includes("drafting: the task names its draft"), "the pointer carries its why");
+    assert.ok(text.includes(`read \`${drafting.filePath}\` for the full skill`), "and its path");
+    assert.ok(!text.includes("END-OF"), "no excerpt or body is spent on a pointer");
+    const stats = getSkillStats(ctx);
+    assert.equal(stats.drafting?.suggested, 1, "a named pointer is counted as suggested");
+    assert.equal(stats.writing?.suggested, 1, "slots keep counting");
+  } finally {
+    stub.restore();
+    setCachedSkills([WRITING, BOOK]);
+  }
+
+  // filterAlsoRead skips a skill on cooldown just like a slot would.
+  const byName = new Map([
+    [WRITING.name, WRITING],
+    [BOOK.name, BOOK],
+    [drafting.name, drafting],
+  ]);
+  const held = [{ name: "book-craft", turnNumber: 4, filePath: BOOK.filePath }];
+  const also = filterAlsoRead(
+    [
+      { name: "writing", why: "a" },
+      { name: "book-craft", why: "b" },
+      { name: "drafting", why: "c" },
+    ],
+    byName,
+    held,
+    5,
+    new Set(["writing"]),
+    2,
+  );
+  assert.deepEqual(also.map((r) => r.skill.name), ["drafting"], "cooldown and exclusion apply");
 });
 
 // ── (i) the counter surface ─────────────────────────────────────────────────
