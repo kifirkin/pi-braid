@@ -6,12 +6,19 @@
  * worker doing, and is anything wrong with it" from evidence rather than from
  * the registry's own claim about itself.
  *
- *   node workers.mjs                  live workers in the cwd's registry
- *   node workers.mjs <id> <id>        only these
- *   node workers.mjs --all            include closed
- *   node workers.mjs --repo <path>    another repo's registry
- *   node workers.mjs --json           machine-readable
- *   node workers.mjs --stale <min>    age after which 'working' is flagged (default 15)
+ * Run from the pi-braid package root (repo checkout: the same file is
+ * packages/core/scripts/workers.mjs):
+ *
+ *   node scripts/workers.mjs                  live workers in the cwd's registry
+ *   node scripts/workers.mjs <id> <id>        only these
+ *   node scripts/workers.mjs --all            include closed
+ *   node scripts/workers.mjs --repo <path>    another repo's registry
+ *   node scripts/workers.mjs --json           machine-readable
+ *   node scripts/workers.mjs --stale <min>    age after which 'working' is flagged (default 15)
+ *
+ * A row with no session path recorded is flagged UNVERIFIABLE: the registry
+ * cannot be checked against the one source that proves motion, so the row is
+ * printed but never counted live.
  *
  * What it reads, and why each one is separate evidence:
  *   registry   the claim (status, session path, deliverable, branch)
@@ -135,7 +142,8 @@ const CLOSED = new Set([
 
 let rows = all;
 if (ids.length) rows = all.filter((w) => ids.includes(w.workerId));
-else if (!showAll) rows = all.filter((w) => !CLOSED.has(w.status));
+else if (!showAll)
+  rows = all.filter((w) => !CLOSED.has(w.status) || !w.workerSession);
 
 rows.sort((a, b) => {
   const n = (s) => Number(String(s).replace(/\D/g, "")) || 0;
@@ -146,7 +154,9 @@ rows.sort((a, b) => {
 });
 
 if (!rows.length) {
-  const live = all.filter((w) => !CLOSED.has(w.status)).length;
+  const live = all.filter(
+    (w) => !CLOSED.has(w.status) && w.workerSession,
+  ).length;
   console.log(
     `no workers match (registry has ${all.length} entries, ${live} live)`,
   );
@@ -174,8 +184,12 @@ const out = rows.map((w) => {
     flags: [],
   };
 
-  // session: the only proof of motion
-  if (w.workerSession && existsSync(w.workerSession)) {
+  // session: the only proof of motion. A row with no session path recorded
+  // cannot be verified at all, so it is flagged wherever it appears and is
+  // excluded from the live count below.
+  if (!w.workerSession) {
+    r.flags.push("UNVERIFIABLE");
+  } else if (existsSync(w.workerSession)) {
     const st = statSync(w.workerSession);
     r.ageMs = now - st.mtimeMs;
     try {
@@ -220,14 +234,19 @@ const out = rows.map((w) => {
 });
 
 // ── output ──────────────────────────────────────────────────────────────────
+const unverifiable = out.filter((r) => r.flags.includes("UNVERIFIABLE")).length;
+const live = out.filter(
+  (r) => !CLOSED.has(r.status) && !r.flags.includes("UNVERIFIABLE"),
+).length;
+const summary = { live, unverifiable, shown: out.length, registered: all.length };
+
 if (asJson) {
-  console.log(JSON.stringify({ repo, base, workers: out }, null, 2));
+  console.log(JSON.stringify({ repo, base, summary, workers: out }, null, 2));
   process.exit(0);
 }
 
-const live = out.filter((r) => !CLOSED.has(r.status)).length;
 console.log(
-  `${repo}  (base ${base})  —  ${live} live / ${out.length} shown / ${all.length} registered\n`,
+  `${repo}  (base ${base})  —  ${live} live / ${unverifiable} unverifiable / ${out.length} shown / ${all.length} registered\n`,
 );
 
 const H = [
@@ -270,7 +289,7 @@ if (flagged.length) {
 }
 
 console.log(
-  "\nlegend: REPORT-READY = deliverable on disk, read it and run check-result",
+  "\nlegend: REPORT-READY = deliverable on disk, read it and run check-result.mjs",
 );
 console.log(
   "        STALE>Nm     = no session write in N min while status is live — poll the pane",
@@ -280,4 +299,13 @@ console.log(
 );
 console.log(
   "        FALSE-DONE   = closed with a deliverable that does not exist",
+);
+console.log(
+  "        UNVERIFIABLE = no session path recorded in the registry; the row cannot be verified and is not counted live",
+);
+console.log(
+  "        NO-SESSION   = session path recorded but the file is absent (live row)",
+);
+console.log(
+  "        SESSION-UNREADABLE = session file exists but cannot be read",
 );

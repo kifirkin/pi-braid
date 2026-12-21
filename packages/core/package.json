@@ -19,6 +19,7 @@
     "docs/",
     "skills/",
     "scripts/fleet/**",
+    "scripts/workers.mjs",
     "README.md",
     "LICENSE",
     "AGENTS.md",

@@ -404,8 +404,11 @@ Subagents (workers) are ephemeral - they should be created, do work, and be clea
 
 ### Fleet status at a glance
 
-`scripts/workers.mjs` answers "what is every worker doing, and is anything wrong with it" in one
-call, from evidence rather than from the registry's own claim about itself:
+The fleet-status script ships in the pi-braid package at `scripts/workers.mjs` (in a repo
+checkout the same file is `packages/core/scripts/workers.mjs`). Run it from the package root
+(`packages/core` in this repo; the installed package directory otherwise). It answers "what is
+every worker doing, and is anything wrong with it" in one call, from evidence rather than from
+the registry's own claim about itself:
 
 ```bash
 node scripts/workers.mjs                # live workers in the cwd's registry
@@ -423,12 +426,15 @@ git proves commits and dirty state, the filesystem proves the deliverable exists
 
 The flags name the failure modes worth acting on:
 
-| Flag           | Means                                                    | Do                                   |
-| -------------- | -------------------------------------------------------- | ------------------------------------ |
-| `NOT-FIRED`    | session has <3 events; the prompt is staged, not running | `send_keys ["enter"]` on the pane    |
-| `STALE>Nm`     | status says working, no session write in N minutes       | poll the pane - it may have stalled  |
-| `REPORT-READY` | deliverable is on disk                                   | run `check-result.mjs`, then read it |
-| `FALSE-DONE`   | closed, with a deliverable that does not exist           | reopen; the result block was untrue  |
+| Flag                 | Means                                                                | Do                                                                                                                      |
+| -------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `NOT-FIRED`          | session has <3 events; the prompt is staged, not running             | `send_keys ["enter"]` on the pane                                                                                       |
+| `STALE>Nm`           | status says working, no session write in N minutes                   | poll the pane - it may have stalled                                                                                     |
+| `REPORT-READY`       | deliverable is on disk                                               | run `check-result.mjs`, then read it                                                                                    |
+| `FALSE-DONE`         | closed, with a deliverable that does not exist                       | reopen; the result block was untrue                                                                                     |
+| `UNVERIFIABLE`       | no session path recorded in the registry; the row cannot be verified | register the worker session (`update-worker workerSession`) or read the pane; the row is printed but never counted live |
+| `NO-SESSION`         | a session path is recorded but the file is absent (live row)         | find the worker's session file or check the pane                                                                        |
+| `SESSION-UNREADABLE` | the session file exists but cannot be read                           | check the file's permissions; the row is not a proven live worker                                                       |
 
 Do not build this check by hand per worker. A hand-rolled loop pairs a session path with a worker id
 by hand and drifts silently when either changes; this reads the pairing from the registry and

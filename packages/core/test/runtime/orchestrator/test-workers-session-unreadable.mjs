@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..", "..", "..");
-const SCRIPT = join(ROOT, "skills", "subagent-orchestration", "scripts", "workers.mjs");
+const SCRIPT = join(ROOT, "scripts", "workers.mjs");
 
 let passed = 0;
 let failed = 0;
