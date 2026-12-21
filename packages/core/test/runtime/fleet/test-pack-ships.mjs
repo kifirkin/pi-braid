@@ -80,6 +80,15 @@ const SHIPPED_FLEET_FILES = [
 ];
 
 /**
+ * Files under `scripts/` outside the fleet that ship by name.
+ *
+ * These are intentional shipped entry points, not an allowlist for the whole
+ * directory: a shipped `scripts/` entry missing from this list stays an
+ * unexpected file, and a listed name missing from the tarball stays missing.
+ */
+const SHIPPED_OTHER_SCRIPT_FILES = ["scripts/workers.mjs"];
+
+/**
  * What `shipped` carries that `allowed` does not name, and what `allowed` names
  * that `shipped` does not carry. Both empty is the only passing answer; one
  * direction alone is how the old census passed while a scratch file shipped.
@@ -191,10 +200,13 @@ await check("the tarball carries exactly the fleet files on the explicit ship li
   assert.deepEqual(unexpected, [], "these files reached the tarball and are not on the ship list");
   assert.deepEqual(missing, [], "these files are on the ship list and did not reach the tarball");
 
-  const otherScripts = shippedFiles.filter(
-    (entry) => entry.startsWith("package/scripts/") && !entry.startsWith(prefix),
-  );
-  assert.deepEqual(otherScripts, [], "the tarball ships no scripts/ entry from outside the fleet");
+  const otherScripts = shippedFiles
+    .filter((entry) => entry.startsWith("package/scripts/") && !entry.startsWith(prefix))
+    .map((entry) => entry.slice("package/".length))
+    .sort();
+  const otherDiff = allowlistDiff(otherScripts, SHIPPED_OTHER_SCRIPT_FILES);
+  assert.deepEqual(otherDiff.unexpected, [], "these scripts/ entries reached the tarball and are not on the ship list");
+  assert.deepEqual(otherDiff.missing, [], "these scripts/ entries are on the ship list and did not reach the tarball");
 });
 
 await check("scripts/fleet on disk holds exactly the files on the ship list", () => {

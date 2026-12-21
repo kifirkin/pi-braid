@@ -13,6 +13,7 @@ import { createLogger } from "../logger.js";
 import { readToggleVerdict } from "../module-toggle.js";
 import { braidDir } from "../state-paths.js";
 import { formatVoiceRequest, isVoiceRequest } from "./format.js";
+import { createPanelWidget } from "./tui-panel-host.js";
 import type {
   ChildCommand,
   ChildMessage,
@@ -26,6 +27,8 @@ import type {
 const log = createLogger("voice");
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
+// The fourth stdio slot is the IPC channel; @types/node has no ipc overload.
+type PipeStdio = ["pipe", "pipe", "pipe"];
 const HOME = homedir();
 
 function resolveVoicePaths(): VoicePaths | null {
@@ -88,6 +91,7 @@ export default function voiceExtension(pi: ExtensionAPI): void {
     speaker?: SpeakerInfo;
   }> = [];
   let stoppedByOwner = false;
+  const panel = createPanelWidget();
 
   function blog(kind: string, data?: unknown): void {
     if (paths === null) return;
@@ -297,10 +301,11 @@ export default function voiceExtension(pi: ExtensionAPI): void {
     }
     const proc = spawn(node, [paths.client], {
       env,
-      stdio: ["pipe", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe", "ipc"] as unknown as PipeStdio,
       detached: true,
     });
     child = proc;
+    panel.begin();
     say(
       "Fish voice starting. Use headphones to avoid echo; speak after the chimeless start. Type /voice to stop.",
       "info",
@@ -308,6 +313,7 @@ export default function voiceExtension(pi: ExtensionAPI): void {
 
     const lines = readline.createInterface({ input: proc.stdout });
     lines.on("line", onChildLine);
+    proc.on("message", (message) => panel.handleMessage(message));
     proc.stderr.on("data", (data: Buffer) => {
       const text = data.toString().trim();
       if (text) say(`Fish voice stderr: ${text.slice(0, 300)}`, "warning");
@@ -329,6 +335,7 @@ export default function voiceExtension(pi: ExtensionAPI): void {
         pending = null;
         queue = [];
         lastAssistantText = "";
+        panel.end();
       } catch (err) {
         blog("exit_handler_error", { error: String(err) });
       }
@@ -366,6 +373,7 @@ export default function voiceExtension(pi: ExtensionAPI): void {
       pending = null;
       queue = [];
       lastAssistantText = "";
+      panel.end();
       if (proc) {
         try {
           proc.stdin?.write(JSON.stringify({ type: "stop" }) + "\n");
@@ -395,9 +403,14 @@ export default function voiceExtension(pi: ExtensionAPI): void {
     description: "Start or stop the Fish Realtime full-duplex voice interface",
     handler: async (args, ctx) => {
       notify = (text, level) => ctx.ui.notify(text, level);
+      panel.attach(ctx.ui);
       const arg = String(args ?? "")
         .trim()
         .toLowerCase();
+      if (arg === "panel") {
+        say(panel.toggle() ? "Voice panel on." : "Voice panel off.", "info");
+        return;
+      }
       if (arg === "stop") {
         if (child) stopVoice("command stop");
         else say("Fish voice is not running.", "info");
@@ -472,6 +485,7 @@ export default function voiceExtension(pi: ExtensionAPI): void {
 
   pi.on("session_start", async (_event, ctx) => {
     if (ctx?.ui?.notify) notify = (text, level) => ctx.ui.notify(text, level);
+    if (ctx?.ui) panel.attach(ctx.ui);
     if (paths && existsSync(paths.autostartFlag)) {
       try {
         unlinkSync(paths.autostartFlag);

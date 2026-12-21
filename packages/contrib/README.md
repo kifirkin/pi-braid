@@ -31,7 +31,7 @@ pi install npm:pi-braid-contrib
 | `tool-config`     | Per-tool enable and disable lists behind `/tools`                                                                                                                                                                                     |
 | `voice`           | Fish Realtime full-duplex voice interface: `/voice` starts and stops the child client that pipes the microphone to Fish Realtime and speaks the seat's answers                                                                        |
 
-`/voice` starts and stops the bridge. It needs macOS, `ffmpeg` with `avfoundation` input, and a Fish API key via `FISH_API_KEY` or `$HOME/.zshenv`; `FISH_VOICE_ECHO_GATE=0` disables microphone gating while the assistant speaks. Headphones are advised to avoid echo.
+`/voice` starts and stops the bridge. It needs macOS, `ffmpeg` with `avfoundation` input, and a Fish API key via `FISH_API_KEY` or `$HOME/.zshenv`; `FISH_VOICE_ECHO_GATE=0` disables microphone gating while the assistant speaks. Headphones are advised to avoid echo. While a session runs, a live panel above the editor shows the speaker gate, mic level, turn phase, Jev decision, latest exchange and connection state; `/voice panel` turns the panel off and on.
 
 ## Configuration
 
