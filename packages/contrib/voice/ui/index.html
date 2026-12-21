@@ -1,0 +1,1808 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Voice Bridge · Live call</title>
+    <style>
+      :root {
+        --background: #f4efe5;
+        --surface: #fbf8f1;
+        --surface-container: #eae2d3;
+        --on-surface: #241f1a;
+        --on-surface-muted: #5e564a;
+        --primary: #b23a1c;
+        --primary-container: #f6d9cc;
+        --on-primary-container: #5a1706;
+        --secondary: #0e5b55;
+        --secondary-container: #cfe9e3;
+        --on-secondary-container: #063531;
+        --tertiary: #7e520b;
+        --tertiary-container: #f5e3bc;
+        --on-tertiary-container: #472a02;
+        --error: #9e2b24;
+        --font-serif:
+          "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+        --font-sans:
+          "Avenir Next", "Helvetica Neue", Helvetica, Arial, sans-serif;
+        --font-mono: "SF Mono", Menlo, Consolas, monospace;
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+      }
+
+      body {
+        background: var(--background);
+        color: var(--on-surface);
+        font-family: var(--font-sans);
+        font-size: 16px;
+        font-weight: 400;
+        line-height: 24px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      h1,
+      h2,
+      p,
+      dl,
+      dd,
+      dt,
+      ol,
+      li {
+        margin: 0;
+        padding: 0;
+      }
+
+      h1 {
+        font-family: var(--font-serif);
+        font-size: 32px;
+        font-weight: 600;
+        line-height: 40px;
+        letter-spacing: -0.01em;
+      }
+
+      h2 {
+        font-family: var(--font-sans);
+        font-size: 20px;
+        font-weight: 600;
+        line-height: 28px;
+      }
+
+      .muted {
+        color: var(--on-surface-muted);
+      }
+
+      .caption {
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 16px;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--on-surface-muted);
+      }
+
+      .metric {
+        font-family: var(--font-mono);
+        font-size: 20px;
+        font-weight: 500;
+        line-height: 28px;
+        color: var(--on-surface);
+      }
+
+      .row-label {
+        font-family: var(--font-sans);
+        font-size: 14px;
+        font-weight: 600;
+        line-height: 20px;
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
+        color: var(--on-surface-muted);
+      }
+
+      /* Masthead */
+      .masthead {
+        width: 100%;
+        display: flex;
+        justify-content: center;
+        border-bottom: 1px solid var(--surface-container);
+        background: var(--background);
+      }
+
+      .masthead-inner {
+        width: 100%;
+        max-width: 1720px;
+        margin: 0;
+        padding: 16px 32px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .brand {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .status-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 4px 8px;
+        border: 1px solid var(--surface-container);
+        border-radius: 9999px;
+        background: var(--surface);
+        color: var(--on-surface-muted);
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 16px;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        white-space: nowrap;
+      }
+
+      .dot {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 9999px;
+        background: var(--surface-container);
+        flex: none;
+      }
+
+      .chip[data-state="live"] .dot,
+      .panel[data-state="live"] .dot {
+        background: var(--primary);
+      }
+
+      .chip[data-state="attention"] .dot,
+      .panel[data-state="attention"] .dot {
+        background: var(--tertiary);
+      }
+
+      .chip[data-state="error"] .dot,
+      .panel[data-state="error"] .dot {
+        background: var(--error);
+      }
+
+      .chip[data-state="attention"] {
+        color: var(--on-tertiary-container);
+        background: var(--tertiary-container);
+        border-color: var(--tertiary-container);
+      }
+
+      .chip[data-state="live"] {
+        color: var(--on-primary-container);
+        background: var(--primary-container);
+        border-color: var(--primary-container);
+      }
+
+      .chip[data-state="error"] {
+        color: var(--error);
+        border-color: var(--error);
+      }
+
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 4px 8px;
+        border-radius: 9999px;
+        background: var(--surface-container);
+        color: var(--on-surface-muted);
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 16px;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        white-space: nowrap;
+      }
+
+      .badge-primary {
+        background: var(--primary-container);
+        color: var(--on-primary-container);
+      }
+
+      .badge-secondary {
+        background: var(--secondary-container);
+        color: var(--on-secondary-container);
+      }
+
+      .badge-attention {
+        background: var(--tertiary-container);
+        color: var(--on-tertiary-container);
+      }
+
+      .badge-error {
+        background: var(--surface);
+        color: var(--error);
+        border: 1px solid var(--error);
+      }
+
+      /* Page layout */
+      .sheet {
+        width: 100%;
+        max-width: 1720px;
+        margin: 0;
+        padding: 32px 32px 48px;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 24px;
+        align-items: start;
+      }
+
+      .call-panel {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      .panel-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .clock-wrap {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+      }
+
+      .clock {
+        font-family: var(--font-mono);
+        font-size: 16px;
+        font-weight: 500;
+        line-height: 24px;
+        color: var(--on-surface);
+      }
+
+      .call-panel .panel-head h2 {
+        font-family: var(--font-serif);
+        font-size: 25px;
+        font-weight: 600;
+        line-height: 32px;
+      }
+
+      .timeline {
+        list-style: none;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      .empty {
+        border: 1px solid var(--surface-container);
+        border-radius: 12px;
+        padding: 24px;
+        background: var(--surface);
+        color: var(--on-surface-muted);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      /* Turn card */
+      .turn {
+        background: var(--surface);
+        border: 1px solid var(--surface-container);
+        border-radius: 12px;
+        padding: 24px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        min-width: 0;
+      }
+
+      .turn[data-state="live"] {
+        border-color: var(--primary);
+      }
+
+      .turn[data-state="attention"] {
+        border-color: var(--tertiary);
+      }
+
+      .turn[data-state="attention"] .turn-meta {
+        color: var(--tertiary);
+      }
+
+      .turn[data-state="error"] {
+        border-color: var(--error);
+      }
+
+      .turn-arrive {
+        animation: turn-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+
+      @keyframes turn-in {
+        from {
+          opacity: 0;
+          transform: translateY(8px);
+        }
+        to {
+          opacity: 1;
+          transform: none;
+        }
+      }
+
+      .turn-top {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .turn-meta {
+        font-size: 14px;
+        font-weight: 400;
+        line-height: 20px;
+        color: var(--on-surface-muted);
+        overflow-wrap: anywhere;
+      }
+
+      .caller-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .speaker-name {
+        font-family: var(--font-serif);
+        font-size: 20px;
+        font-weight: 600;
+        line-height: 28px;
+        color: var(--on-surface);
+      }
+
+      .spoken {
+        font-family: var(--font-serif);
+        font-size: 20px;
+        font-weight: 400;
+        line-height: 28px;
+        color: var(--on-surface);
+        overflow-wrap: anywhere;
+      }
+
+      .spoken-muted {
+        font-family: var(--font-sans);
+        font-size: 16px;
+        font-weight: 400;
+        line-height: 24px;
+        color: var(--on-surface-muted);
+        overflow-wrap: anywhere;
+      }
+
+      .signal-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-width: 0;
+      }
+
+      .signal-row .caption {
+        flex: none;
+      }
+
+      .signal-strip {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        height: 32px;
+        flex: 1 1 auto;
+        max-width: 420px;
+        min-width: 0;
+      }
+
+      .sig-bar {
+        flex: 1 1 0;
+        min-width: 4px;
+        border-radius: 4px;
+        background: var(--primary);
+      }
+
+      .ask-meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .jev-block {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .jev-line {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .jev-line .metric {
+        font-size: 20px;
+        line-height: 28px;
+      }
+
+      .jev-detail {
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 16px;
+        letter-spacing: 0.04em;
+        color: var(--on-surface-muted);
+        overflow-wrap: anywhere;
+      }
+
+      /* Jev gauge */
+      .gauge-wrap {
+        position: relative;
+        padding-top: 8px;
+        max-width: 420px;
+        width: 100%;
+      }
+
+      .gauge {
+        display: flex;
+        height: 12px;
+        border-radius: 4px;
+        overflow: hidden;
+        background: var(--surface-container);
+      }
+
+      .zone-skip {
+        width: 30%;
+      }
+
+      .zone-defer {
+        width: 40%;
+        background: var(--tertiary-container);
+        border-left: 1px solid var(--on-surface-muted);
+        border-right: 1px solid var(--on-surface-muted);
+      }
+
+      .zone-ask {
+        width: 30%;
+        background: var(--primary-container);
+      }
+
+      .gauge-needle {
+        position: absolute;
+        top: 0;
+        width: 4px;
+        height: 20px;
+        border-radius: 4px;
+        transform: translateX(-50%);
+        transition: left 320ms cubic-bezier(0.22, 1, 0.36, 1);
+        background: var(--on-surface-muted);
+      }
+
+      .gauge-needle.needle-live {
+        background: var(--primary);
+      }
+
+      .gauge-needle.needle-attention {
+        background: var(--tertiary);
+      }
+
+      .gauge-needle.needle-error {
+        background: var(--error);
+      }
+
+      .gauge-labels {
+        display: grid;
+        grid-template-columns: 30% 40% 30%;
+        margin-top: 8px;
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 16px;
+        letter-spacing: 0.04em;
+        color: var(--on-surface-muted);
+      }
+
+      .gauge-labels span:nth-child(2) {
+        text-align: center;
+      }
+
+      .gauge-labels span:nth-child(3) {
+        text-align: right;
+      }
+
+      /* Answer block */
+      .answer-block {
+        background: var(--secondary-container);
+        color: var(--on-secondary-container);
+        border-radius: 8px;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .answer-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .answer-block .row-label {
+        color: var(--secondary);
+      }
+
+      .answer-block .badge {
+        background: var(--surface);
+        color: var(--on-secondary-container);
+      }
+
+      .answer-block .badge.tag-answer {
+        color: var(--secondary);
+      }
+
+      .answer-block .badge.tag-attention {
+        color: var(--tertiary);
+      }
+
+      .answer-block .badge.tag-muted {
+        color: var(--on-surface-muted);
+      }
+
+      .answer-text {
+        font-family: var(--font-serif);
+        font-size: 20px;
+        font-weight: 400;
+        line-height: 28px;
+        color: var(--on-secondary-container);
+        overflow-wrap: anywhere;
+      }
+
+      /* Rail */
+      .rail {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 16px;
+        align-content: start;
+        min-width: 0;
+      }
+
+      .panel {
+        background: var(--surface);
+        border: 1px solid var(--surface-container);
+        border-radius: 12px;
+        padding: 24px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        min-width: 0;
+      }
+
+      .panel[data-state="live"] {
+        border-color: var(--primary);
+      }
+
+      .panel[data-state="attention"] {
+        border-color: var(--tertiary);
+      }
+
+      .panel[data-state="error"] {
+        border-color: var(--error);
+      }
+
+      .panel h2 {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .field {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        font-size: 16px;
+        font-weight: 400;
+        line-height: 24px;
+        min-width: 0;
+      }
+
+      .field-note {
+        font-size: 14px;
+        font-weight: 400;
+        line-height: 20px;
+        color: var(--on-surface-muted);
+        overflow-wrap: anywhere;
+      }
+
+      .meter-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-width: 0;
+      }
+
+      .meter {
+        flex: 1 1 auto;
+        height: 12px;
+        border-radius: 4px;
+        background: var(--surface-container);
+        overflow: hidden;
+        min-width: 0;
+      }
+
+      .meter-fill {
+        height: 100%;
+        width: 100%;
+        border-radius: 4px;
+        background: var(--primary);
+        transform: scaleX(0);
+        transform-origin: left center;
+        transition: transform 120ms linear;
+      }
+
+      .frow {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 16px;
+        min-width: 0;
+      }
+
+      .frow dt {
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 16px;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--on-surface-muted);
+        flex: none;
+      }
+
+      .frow dd {
+        font-family: var(--font-mono);
+        font-size: 16px;
+        font-weight: 500;
+        line-height: 24px;
+        color: var(--on-surface);
+        text-align: right;
+        overflow-wrap: anywhere;
+        min-width: 0;
+      }
+
+      .speaker-name-rail {
+        font-family: var(--font-serif);
+        font-size: 20px;
+        font-weight: 600;
+        line-height: 28px;
+        color: var(--on-surface);
+        overflow-wrap: anywhere;
+      }
+
+      .lat-row {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 16px;
+        min-width: 0;
+      }
+
+      .lat-row span:first-child {
+        font-size: 14px;
+        font-weight: 400;
+        line-height: 20px;
+        color: var(--on-surface-muted);
+      }
+
+      .lat-row .metric {
+        font-size: 16px;
+        line-height: 24px;
+      }
+
+      .log-line {
+        border-top: 1px solid var(--surface-container);
+        padding-top: 12px;
+        font-size: 14px;
+        font-weight: 400;
+        line-height: 20px;
+        color: var(--on-surface-muted);
+        overflow-wrap: anywhere;
+      }
+
+      /* Responsive composition */
+      @media (min-width: 640px) and (max-width: 1023px) {
+        .rail {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+
+      @media (min-width: 1024px) {
+        .sheet {
+          grid-template-columns: minmax(0, 1fr) 400px;
+          gap: 32px;
+        }
+      }
+
+      @media (max-width: 639px) {
+        .masthead-inner {
+          padding: 16px;
+          align-items: flex-start;
+        }
+
+        .sheet {
+          padding: 16px 16px 32px;
+          gap: 24px;
+        }
+
+        .panel,
+        .turn {
+          padding: 16px;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation-duration: 0.001ms !important;
+          animation-iteration-count: 1 !important;
+          transition-duration: 0.001ms !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="masthead">
+      <div class="masthead-inner">
+        <div class="brand">
+          <span class="caption">Voice bridge · Fish realtime</span>
+          <h1>Live call</h1>
+        </div>
+        <div class="status-bar" aria-label="System state">
+          <span id="demo-badge" class="badge badge-primary" hidden>Demo</span>
+          <span id="conn-chip" class="chip" data-state="idle"
+            ><i class="dot"></i><span id="conn-label">Connecting</span></span
+          >
+          <span id="mode-chip" class="chip">Manual</span>
+          <span id="hold-chip" class="chip" data-state="idle"
+            >Reply hold off</span
+          >
+          <span id="s1-chip" class="chip" data-state="idle"
+            >System One off</span
+          >
+          <span id="version-chip" class="chip">—</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="sheet">
+      <section class="call-panel" aria-labelledby="call-heading">
+        <div class="panel-head">
+          <h2 id="call-heading">Call sheet</h2>
+          <span class="clock-wrap">
+            <span class="caption">Last event</span>
+            <span id="clock" class="clock">--:--:--</span>
+          </span>
+        </div>
+        <ol id="timeline" class="timeline" aria-live="polite"></ol>
+        <div id="empty" class="empty">
+          <span>Waiting for the first turn.</span>
+          <span class="caption"
+            >Events stream from the bridge as they happen.</span
+          >
+        </div>
+      </section>
+
+      <aside class="rail" aria-label="Live state">
+        <section class="panel" id="mic-panel" data-state="idle">
+          <h2><i class="dot"></i>Microphone</h2>
+          <div class="meter-row">
+            <div class="meter" aria-hidden="true">
+              <div class="meter-fill" id="mic-fill"></div>
+            </div>
+            <span class="metric" id="mic-level">0.00</span>
+          </div>
+          <p class="field">
+            <span class="badge" id="mic-state">Silence</span>
+            <span class="field-note" id="mic-note">waiting for input</span>
+          </p>
+        </section>
+
+        <section class="panel" id="speaker-panel" data-state="idle">
+          <h2><i class="dot"></i>Speaker</h2>
+          <p class="speaker-name-rail" id="speaker-name">—</p>
+          <p class="field">
+            <span class="badge" id="gate-badge">Idle</span>
+            <span class="field-note" id="gate-note">no turn yet</span>
+          </p>
+          <dl class="frow">
+            <dt>confidence</dt>
+            <dd id="speaker-conf">—</dd>
+          </dl>
+          <dl class="frow">
+            <dt>margin</dt>
+            <dd id="speaker-margin">—</dd>
+          </dl>
+        </section>
+
+        <section class="panel" id="jev-panel" data-state="idle">
+          <h2><i class="dot"></i>Jev decision</h2>
+          <p class="field">
+            <span class="badge" id="jev-action">Idle</span>
+            <span class="field-note" id="jev-kind">needs_braid</span>
+          </p>
+          <div id="jev-gauge-slot"></div>
+          <dl class="frow">
+            <dt>p</dt>
+            <dd id="jev-p">—</dd>
+          </dl>
+          <dl class="frow">
+            <dt>decision</dt>
+            <dd id="jev-latency">—</dd>
+          </dl>
+        </section>
+
+        <section class="panel" id="latency-panel" data-state="idle">
+          <h2><i class="dot"></i>Latency</h2>
+          <div class="lat-row">
+            <span>transcript → decision</span>
+            <span class="metric" id="lat-decision">—</span>
+          </div>
+          <div class="lat-row">
+            <span>ask → answer</span>
+            <span class="metric" id="lat-answer">—</span>
+          </div>
+        </section>
+
+        <section class="panel" id="system-panel" data-state="idle">
+          <h2><i class="dot"></i>System</h2>
+          <dl class="frow">
+            <dt>connection</dt>
+            <dd id="sys-conn">—</dd>
+          </dl>
+          <dl class="frow">
+            <dt>turn mode</dt>
+            <dd id="sys-mode">—</dd>
+          </dl>
+          <dl class="frow">
+            <dt>reply hold</dt>
+            <dd id="sys-hold">—</dd>
+          </dl>
+          <dl class="frow">
+            <dt>System One</dt>
+            <dd id="sys-s1">—</dd>
+          </dl>
+          <dl class="frow">
+            <dt>playback</dt>
+            <dd id="sys-playback">idle</dd>
+          </dl>
+          <dl class="frow">
+            <dt>version</dt>
+            <dd id="sys-version">—</dd>
+          </dl>
+          <div class="log-line" id="log-line">no log line yet</div>
+        </section>
+      </aside>
+    </main>
+
+    <script>
+      (() => {
+        "use strict";
+
+        const EVENT_TYPES = [
+          "state",
+          "audio",
+          "speaker",
+          "turn",
+          "jev",
+          "ask",
+          "answer",
+          "followup",
+          "playback",
+          "log",
+        ];
+        const MAX_TURNS = 16;
+        const MAX_BARS = 24;
+
+        const byId = (id) => document.getElementById(id);
+
+        const model = {
+          state: {
+            mode: "manual",
+            connection: "connecting",
+            replyHold: false,
+            systemOne: "off",
+            version: "",
+          },
+          audio: { level: 0, speech: false, silenceMs: 0, ts: null },
+          speaker: null,
+          jev: null,
+          turns: [],
+          asks: new Map(),
+          lastAskId: null,
+          decisionGapMs: null,
+          lastLog: null,
+          playback: null,
+          demo: false,
+          replaying: false,
+          lastTs: null,
+          turnCounter: 0,
+          seen: new Set(),
+          maxSeq: 0,
+        };
+
+        function el(tag, className, text) {
+          const node = document.createElement(tag);
+          if (className) node.className = className;
+          if (text !== undefined) node.textContent = text;
+          return node;
+        }
+
+        function fmtTime(ts) {
+          if (!Number.isFinite(ts)) return "--:--:--";
+          const date = new Date(ts);
+          const pad = (value) => String(value).padStart(2, "0");
+          return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+        }
+
+        function fmtMs(ms) {
+          if (!Number.isFinite(ms)) return "—";
+          if (Math.abs(ms) >= 1000) return `${(ms / 1000).toFixed(2)} s`;
+          return `${Math.round(ms)} ms`;
+        }
+
+        function fmtNum(value) {
+          return Number.isFinite(value) ? value.toFixed(2) : "—";
+        }
+
+        function clampLevel(value) {
+          if (!Number.isFinite(value)) return 0;
+          return Math.max(0, Math.min(1, value));
+        }
+
+        function createTurn(ts) {
+          model.turnCounter += 1;
+          return {
+            key: `turn-${model.turnCounter}`,
+            openedTs: ts,
+            endedTs: null,
+            phase: "open",
+            speechMs: 0,
+            reason: null,
+            speaker: null,
+            jev: null,
+            ask: null,
+            answer: null,
+            followup: null,
+            levels: [],
+            playback: null,
+            decisionGapMs: null,
+            fresh: false,
+          };
+        }
+
+        function lastTurn() {
+          return model.turns[model.turns.length - 1] ?? null;
+        }
+
+        function activeTurn() {
+          for (let index = model.turns.length - 1; index >= 0; index -= 1) {
+            if (model.turns[index].phase === "open") return model.turns[index];
+          }
+          return null;
+        }
+
+        function turnForAsk(id) {
+          for (let index = model.turns.length - 1; index >= 0; index -= 1) {
+            if (model.turns[index].ask?.id === id) return model.turns[index];
+          }
+          return null;
+        }
+
+        function applyEvent(raw) {
+          if (!raw || typeof raw !== "object") return null;
+          const type = raw.type;
+          if (typeof type !== "string") return null;
+          const seq = Number.isFinite(raw.seq) ? raw.seq : null;
+          if (seq !== null) {
+            if (model.seen.has(seq)) return null;
+            model.seen.add(seq);
+            if (seq > model.maxSeq) model.maxSeq = seq;
+          }
+          const ts = Number.isFinite(raw.ts) ? raw.ts : Date.now();
+          model.lastTs = ts;
+          const payload = { ...raw };
+          delete payload.type;
+          delete payload.ts;
+          delete payload.seq;
+
+          if (type === "state") {
+            for (const key of [
+              "mode",
+              "connection",
+              "replyHold",
+              "systemOne",
+              "version",
+            ]) {
+              if (payload[key] !== undefined) model.state[key] = payload[key];
+            }
+          } else if (type === "audio") {
+            model.audio = {
+              level: clampLevel(Number(payload.level)),
+              speech: Boolean(payload.speech),
+              silenceMs: Number.isFinite(payload.silenceMs)
+                ? payload.silenceMs
+                : 0,
+              ts,
+            };
+            const open = activeTurn();
+            if (open) {
+              open.levels.push(model.audio.level);
+              if (open.levels.length > MAX_BARS) open.levels.shift();
+            }
+          } else if (type === "speaker") {
+            model.speaker = { ...payload, ts };
+            const turn = lastTurn();
+            if (turn) turn.speaker = { ...payload, ts };
+          } else if (type === "turn") {
+            const phase = String(payload.phase ?? "");
+            if (phase === "open") {
+              const turn = createTurn(ts);
+              turn.fresh = true;
+              model.turns.push(turn);
+            } else {
+              let turn = lastTurn();
+              if (!turn) {
+                turn = createTurn(ts);
+                model.turns.push(turn);
+              }
+              turn.phase = phase;
+              turn.speechMs = Number.isFinite(payload.speechMs)
+                ? payload.speechMs
+                : turn.speechMs;
+              if (payload.reason !== undefined) turn.reason = payload.reason;
+              if (
+                phase === "commit" ||
+                phase === "committed" ||
+                phase === "cleared" ||
+                phase === "skipped"
+              ) {
+                if (turn.endedTs === null) turn.endedTs = ts;
+              }
+              if (phase === "cleared" || phase === "skipped") {
+                turn.endedTs = ts;
+              }
+            }
+          } else if (type === "jev") {
+            const decision = { ...payload, ts };
+            model.jev = decision;
+            let turn = lastTurn();
+            if (turn) {
+              turn.jev = decision;
+              if (turn.endedTs !== null) {
+                turn.decisionGapMs = Math.max(0, ts - turn.endedTs);
+                model.decisionGapMs = turn.decisionGapMs;
+              }
+            }
+          } else if (type === "ask") {
+            const id = String(payload.id ?? "");
+            if (!id) return type;
+            const record = {
+              id,
+              text: String(payload.text ?? ""),
+              speaker: payload.speaker ?? null,
+              source: payload.source ?? "unknown",
+              askTs: ts,
+              answer: null,
+              followup: null,
+            };
+            model.asks.set(id, record);
+            model.lastAskId = id;
+            let turn = turnForAsk(id) ?? lastTurn();
+            if (!turn) {
+              turn = createTurn(ts);
+              turn.phase = "committed";
+              turn.endedTs = ts;
+              model.turns.push(turn);
+            }
+            turn.ask = record;
+          } else if (type === "answer") {
+            const id = String(payload.id ?? "");
+            if (!id) return type;
+            let record = model.asks.get(id);
+            if (!record) {
+              record = {
+                id,
+                text: "",
+                speaker: null,
+                source: "unknown",
+                askTs: null,
+                answer: null,
+                followup: null,
+              };
+              model.asks.set(id, record);
+              model.lastAskId = id;
+            }
+            record.answer = {
+              text: String(payload.text ?? ""),
+              latencyMs: Number.isFinite(payload.latencyMs)
+                ? payload.latencyMs
+                : null,
+              ts,
+            };
+            const turn = turnForAsk(id);
+            if (turn) {
+              turn.ask = record;
+              turn.answer = record.answer;
+            }
+          } else if (type === "followup") {
+            const id = String(payload.id ?? "");
+            if (!id) return type;
+            let record = model.asks.get(id);
+            if (!record) {
+              record = {
+                id,
+                text: "",
+                speaker: null,
+                source: "unknown",
+                askTs: null,
+                answer: null,
+                followup: null,
+              };
+              model.asks.set(id, record);
+            }
+            record.followup = {
+              text: String(payload.text ?? ""),
+              state: String(payload.state ?? "queued"),
+              ts,
+            };
+            const turn = turnForAsk(id);
+            if (turn) {
+              turn.followup = record.followup;
+              turn.ask = record;
+            }
+          } else if (type === "playback") {
+            const playbackState = payload.state === "end" ? "end" : "start";
+            model.playback = {
+              state: playbackState,
+              id: payload.id ?? null,
+              ts,
+            };
+            const turn = lastTurn();
+            if (turn) turn.playback = playbackState;
+          } else if (type === "log") {
+            model.lastLog = {
+              level: String(payload.level ?? "info"),
+              event: String(payload.event ?? ""),
+              data:
+                payload.data && typeof payload.data === "object"
+                  ? payload.data
+                  : {},
+              ts,
+            };
+          }
+          return type;
+        }
+
+        function badge(text, tone) {
+          const toneClass = tone
+            ? tone.startsWith("tag-")
+              ? ` ${tone}`
+              : ` badge-${tone}`
+            : "";
+          return el("span", `badge${toneClass}`, text);
+        }
+
+        function gateBadge(phase) {
+          if (phase === "open") return badge("Live", "primary");
+          if (phase === "commit") return badge("Committing", "secondary");
+          if (phase === "committed") return badge("Committed", "secondary");
+          if (phase === "cleared") return badge("Cleared", "attention");
+          if (phase === "skipped") return badge("Skipped", "attention");
+          return badge(phase || "Turn");
+        }
+
+        function actionBadge(action) {
+          if (action === "ask") return badge("Ask", "primary");
+          if (action === "defer") return badge("Defer", "attention");
+          if (action === "error") return badge("Error", "error");
+          if (action === "skip") return badge("Skip");
+          return badge("Idle");
+        }
+
+        function sourceBadge(source) {
+          const label = String(source || "unknown").toUpperCase();
+          if (source === "jev") return badge(label, "primary");
+          if (source === "fallback") return badge(label, "attention");
+          return badge(label);
+        }
+
+        function followupBadge(state) {
+          const label = `Follow-up ${String(state || "").toUpperCase()}`;
+          if (state === "spoken") return badge(label, "tag-answer");
+          if (state === "queued") return badge(label, "tag-attention");
+          if (state === "deleted") return badge(label, "tag-muted");
+          return badge(label, "tag-muted");
+        }
+
+        function buildGauge(pValue, action) {
+          const wrap = el("div", "gauge-wrap");
+          const track = el("div", "gauge");
+          track.setAttribute("aria-hidden", "true");
+          track.append(
+            el("span", "zone-skip"),
+            el("span", "zone-defer"),
+            el("span", "zone-ask"),
+          );
+          const needle = el("span", "gauge-needle");
+          const p = Number.isFinite(pValue) ? pValue : null;
+          if (p === null) {
+            needle.hidden = true;
+            wrap.setAttribute("role", "img");
+            wrap.setAttribute(
+              "aria-label",
+              "no decision score, defer at 0.3, ask at 0.7",
+            );
+          } else {
+            const clamped = Math.max(0, Math.min(1, p));
+            needle.style.left = `${(clamped * 100).toFixed(1)}%`;
+            if (action === "ask") needle.classList.add("needle-live");
+            else if (action === "defer")
+              needle.classList.add("needle-attention");
+            else if (action === "error") needle.classList.add("needle-error");
+            wrap.setAttribute("role", "img");
+            wrap.setAttribute(
+              "aria-label",
+              `p ${clamped.toFixed(2)}, action ${action || "unknown"}, defer at 0.3, ask at 0.7`,
+            );
+          }
+          const labels = el("div", "gauge-labels");
+          labels.setAttribute("aria-hidden", "true");
+          labels.append(
+            el("span", null, "skip"),
+            el("span", null, "defer 0.3"),
+            el("span", null, "ask 0.7"),
+          );
+          wrap.append(track, needle, labels);
+          return wrap;
+        }
+
+        function speakerLabel(speaker) {
+          if (!speaker) return "—";
+          if (speaker.name) return speaker.name;
+          if (speaker.personId && speaker.personId !== "unknown") {
+            return speaker.personId;
+          }
+          return "Unknown speaker";
+        }
+
+        function turnState(turn) {
+          if (turn.phase === "open") return "live";
+          if (turn.phase === "cleared" || turn.phase === "skipped") {
+            return "attention";
+          }
+          if (turn.speaker && turn.speaker.gateOk === false) return "attention";
+          return "idle";
+        }
+
+        function spokenFallback(turn) {
+          if (turn.phase === "open") return "Listening for speech…";
+          if (turn.phase === "commit" || turn.phase === "committed") {
+            if (turn.jev?.action === "skip") {
+              return "Answered directly without a request to Braid.";
+            }
+            if (turn.jev?.action === "defer") {
+              return "Jev deferred; waiting for the model to decide whether to ask.";
+            }
+            return "Transcript landing…";
+          }
+          if (turn.phase === "cleared") {
+            return "Speech ended and the turn gate cleared it before any request.";
+          }
+          if (turn.phase === "skipped") return "Turn skipped.";
+          return "Waiting for the caller's words.";
+        }
+
+        function renderBars(strip, levels) {
+          strip.replaceChildren(
+            ...levels.slice(-MAX_BARS).map((level) => {
+              const bar = el("span", "sig-bar");
+              const height = Math.max(4, Math.round(level * 32));
+              bar.style.height = `${height}px`;
+              return bar;
+            }),
+          );
+        }
+
+        function renderTurn(turn) {
+          const card = el("li", "turn");
+          card.dataset.state = turnState(turn);
+          if (turn.fresh) {
+            card.classList.add("turn-arrive");
+            turn.fresh = false;
+          }
+
+          const top = el("div", "turn-top");
+          top.append(el("span", "caption", fmtTime(turn.openedTs)));
+          top.append(gateBadge(turn.phase));
+          const meta = [];
+          if (turn.speechMs > 0)
+            meta.push(`speech ${Math.round(turn.speechMs)} ms`);
+          if (turn.reason) meta.push(String(turn.reason));
+          if (meta.length > 0) {
+            top.append(el("span", "turn-meta", meta.join(" · ")));
+          }
+          if (turn.playback === "start") {
+            top.append(badge("Speaking", "secondary"));
+          }
+          card.append(top);
+
+          const caller = el("div", "caller-row");
+          caller.append(el("span", "row-label", "Caller"));
+          const speaker = turn.speaker;
+          if (speaker) {
+            caller.append(el("span", "speaker-name", speakerLabel(speaker)));
+            caller.append(
+              badge(
+                speaker.gateOk === false ? "Blocked" : "Pass",
+                speaker.gateOk === false ? "attention" : "secondary",
+              ),
+            );
+            const conf = Number.isFinite(speaker.confidence)
+              ? `conf ${speaker.confidence.toFixed(2)}`
+              : "conf —";
+            const margin = Number.isFinite(speaker.margin)
+              ? `margin ${speaker.margin.toFixed(2)}`
+              : "margin —";
+            caller.append(el("span", "caption", `${conf} · ${margin}`));
+          } else if (turn.ask?.speaker) {
+            caller.append(el("span", "speaker-name", turn.ask.speaker));
+          } else if (turn.phase === "open") {
+            caller.append(el("span", "turn-meta", "Listening…"));
+          } else {
+            caller.append(el("span", "turn-meta", "No speaker resolved"));
+          }
+          card.append(caller);
+
+          if (turn.ask) {
+            card.append(el("p", "spoken", turn.ask.text));
+            const askMeta = el("div", "ask-meta");
+            askMeta.append(el("span", "row-label", "Ask → Braid"));
+            askMeta.append(sourceBadge(turn.ask.source));
+            if (turn.ask.id) {
+              askMeta.append(el("span", "caption", turn.ask.id));
+            }
+            card.append(askMeta);
+          } else {
+            card.append(el("p", "spoken-muted", spokenFallback(turn)));
+          }
+
+          const signalRow = el("div", "signal-row");
+          signalRow.append(el("span", "caption", "Mic level"));
+          const strip = el("div", "signal-strip");
+          strip.dataset.turn = turn.key;
+          strip.setAttribute("aria-hidden", "true");
+          renderBars(strip, turn.levels);
+          signalRow.append(strip);
+          card.append(signalRow);
+
+          if (turn.jev) {
+            const block = el("div", "jev-block");
+            const line = el("div", "jev-line");
+            line.append(el("span", "row-label", "Jev"));
+            line.append(actionBadge(turn.jev.action));
+            line.append(
+              el(
+                "span",
+                "metric",
+                Number.isFinite(turn.jev.p) ? turn.jev.p.toFixed(2) : "—",
+              ),
+            );
+            const details = [];
+            if (turn.jev.kind) details.push(String(turn.jev.kind));
+            if (Number.isFinite(turn.jev.latencyMs)) {
+              details.push(`decision ${fmtMs(turn.jev.latencyMs)}`);
+            }
+            if (
+              turn.decisionGapMs !== null &&
+              Number.isFinite(turn.decisionGapMs)
+            ) {
+              details.push(`transcript→decision ${fmtMs(turn.decisionGapMs)}`);
+            }
+            if (details.length > 0) {
+              line.append(el("span", "jev-detail", details.join(" · ")));
+            }
+            block.append(line, buildGauge(turn.jev.p, turn.jev.action));
+            card.append(block);
+          }
+
+          if (turn.answer) {
+            const block = el("div", "answer-block");
+            const head = el("div", "answer-head");
+            head.append(el("span", "row-label", "Braid"));
+            if (Number.isFinite(turn.answer.latencyMs)) {
+              head.append(
+                badge(`Answer ${fmtMs(turn.answer.latencyMs)}`, "tag-answer"),
+              );
+            }
+            if (turn.followup) head.append(followupBadge(turn.followup.state));
+            block.append(head, el("p", "answer-text", turn.answer.text));
+            card.append(block);
+          } else if (turn.followup) {
+            const follow = el("div", "ask-meta");
+            follow.append(followupBadge(turn.followup.state));
+            card.append(follow);
+          }
+
+          return card;
+        }
+
+        function renderTimeline() {
+          const visible = model.turns.slice(-MAX_TURNS);
+          byId("timeline").replaceChildren(...visible.map(renderTurn));
+          byId("empty").hidden = model.turns.length > 0;
+        }
+
+        function updateOpenWaveform() {
+          const open = activeTurn();
+          if (!open) return;
+          const strip = document.querySelector(
+            `.signal-strip[data-turn="${open.key}"]`,
+          );
+          if (strip) renderBars(strip, open.levels);
+        }
+
+        function updateDemoBadge() {
+          const badgeNode = byId("demo-badge");
+          if (!model.demo) {
+            badgeNode.hidden = true;
+            return;
+          }
+          badgeNode.hidden = false;
+          badgeNode.textContent = model.replaying ? "Demo replay" : "Demo";
+        }
+
+        function renderClock() {
+          byId("clock").textContent = fmtTime(model.lastTs);
+        }
+
+        function renderHeader() {
+          const state = model.state;
+          const connState =
+            state.connection === "open"
+              ? "live"
+              : state.connection === "closed"
+                ? "error"
+                : "attention";
+          const connChip = byId("conn-chip");
+          connChip.dataset.state = connState;
+          byId("conn-label").textContent = String(
+            state.connection || "connecting",
+          ).toUpperCase();
+
+          byId("mode-chip").textContent = String(
+            state.mode || "manual",
+          ).toUpperCase();
+
+          const holdChip = byId("hold-chip");
+          holdChip.dataset.state = state.replyHold ? "attention" : "idle";
+          holdChip.textContent = state.replyHold
+            ? "Reply hold on"
+            : "Reply hold off";
+
+          const s1Chip = byId("s1-chip");
+          s1Chip.dataset.state =
+            state.systemOne === "on"
+              ? "live"
+              : state.systemOne === "shadow"
+                ? "attention"
+                : "idle";
+          s1Chip.textContent = `System One ${String(state.systemOne || "off").toUpperCase()}`;
+
+          byId("version-chip").textContent = state.version
+            ? `v${state.version}`
+            : "version —";
+          updateDemoBadge();
+        }
+
+        function setPanelState(id, stateName) {
+          byId(id).dataset.state = stateName;
+        }
+
+        function renderMic() {
+          const audio = model.audio;
+          const level = clampLevel(audio.level);
+          byId("mic-fill").style.transform = `scaleX(${level.toFixed(3)})`;
+          byId("mic-level").textContent = level.toFixed(2);
+          const badgeNode = byId("mic-state");
+          badgeNode.textContent = audio.speech ? "Speech" : "Silence";
+          badgeNode.className = `badge${audio.speech ? " badge-primary" : ""}`;
+          byId("mic-note").textContent = audio.speech
+            ? "speech detected"
+            : audio.ts
+              ? `silence ${Math.round(audio.silenceMs)} ms`
+              : "waiting for input";
+          setPanelState("mic-panel", audio.speech ? "live" : "idle");
+        }
+
+        function renderSpeakerPanel() {
+          const open = activeTurn();
+          const turn = open ?? lastTurn();
+          const speaker = turn?.speaker ?? null;
+          const nameNode = byId("speaker-name");
+          const badgeNode = byId("gate-badge");
+          const noteNode = byId("gate-note");
+          if (open && !speaker) {
+            nameNode.textContent = "Listening…";
+            badgeNode.textContent = "Listening";
+            badgeNode.className = "badge badge-primary";
+            noteNode.textContent = "turn open, resolving speaker";
+            byId("speaker-conf").textContent = "—";
+            byId("speaker-margin").textContent = "—";
+            setPanelState("speaker-panel", "live");
+            return;
+          }
+          if (!speaker) {
+            nameNode.textContent = "—";
+            badgeNode.textContent = "Idle";
+            badgeNode.className = "badge";
+            noteNode.textContent = "no turn yet";
+            byId("speaker-conf").textContent = "—";
+            byId("speaker-margin").textContent = "—";
+            setPanelState("speaker-panel", "idle");
+            return;
+          }
+          nameNode.textContent = speakerLabel(speaker);
+          const blocked = speaker.gateOk === false;
+          badgeNode.textContent = blocked ? "Blocked" : "Pass";
+          badgeNode.className = `badge ${blocked ? "badge-attention" : "badge-secondary"}`;
+          noteNode.textContent = speaker.reason || "no reason";
+          byId("speaker-conf").textContent = fmtNum(speaker.confidence);
+          byId("speaker-margin").textContent = fmtNum(speaker.margin);
+          setPanelState("speaker-panel", blocked ? "attention" : "live");
+        }
+
+        function renderJevPanel() {
+          const decision = model.jev;
+          const badgeNode = byId("jev-action");
+          const slot = byId("jev-gauge-slot");
+          if (!decision) {
+            badgeNode.textContent = "Idle";
+            badgeNode.className = "badge";
+            byId("jev-kind").textContent = "needs_braid";
+            slot.replaceChildren(buildGauge(null, null));
+            byId("jev-p").textContent = "—";
+            byId("jev-latency").textContent = "—";
+            setPanelState("jev-panel", "idle");
+            return;
+          }
+          badgeNode.textContent = String(
+            decision.action || "unknown",
+          ).toUpperCase();
+          badgeNode.className = `badge ${
+            decision.action === "ask"
+              ? "badge-primary"
+              : decision.action === "defer"
+                ? "badge-attention"
+                : decision.action === "error"
+                  ? "badge-error"
+                  : ""
+          }`.trim();
+          byId("jev-kind").textContent = decision.kind || "needs_braid";
+          slot.replaceChildren(buildGauge(decision.p, decision.action));
+          byId("jev-p").textContent = fmtNum(decision.p);
+          byId("jev-latency").textContent = fmtMs(decision.latencyMs);
+          const panelState =
+            decision.action === "ask"
+              ? "live"
+              : decision.action === "defer"
+                ? "attention"
+                : decision.action === "error"
+                  ? "error"
+                  : "idle";
+          setPanelState("jev-panel", panelState);
+        }
+
+        function renderLatencyPanel() {
+          byId("lat-decision").textContent = fmtMs(model.decisionGapMs);
+          const lastAsk = model.lastAskId
+            ? model.asks.get(model.lastAskId)
+            : null;
+          let answerText = "—";
+          let pending = false;
+          if (lastAsk) {
+            if (lastAsk.answer) {
+              answerText = fmtMs(lastAsk.answer.latencyMs);
+            } else {
+              answerText = "pending";
+              pending = true;
+            }
+          }
+          byId("lat-answer").textContent = answerText;
+          setPanelState("latency-panel", pending ? "live" : "idle");
+        }
+
+        function renderSystemPanel() {
+          const state = model.state;
+          byId("sys-conn").textContent = String(state.connection || "—");
+          byId("sys-mode").textContent = String(state.mode || "—");
+          byId("sys-hold").textContent = state.replyHold ? "on" : "off";
+          byId("sys-s1").textContent = String(state.systemOne || "—");
+          byId("sys-playback").textContent =
+            model.playback?.state === "start" ? "speaking" : "idle";
+          byId("sys-version").textContent = state.version
+            ? `v${state.version}`
+            : "—";
+
+          const log = model.lastLog;
+          const logNode = byId("log-line");
+          if (!log) {
+            logNode.textContent = "no log line yet";
+          } else {
+            const reason =
+              log.data && typeof log.data.reason === "string"
+                ? ` · ${log.data.reason}`
+                : "";
+            logNode.textContent = `${log.level} · ${log.event}${reason}`;
+          }
+
+          let panelState = "idle";
+          if (state.connection === "closed" || log?.level === "error") {
+            panelState = "error";
+          } else if (
+            state.connection === "connecting" ||
+            state.replyHold ||
+            log?.level === "warn"
+          ) {
+            panelState = "attention";
+          }
+          setPanelState("system-panel", panelState);
+        }
+
+        function renderRail() {
+          renderMic();
+          renderSpeakerPanel();
+          renderJevPanel();
+          renderLatencyPanel();
+          renderSystemPanel();
+        }
+
+        function renderAll() {
+          renderClock();
+          renderHeader();
+          renderRail();
+          renderTimeline();
+        }
+
+        function dispatch(raw) {
+          const type = applyEvent(raw);
+          if (!type) return;
+          if (type === "audio") {
+            renderMic();
+            renderSpeakerPanel();
+            updateOpenWaveform();
+            renderClock();
+            return;
+          }
+          renderAll();
+        }
+
+        async function refreshHealth() {
+          try {
+            const response = await fetch("/health", { cache: "no-store" });
+            if (!response.ok) return;
+            const health = await response.json();
+            model.demo = Boolean(health.demo);
+            model.replaying = Boolean(health.replaying);
+            updateDemoBadge();
+          } catch {
+            // The page still renders when opened as a local file.
+          }
+        }
+
+        async function init() {
+          renderAll();
+          await refreshHealth();
+          setInterval(() => {
+            if (model.demo) void refreshHealth();
+          }, 1500);
+
+          let backlogReady = false;
+          const queued = [];
+
+          const source = new EventSource("/events");
+          for (const type of EVENT_TYPES) {
+            source.addEventListener(type, (event) => {
+              try {
+                const data = JSON.parse(event.data);
+                const record = { ...data, type };
+                if (!Number.isFinite(record.ts)) record.ts = Date.now();
+                if (!backlogReady) {
+                  queued.push(record);
+                  return;
+                }
+                if (
+                  Number.isFinite(record.seq) &&
+                  record.seq <= model.maxSeq &&
+                  model.seen.has(record.seq)
+                ) {
+                  return;
+                }
+                dispatch(record);
+              } catch {
+                // Ignore malformed frames.
+              }
+            });
+          }
+
+          try {
+            const response = await fetch("/state", { cache: "no-store" });
+            const records = response.ok ? await response.json() : [];
+            backlogReady = true;
+            const bySeq = new Map();
+            for (const record of [
+              ...(Array.isArray(records) ? records : []),
+              ...queued,
+            ]) {
+              if (!record || typeof record.type !== "string") continue;
+              const key = Number.isFinite(record.seq)
+                ? record.seq
+                : Symbol("event");
+              bySeq.set(key, record);
+            }
+            const ordered = [...bySeq.values()].sort(
+              (a, b) => (a.seq ?? 0) - (b.seq ?? 0),
+            );
+            for (const record of ordered) applyEvent(record);
+            renderAll();
+          } catch {
+            backlogReady = true;
+            for (const record of queued) dispatch(record);
+            queued.length = 0;
+          }
+        }
+
+        void init();
+      })();
+    </script>
+  </body>
+</html>

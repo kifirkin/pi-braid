@@ -1,0 +1,1363 @@
+[
+  {
+    "delayMs": 150,
+    "type": "state",
+    "payload": {
+      "mode": "manual",
+      "connection": "connecting",
+      "replyHold": false,
+      "systemOne": "shadow",
+      "version": "0.6.0"
+    }
+  },
+  {
+    "delayMs": 450,
+    "type": "state",
+    "payload": {
+      "mode": "manual",
+      "connection": "open",
+      "replyHold": false,
+      "systemOne": "shadow",
+      "version": "0.6.0"
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "log",
+    "payload": {
+      "level": "info",
+      "event": "session_updated",
+      "data": {
+        "tools": ["ask_braid", "get_time"],
+        "turn_mode": "manual"
+      }
+    }
+  },
+  {
+    "delayMs": 400,
+    "type": "audio",
+    "payload": {
+      "level": 0.04,
+      "speech": false,
+      "silenceMs": 400
+    }
+  },
+  {
+    "delayMs": 150,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 500
+    }
+  },
+  {
+    "delayMs": 250,
+    "type": "state",
+    "payload": {
+      "mode": "manual",
+      "connection": "open",
+      "replyHold": false,
+      "systemOne": "on",
+      "version": "0.6.0"
+    }
+  },
+  {
+    "delayMs": 60,
+    "type": "log",
+    "payload": {
+      "level": "info",
+      "event": "jev_mode",
+      "data": {
+        "mode": "on"
+      }
+    }
+  },
+  {
+    "delayMs": 140,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 800
+    }
+  },
+  {
+    "delayMs": 200,
+    "type": "audio",
+    "payload": {
+      "level": 0.05,
+      "speech": false,
+      "silenceMs": 900
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "turn",
+    "payload": {
+      "phase": "open",
+      "speechMs": 0
+    }
+  },
+  {
+    "delayMs": 50,
+    "type": "audio",
+    "payload": {
+      "level": 0.38,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.61,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.74,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.52,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.66,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.81,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.44,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.29,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.18,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.04,
+      "speech": false,
+      "silenceMs": 100
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 200
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 300
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 400
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 500
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 600
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 700
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 800
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 900
+    }
+  },
+  {
+    "delayMs": 20,
+    "type": "turn",
+    "payload": {
+      "phase": "commit",
+      "speechMs": 940,
+      "reason": "speaker_permitted"
+    }
+  },
+  {
+    "delayMs": 40,
+    "type": "speaker",
+    "payload": {
+      "personId": "owner",
+      "name": "Kifir",
+      "confidence": 0.97,
+      "margin": 0.74,
+      "gateOk": true,
+      "reason": "speaker_permitted"
+    }
+  },
+  {
+    "delayMs": 40,
+    "type": "turn",
+    "payload": {
+      "phase": "committed",
+      "speechMs": 940,
+      "reason": "speaker_permitted"
+    }
+  },
+  {
+    "delayMs": 50,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 100
+    }
+  },
+  {
+    "delayMs": 400,
+    "type": "jev",
+    "payload": {
+      "action": "ask",
+      "p": 0.87,
+      "kind": "needs_braid",
+      "latencyMs": 136,
+      "itemId": "item_1"
+    }
+  },
+  {
+    "delayMs": 60,
+    "type": "ask",
+    "payload": {
+      "id": "call_1",
+      "text": "What is the voice bridge doing right now?",
+      "speaker": "Kifir",
+      "source": "jev"
+    }
+  },
+  {
+    "delayMs": 60,
+    "type": "playback",
+    "payload": {
+      "state": "start",
+      "id": "resp_1"
+    }
+  },
+  {
+    "delayMs": 280,
+    "type": "audio",
+    "payload": {
+      "level": 0.01,
+      "speech": false,
+      "silenceMs": 350
+    }
+  },
+  {
+    "delayMs": 700,
+    "type": "playback",
+    "payload": {
+      "state": "end",
+      "id": "resp_1"
+    }
+  },
+  {
+    "delayMs": 1420,
+    "type": "answer",
+    "payload": {
+      "id": "call_1",
+      "text": "The voice bridge is live in manual mode. The owner's turn passed the speaker gate, and System One sent the question to Braid in 136 milliseconds.",
+      "latencyMs": 2460
+    }
+  },
+  {
+    "delayMs": 40,
+    "type": "log",
+    "payload": {
+      "level": "info",
+      "event": "answer_received",
+      "data": {
+        "call_id": "call_1",
+        "chars": 145
+      }
+    }
+  },
+  {
+    "delayMs": 10,
+    "type": "state",
+    "payload": {
+      "mode": "manual",
+      "connection": "open",
+      "replyHold": true,
+      "systemOne": "on",
+      "version": "0.6.0"
+    }
+  },
+  {
+    "delayMs": 30,
+    "type": "followup",
+    "payload": {
+      "id": "call_1",
+      "text": "The voice bridge is live in manual mode. The owner's turn passed the speaker gate, and System One sent the question to Braid in 136 milliseconds.",
+      "state": "queued"
+    }
+  },
+  {
+    "delayMs": 60,
+    "type": "playback",
+    "payload": {
+      "state": "start",
+      "id": "resp_2"
+    }
+  },
+  {
+    "delayMs": 440,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 300
+    }
+  },
+  {
+    "delayMs": 700,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 900
+    }
+  },
+  {
+    "delayMs": 700,
+    "type": "audio",
+    "payload": {
+      "level": 0.01,
+      "speech": false,
+      "silenceMs": 1500
+    }
+  },
+  {
+    "delayMs": 800,
+    "type": "followup",
+    "payload": {
+      "id": "call_1",
+      "text": "The voice bridge is live in manual mode. The owner's turn passed the speaker gate, and System One sent the question to Braid in 136 milliseconds.",
+      "state": "spoken"
+    }
+  },
+  {
+    "delayMs": 60,
+    "type": "playback",
+    "payload": {
+      "state": "end",
+      "id": "resp_2"
+    }
+  },
+  {
+    "delayMs": 40,
+    "type": "state",
+    "payload": {
+      "mode": "manual",
+      "connection": "open",
+      "replyHold": false,
+      "systemOne": "on",
+      "version": "0.6.0"
+    }
+  },
+  {
+    "delayMs": 200,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 300
+    }
+  },
+  {
+    "delayMs": 300,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 600
+    }
+  },
+  {
+    "delayMs": 200,
+    "type": "audio",
+    "payload": {
+      "level": 0.08,
+      "speech": false,
+      "silenceMs": 800
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "turn",
+    "payload": {
+      "phase": "open",
+      "speechMs": 0
+    }
+  },
+  {
+    "delayMs": 50,
+    "type": "audio",
+    "payload": {
+      "level": 0.41,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.52,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.47,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.33,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.27,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.12,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 100
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 200
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 300
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 400
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 500
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 600
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 700
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 800
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 900
+    }
+  },
+  {
+    "delayMs": 20,
+    "type": "turn",
+    "payload": {
+      "phase": "cleared",
+      "speechMs": 520,
+      "reason": "not_permitted"
+    }
+  },
+  {
+    "delayMs": 40,
+    "type": "speaker",
+    "payload": {
+      "personId": "unknown",
+      "name": null,
+      "confidence": 0.31,
+      "margin": 0.12,
+      "gateOk": false,
+      "reason": "unknown_speaker"
+    }
+  },
+  {
+    "delayMs": 390,
+    "type": "jev",
+    "payload": {
+      "action": "skip",
+      "p": 0.08,
+      "kind": "needs_braid",
+      "latencyMs": 121,
+      "itemId": "item_2"
+    }
+  },
+  {
+    "delayMs": 60,
+    "type": "log",
+    "payload": {
+      "level": "info",
+      "event": "jev_decision",
+      "data": {
+        "action": "skip",
+        "p": 0.08
+      }
+    }
+  },
+  {
+    "delayMs": 40,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 500
+    }
+  },
+  {
+    "delayMs": 200,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 700
+    }
+  },
+  {
+    "delayMs": 300,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 600
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "turn",
+    "payload": {
+      "phase": "open",
+      "speechMs": 0
+    }
+  },
+  {
+    "delayMs": 50,
+    "type": "audio",
+    "payload": {
+      "level": 0.41,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.56,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.72,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.63,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.48,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.66,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.39,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.25,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 100
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 200
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 300
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 400
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 500
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 600
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 700
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 800
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 900
+    }
+  },
+  {
+    "delayMs": 20,
+    "type": "turn",
+    "payload": {
+      "phase": "commit",
+      "speechMs": 800,
+      "reason": "speaker_permitted"
+    }
+  },
+  {
+    "delayMs": 40,
+    "type": "speaker",
+    "payload": {
+      "personId": "owner",
+      "name": "Kifir",
+      "confidence": 0.96,
+      "margin": 0.72,
+      "gateOk": true,
+      "reason": "speaker_permitted"
+    }
+  },
+  {
+    "delayMs": 40,
+    "type": "turn",
+    "payload": {
+      "phase": "committed",
+      "speechMs": 800,
+      "reason": "speaker_permitted"
+    }
+  },
+  {
+    "delayMs": 400,
+    "type": "jev",
+    "payload": {
+      "action": "defer",
+      "p": 0.54,
+      "kind": "needs_braid",
+      "latencyMs": 148,
+      "itemId": "item_3"
+    }
+  },
+  {
+    "delayMs": 60,
+    "type": "log",
+    "payload": {
+      "level": "info",
+      "event": "jev_decision",
+      "data": {
+        "action": "defer",
+        "p": 0.54
+      }
+    }
+  },
+  {
+    "delayMs": 90,
+    "type": "playback",
+    "payload": {
+      "state": "start",
+      "id": "resp_3"
+    }
+  },
+  {
+    "delayMs": 600,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 200
+    }
+  },
+  {
+    "delayMs": 600,
+    "type": "audio",
+    "payload": {
+      "level": 0.01,
+      "speech": false,
+      "silenceMs": 600
+    }
+  },
+  {
+    "delayMs": 700,
+    "type": "playback",
+    "payload": {
+      "state": "end",
+      "id": "resp_3"
+    }
+  },
+  {
+    "delayMs": 300,
+    "type": "ask",
+    "payload": {
+      "id": "call_2",
+      "text": "Set up a recording session for tomorrow afternoon.",
+      "speaker": "Kifir",
+      "source": "model"
+    }
+  },
+  {
+    "delayMs": 60,
+    "type": "log",
+    "payload": {
+      "level": "info",
+      "event": "ask_sent",
+      "data": {
+        "call_id": "call_2",
+        "source": "model"
+      }
+    }
+  },
+  {
+    "delayMs": 940,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 100
+    }
+  },
+  {
+    "delayMs": 1000,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 300
+    }
+  },
+  {
+    "delayMs": 500,
+    "type": "answer",
+    "payload": {
+      "id": "call_2",
+      "text": "Tomorrow afternoon is free after 15:00. I can start the recording session then and keep the bridge in manual turn mode.",
+      "latencyMs": 2500
+    }
+  },
+  {
+    "delayMs": 50,
+    "type": "log",
+    "payload": {
+      "level": "info",
+      "event": "answer_received",
+      "data": {
+        "call_id": "call_2",
+        "chars": 119
+      }
+    }
+  },
+  {
+    "delayMs": 20,
+    "type": "state",
+    "payload": {
+      "mode": "manual",
+      "connection": "open",
+      "replyHold": true,
+      "systemOne": "on",
+      "version": "0.6.0"
+    }
+  },
+  {
+    "delayMs": 30,
+    "type": "followup",
+    "payload": {
+      "id": "call_2",
+      "text": "Tomorrow afternoon is free after 15:00. I can start the recording session then and keep the bridge in manual turn mode.",
+      "state": "queued"
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "playback",
+    "payload": {
+      "state": "start",
+      "id": "resp_4"
+    }
+  },
+  {
+    "delayMs": 700,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 400
+    }
+  },
+  {
+    "delayMs": 700,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 1100
+    }
+  },
+  {
+    "delayMs": 700,
+    "type": "audio",
+    "payload": {
+      "level": 0.01,
+      "speech": false,
+      "silenceMs": 1800
+    }
+  },
+  {
+    "delayMs": 600,
+    "type": "followup",
+    "payload": {
+      "id": "call_2",
+      "text": "Tomorrow afternoon is free after 15:00. I can start the recording session then and keep the bridge in manual turn mode.",
+      "state": "deleted"
+    }
+  },
+  {
+    "delayMs": 60,
+    "type": "log",
+    "payload": {
+      "level": "warn",
+      "event": "relay_item_deleted",
+      "data": {
+        "item_id": "call_2",
+        "reason": "unspoken_before_next_response"
+      }
+    }
+  },
+  {
+    "delayMs": 40,
+    "type": "state",
+    "payload": {
+      "mode": "manual",
+      "connection": "open",
+      "replyHold": false,
+      "systemOne": "on",
+      "version": "0.6.0"
+    }
+  },
+  {
+    "delayMs": 60,
+    "type": "playback",
+    "payload": {
+      "state": "end",
+      "id": "resp_4"
+    }
+  },
+  {
+    "delayMs": 240,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 300
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "turn",
+    "payload": {
+      "phase": "open",
+      "speechMs": 0
+    }
+  },
+  {
+    "delayMs": 50,
+    "type": "audio",
+    "payload": {
+      "level": 0.34,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.45,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.28,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.2,
+      "speech": true,
+      "silenceMs": 0
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 100
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 200
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 300
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 400
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 500
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 600
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 700
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 800
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 900
+    }
+  },
+  {
+    "delayMs": 20,
+    "type": "turn",
+    "payload": {
+      "phase": "commit",
+      "speechMs": 420,
+      "reason": "speaker_permitted"
+    }
+  },
+  {
+    "delayMs": 40,
+    "type": "speaker",
+    "payload": {
+      "personId": "owner",
+      "name": "Kifir",
+      "confidence": 0.95,
+      "margin": 0.69,
+      "gateOk": true,
+      "reason": "speaker_permitted"
+    }
+  },
+  {
+    "delayMs": 40,
+    "type": "turn",
+    "payload": {
+      "phase": "committed",
+      "speechMs": 420,
+      "reason": "speaker_permitted"
+    }
+  },
+  {
+    "delayMs": 400,
+    "type": "jev",
+    "payload": {
+      "action": "skip",
+      "p": 0.09,
+      "kind": "needs_braid",
+      "latencyMs": 118,
+      "itemId": "item_4"
+    }
+  },
+  {
+    "delayMs": 60,
+    "type": "log",
+    "payload": {
+      "level": "info",
+      "event": "jev_decision",
+      "data": {
+        "action": "skip",
+        "p": 0.09
+      }
+    }
+  },
+  {
+    "delayMs": 90,
+    "type": "playback",
+    "payload": {
+      "state": "start",
+      "id": "resp_5"
+    }
+  },
+  {
+    "delayMs": 600,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 100
+    }
+  },
+  {
+    "delayMs": 700,
+    "type": "audio",
+    "payload": {
+      "level": 0.02,
+      "speech": false,
+      "silenceMs": 200
+    }
+  },
+  {
+    "delayMs": 800,
+    "type": "playback",
+    "payload": {
+      "state": "end",
+      "id": "resp_5"
+    }
+  },
+  {
+    "delayMs": 60,
+    "type": "log",
+    "payload": {
+      "level": "info",
+      "event": "response_done",
+      "data": {
+        "response_id": "resp_5",
+        "status": "completed"
+      }
+    }
+  },
+  {
+    "delayMs": 40,
+    "type": "audio",
+    "payload": {
+      "level": 0.03,
+      "speech": false,
+      "silenceMs": 600
+    }
+  },
+  {
+    "delayMs": 600,
+    "type": "state",
+    "payload": {
+      "mode": "manual",
+      "connection": "open",
+      "replyHold": false,
+      "systemOne": "on",
+      "version": "0.6.0"
+    }
+  },
+  {
+    "delayMs": 100,
+    "type": "log",
+    "payload": {
+      "level": "info",
+      "event": "session_idle",
+      "data": {
+        "turns": 4,
+        "asks": 2
+      }
+    }
+  }
+]
