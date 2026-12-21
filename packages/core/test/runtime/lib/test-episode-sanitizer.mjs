@@ -42,23 +42,10 @@ function test(name, fn) {
 
 // ── Behavioral: the sanitizer actually decodes correctly ────────────────
 
-// Re-implement the spec locally.
-//
-// switched from JSON.parse-based decoding to regex replace.
-// The previous spec silently FAILED for any string containing raw newline
-// characters (the common case for multi-line task/solution fields):
-// JSON.parse throws on raw \n inside a JSON string literal, the catch
-// block returned the input unchanged, and literal \u2192 remained in
-// agent-facing output. Regex-replace doesn't have that failure mode.
-const UNESCAPE_RE = /\\u[0-9a-fA-F]{4}/;
-
-function unescapeUnicodeIfDoubleEncoded(s) {
-  if (typeof s !== "string") return s;
-  if (!UNESCAPE_RE.test(s)) return s;
-  return s.replace(/\\u([0-9a-fA-F]{4})/g, (_match, hex) =>
-    String.fromCodePoint(parseInt(hex, 16)),
-  );
-}
+// Exercise the shipped sanitizer from episodes.ts instead of a local copy.
+const { unescapeUnicodeIfDoubleEncoded } = await import(
+  "../../../dist/extensions/memory/three-memory-stores/episodes.js"
+);
 
 test("decodes a literal \\u2192 escape to real -> character", () => {
   const literalEscape = String.raw`a \u2192 b`;
