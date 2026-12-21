@@ -1,6 +1,6 @@
 {
   "name": "pi-braid-contrib",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Fifteen pi extensions that give your agent a real browser, repo analysis, guarded tool calls, live system metrics, and a design audit.",
   "type": "module",
   "files": [
@@ -57,7 +57,8 @@
     "@earendil-works/pi-ai": "^1.9.0",
     "@earendil-works/pi-tui": "^1.9.0",
     "pi-braid": "*",
-    "typebox": "^1.1.38"
+    "typebox": "^1.1.38",
+    "sherpa-onnx-node": "2.0.4"
   },
   "author": "kifirkin",
   "license": "MIT",
@@ -91,5 +92,10 @@
       "./tool-config/index.ts",
       "./voice/index.ts"
     ]
+  },
+  "peerDependenciesMeta": {
+    "sherpa-onnx-node": {
+      "optional": true
+    }
   }
 }
