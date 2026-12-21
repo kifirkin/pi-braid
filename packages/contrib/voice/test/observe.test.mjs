@@ -19,7 +19,7 @@ function fakeServer({ async = false, throws = false } = {}) {
     assert.equal(typeof port, "number");
     const handle = {
       events,
-      emit(event) {
+      publish(event) {
         if (throws) throw new Error("server exploded");
         events.push(event);
       },

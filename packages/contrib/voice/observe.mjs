@@ -62,12 +62,12 @@ export function createObserver({
   function toHandle(event) {
     if (!handle) return false;
     try {
-      if (typeof handle.emit === "function") {
-        handle.emit(event);
-        return true;
-      }
       if (typeof handle.publish === "function") {
         handle.publish(event);
+        return true;
+      }
+      if (typeof handle.emit === "function") {
+        handle.emit(event.type, event.payload);
         return true;
       }
       if (typeof handle.push === "function") {
