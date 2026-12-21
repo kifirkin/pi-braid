@@ -48,6 +48,7 @@ import { createLogger } from "../../lib/core/logger.js";
 import { registerSessionStartHandler, SessionPhase } from "../../lib/state/session-start-queue.js";
 import { getPublishedSessionRole } from "../../lib/state/global-state.js";
 import { createSetToolProfileTool } from "./tool.js";
+import { registerToolIntentHint } from "./tool-intent.js";
 import {
   applyRole,
   assertProfile,
@@ -91,6 +92,8 @@ export default function contextManagementExtension(pi: ExtensionAPI): void {
     assertProfile(pi, "before_agent_start");
     assertRole(pi, "before_agent_start");
   });
+
+  registerToolIntentHint(pi);
 }
 
 // Exports (for testing / programmatic access)
@@ -105,3 +108,4 @@ export {
   ensureDiscoveryTool,
 } from "./profiles.js";
 export { _currentProfile, _currentRole } from "./state.js";
+export { TOOL_FAMILIES, findToolIntentHints, registerToolIntentHint } from "./tool-intent.js";
