@@ -42,16 +42,48 @@ describe("logger", () => {
   });
 
   it("suppress/unsuppress logger toggles output", () => {
-    logger.suppressLogger("test-module");
-    logger.unsuppressLogger("test-module");
-    // No crash = pass
+    logger.setGlobalLogLevel("info");
+    logger.unsuppressLogger("suppress-fixture");
+    const log = logger.createLogger("suppress-fixture");
+    logger.clearLogBuffer();
+
+    logger.suppressLogger("suppress-fixture");
+    log.info("suppressed line");
+    assert.equal(
+      logger.getLogBuffer().filter((entry) => entry.source === "suppress-fixture").length,
+      0,
+      "suppressed logger emits no buffer entry",
+    );
+
+    logger.unsuppressLogger("suppress-fixture");
+    log.info("unsuppressed line");
+    const entries = logger
+      .getLogBuffer()
+      .filter((entry) => entry.source === "suppress-fixture");
+    assert.equal(entries.length, 1, "unsuppressed logger emits again");
+    assert.equal(entries[0].message, "unsuppressed line");
   });
 
   it("setGlobalLogLevel accepts all levels", () => {
+    const expectedByLevel = { debug: 4, info: 3, warn: 2, error: 1 };
+    const log = logger.createLogger("level-fixture");
     for (const level of ["debug", "info", "warn", "error"]) {
       logger.setGlobalLogLevel(level);
+      logger.clearLogBuffer();
+      log.debug("debug line");
+      log.info("info line");
+      log.warn("warn line");
+      log.error("error line");
+      const emitted = logger
+        .getLogBuffer()
+        .filter((entry) => entry.source === "level-fixture");
+      assert.equal(
+        emitted.length,
+        expectedByLevel[level],
+        `${level} threshold keeps ${expectedByLevel[level]} of the four levels`,
+      );
     }
-    // No crash = pass
+    logger.setGlobalLogLevel("info");
   });
 });
 

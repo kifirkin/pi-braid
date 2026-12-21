@@ -99,12 +99,23 @@ await test("stats are per-session (different ctx -> different state)", async () 
 });
 
 await test("recordMemoryToolCall with no ctx is a safe no-op", async () => {
-  const { recordMemoryToolCall } = await import(DIST_PATH);
-  // Should not throw.
-  recordMemoryToolCall(undefined, "memory_store");
-  recordMemoryToolCall(undefined, "memory:anything");
-  // If we got here, the no-op succeeded.
-  assert.ok(true, "no-ctx call did not throw");
+  const { getMemoryBridgeStats, recordMemoryToolCall } = await import(DIST_PATH);
+  assert.strictEqual(getMemoryBridgeStats(undefined), null, "no-ctx lookup has no store");
+
+  const ctx = makeCtx("test-session-no-ctx");
+  recordMemoryToolCall(ctx, "memory_store");
+  const before = JSON.parse(JSON.stringify(getMemoryBridgeStats(ctx)));
+  assert.strictEqual(before.memoryToolCalls, 1, "precondition: one seeded call");
+
+  assert.doesNotThrow(() => {
+    recordMemoryToolCall(undefined, "memory_store");
+    recordMemoryToolCall(undefined, "memory:anything");
+  });
+  assert.deepStrictEqual(
+    getMemoryBridgeStats(ctx),
+    before,
+    "no-ctx calls leave the existing store unchanged",
+  );
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

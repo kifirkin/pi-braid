@@ -9,9 +9,9 @@
  * 5. activate() adds heuristic rule when cross-session pattern repeats
  */
 
-import { describe, it } from "node:test";
+import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -107,14 +107,19 @@ describe("Dreamer Module", () => {
   // a properly structured ctx.
 
   it("activate() returns early when no memState (ctx undefined)", async () => {
+    const whisperCalls = [];
     const context = {
       ...DEFAULT_CONTEXT,
       turnCount: 30,
       totalToolCalls: 21,
       ctx: undefined,
+      whisper: (msg, opts) => {
+        whisperCalls.push({ msg, opts });
+      },
     };
-    // Should not throw, just return early
-    await dreamerModule.activate(context);
+    const result = await dreamerModule.activate(context);
+    assert.equal(result, undefined, "activate resolves early with no result");
+    assert.equal(whisperCalls.length, 0, "no memory state means no whisper is emitted");
   });
 
   it("activate() generates a reflection episode with code-heavy pattern", async () => {
@@ -389,6 +394,10 @@ describe("Dreamer Module", () => {
       "Whisper should mention repetitive pattern, got: " + whisperMsg,
     );
   });
+});
+
+after(() => {
+  rmSync(FAKE_HOME, { recursive: true, force: true });
 });
 
 console.log("[ok] dreamer tests complete");

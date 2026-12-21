@@ -20,7 +20,7 @@
  * Run: node test/runtime/lib/test-checkpoint-latest-selection.mjs
  */
 
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -85,6 +85,6 @@ test("autoRollback restores the NEWEST checkpoint (chronological order invariant
   assert.equal(rb.turnCount, 60, "restored from the NEWEST checkpoint (turn 60)");
 });
 
-test("cleanup", () => {
+after(() => {
   rmSync(tmpBase, { recursive: true, force: true });
 });

@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 const { eventBus } = await import("../../../dist/lib/events/event-bus.js");
+const { clearLogBuffer, getLogBuffer } = await import("../../../dist/lib/core/logger.js");
 
 describe("Event Bus", () => {
   it("should be a singleton", () => {
@@ -63,18 +64,42 @@ describe("Event Bus", () => {
   });
 
   it("should not crash on handler errors", () => {
-    eventBus.on("timer_fire", () => {
+    clearLogBuffer();
+    const order = [];
+    const throwing = () => {
+      order.push("throwing");
       throw new Error("handler crash");
-    });
-    eventBus.emit({
-      type: "timer_fire",
-      id: "t1",
-      reason: "test",
-      payload: "crash",
-      tag: undefined,
-    });
-    // Should not throw - handler error is caught
-    assert.ok(true);
+    };
+    const afterError = () => order.push("after");
+    eventBus.on("timer_fire", throwing);
+    eventBus.on("timer_fire", afterError);
+
+    assert.doesNotThrow(() => {
+      eventBus.emit({
+        type: "timer_fire",
+        id: "t1",
+        reason: "test",
+        payload: "crash",
+        tag: undefined,
+      });
+    }, "emit must catch handler errors instead of throwing");
+
+    assert.deepEqual(
+      order,
+      ["throwing", "after"],
+      "a throwing handler must not prevent later handlers from running",
+    );
+    const reported = getLogBuffer().filter(
+      (entry) =>
+        entry.source === "event-bus" &&
+        entry.level === "error" &&
+        entry.message.includes("Handler error for timer_fire"),
+    );
+    assert.equal(reported.length, 1, "the handler error is reported once with the event type");
+    assert.match(reported[0].data.message, /handler crash/);
+
+    eventBus.off("timer_fire", throwing);
+    eventBus.off("timer_fire", afterError);
   });
 
   it("should clear all handlers with clear()", () => {
