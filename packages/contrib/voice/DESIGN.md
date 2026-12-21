@@ -198,7 +198,7 @@ state is always carried by text as well as colour.
 
 Badges (`badge-ask`, `badge-answer`, `badge-attention`) are 9999px pills with mono
 uppercase captions. A badge names its state in words (`LIVE`, `ASK`, `SKIP`,
-`DEFER`, `CLEARED`, `COMMITTED`, `DEMO`) so colour is never the only signal.
+`DEFER`, `CLEARED`, `COMMITTED`, `DEMO`) so colour is never the only signal. <!-- doc-ref-exempt: UI badge captions, not source identifiers -->
 
 The Jev gauge is a horizontal 0..1 scale drawn from `surface-container` with the
 ask zone tinted `primary-container`, the defer zone tinted `tertiary-container`,
