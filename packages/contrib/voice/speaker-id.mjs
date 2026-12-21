@@ -119,14 +119,26 @@ export function createSpeakerId({
       gateOk: true,
       reason: null,
     };
-    if (durSec < minDurationSec || rms < minRmsDb) {
+    if (rms < minRmsDb) {
       quality.gateOk = false;
-      quality.reason = durSec < minDurationSec ? "too_short" : "too_quiet";
+      quality.reason = "too_quiet";
       return { personId: "unknown", confidence: null, margin: null, quality };
     }
     if (enrolled.size === 0) {
       quality.reason = "no_enrollments";
       return { personId: "unknown", confidence: null, margin: null, quality };
+    }
+    const tooShort = durSec < minDurationSec;
+    if (durSec < 0.5) {
+      quality.gateOk = false;
+      quality.reason = "too_short";
+      return {
+        personId: "unknown",
+        bestPerson: null,
+        confidence: null,
+        margin: null,
+        quality,
+      };
     }
     const embedding = norm(embed(samples, sampleRate));
     const scores = [...enrolled]
@@ -135,7 +147,14 @@ export function createSpeakerId({
     const best = scores[0];
     const second = scores[1]?.score ?? -1;
     const margin = best.score - second;
-    const accepted = best.score >= cosineThreshold && margin >= marginThreshold;
+    if (tooShort) {
+      // The scores are still returned: the turn gate may weigh a short clip
+      // against the owner's last verified turn.
+      quality.gateOk = false;
+      quality.reason = "too_short";
+    }
+    const accepted =
+      !tooShort && best.score >= cosineThreshold && margin >= marginThreshold;
     return {
       bestPerson: best.id,
       personId: accepted ? best.id : "unknown",

@@ -270,7 +270,7 @@ export default function voiceExtension(pi: ExtensionAPI): void {
     }
   }
 
-  function startVoice(_ctx: VoiceContext): void {
+  function startVoice(_ctx: VoiceContext, turnMode?: "manual" | "auto"): void {
     if (child) return;
     if (paths === null) {
       say(
@@ -285,6 +285,7 @@ export default function voiceExtension(pi: ExtensionAPI): void {
       : "node";
     const env: NodeJS.ProcessEnv = { ...process.env };
     if (!env.FISH_VOICE_DIR) env.FISH_VOICE_DIR = paths.dir;
+    if (turnMode) env.FISH_VOICE_TURN_MODE = turnMode;
     if (!env.FISH_API_KEY) {
       try {
         const z = readFileSync(join(HOME, ".zshenv"), "utf8");
@@ -400,6 +401,11 @@ export default function voiceExtension(pi: ExtensionAPI): void {
       if (arg === "stop") {
         if (child) stopVoice("command stop");
         else say("Fish voice is not running.", "info");
+        return;
+      }
+      if (arg === "manual" || arg === "auto") {
+        if (child) stopVoice("command mode switch");
+        startVoice(ctx, arg);
         return;
       }
       if (child) stopVoice("command toggle");

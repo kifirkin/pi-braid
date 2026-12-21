@@ -17,6 +17,7 @@ import { createRequire } from "node:module";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createSpeakerId, pcm24kTo16k } from "./speaker-id.mjs";
+import { createTurnTracker, DEFAULT_VAD, frameDbfs } from "./turn-gate.mjs";
 import { createVoiceMemory } from "./voice-memory.mjs";
 
 const require = createRequire(import.meta.url);
@@ -48,6 +49,27 @@ const SPK_MODEL =
   );
 const SPK_ENABLED = process.env.FISH_VOICE_SPK !== "0";
 const REPLY_PRIORITY = process.env.FISH_VOICE_REPLY_PRIORITY !== "0";
+const TURN_MODE =
+  process.env.FISH_VOICE_TURN_MODE === "auto" ? "auto" : "manual";
+const MANUAL_TURNS = TURN_MODE === "manual";
+const EAGERNESS = process.env.FISH_VOICE_EAGERNESS || "auto";
+const INPUT_FILE = process.env.FISH_VOICE_INPUT_FILE || null;
+const INPUT_SPEED = envNumber("FISH_VOICE_INPUT_SPEED", 1);
+const EXIT_AFTER_TURN = process.env.FISH_VOICE_EXIT_AFTER_TURN === "1";
+const SPK_OVERRIDE = process.env.FISH_VOICE_SPK_OVERRIDE || null;
+const VAD = {
+  dbfs: envNumber("FISH_VOICE_VAD_DBFS", DEFAULT_VAD.dbfs),
+  silenceMs: envNumber("FISH_VOICE_VAD_SILENCE_MS", DEFAULT_VAD.silenceMs),
+  minSpeechMs: envNumber(
+    "FISH_VOICE_VAD_MIN_SPEECH_MS",
+    DEFAULT_VAD.minSpeechMs,
+  ),
+};
+
+function envNumber(name, fallback) {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) ? value : fallback;
+}
 const SPK_PREROLL_BYTES = RATE * 2 * 0.75; // 750 ms before speech_started
 const SPK_MAX_TURN_BYTES = RATE * 2 * 30; // cap one speaker turn sample at 30 s
 
@@ -272,7 +294,18 @@ let capturingTurn = false;
 let currentSpeaker = null;
 let replyHold = false;
 let replyHoldTimer = null;
-let replyFollowupResponsePending = false;
+let followupResponsePending = false;
+let lastFollowupSpoken = false;
+let uncommittedBytes = 0;
+let appendedBytes = 0;
+let heartbeatAppendedBytes = 0;
+let awaitingCommitResponse = false;
+let turnCommitted = false;
+let lastTurnEventAt = Date.now();
+let stallLogged = false;
+const pendingSystemItems = [];
+const relayItemIds = [];
+const seenSystemItems = new Set();
 
 function captureTurnChunk(chunk) {
   if (!speakerId) return;
@@ -340,7 +373,7 @@ function beginReplyHold(id) {
   if (!REPLY_PRIORITY) return;
   if (replyHoldTimer) clearTimeout(replyHoldTimer);
   replyHold = true;
-  replyFollowupResponsePending = false;
+  followupResponsePending = false;
   const preempted = callerSpeaking;
   if (callerSpeaking) callerSpeaking = false;
   capturingTurn = false;
@@ -413,7 +446,7 @@ function sendJson(obj) {
 }
 
 function startPlayer() {
-  if (NO_AUDIO) return null;
+  if (NO_AUDIO || INPUT_FILE) return null;
   if (player && player.exitCode === null && !player.killed) return player;
   player = spawn(PLAYER_BIN, ["1.0"], { stdio: ["pipe", "ignore", "pipe"] });
   player.stderr.on("data", (d) =>
@@ -471,8 +504,89 @@ function trackMic(chunk) {
   }
 }
 
+function sendInput(chunk) {
+  micBuffer = micBuffer.length ? Buffer.concat([micBuffer, chunk]) : chunk;
+  while (micBuffer.length >= CHUNK_BYTES) {
+    const piece = micBuffer.subarray(0, CHUNK_BYTES);
+    micBuffer = micBuffer.subarray(CHUNK_BYTES);
+    const sent = sendJson({
+      type: "input_audio_buffer.append",
+      audio: piece.toString("base64"),
+    });
+    if (sent) {
+      appendedBytes += piece.length;
+      uncommittedBytes += piece.length;
+    }
+  }
+}
+
+/** In automatic mode the model alone ends a turn; record when speech-level
+ *  audio keeps flowing with no turn event, which is the stall the owner hears. */
+function noteSpeechLevel(chunk) {
+  if (MANUAL_TURNS) return;
+  if (frameDbfs(chunk) < -35) {
+    stallLogged = false;
+    return;
+  }
+  const since = Date.now() - lastTurnEventAt;
+  if (since < 8000 || stallLogged) return;
+  stallLogged = true;
+  log("vad_stall", {
+    since_turn_event_ms: since,
+    appended_bytes: appendedBytes,
+  });
+}
+
+function onMicChunk(chunk) {
+  trackMic(chunk);
+  const ready =
+    sessionReady && !shuttingDown && ws && ws.readyState === WebSocket.OPEN;
+  const gated = (ECHO_GATE && Date.now() < playbackMuteUntil) || replyHold;
+  if (MANUAL_TURNS) {
+    if (!ready || replyHold) turnTracker.drop();
+    else for (const event of turnTracker.push(chunk)) handleTurnEvent(event);
+  } else {
+    captureTurnChunk(chunk);
+  }
+  if (!ready) {
+    if (micBuffer.length) micBuffer = Buffer.alloc(0);
+    return;
+  }
+  if (gated) {
+    // Silence, not a gap: the model listens continuously, and dropping the
+    // stream while the agent's own audio plays is not the same as silence.
+    sendInput(Buffer.alloc(chunk.length));
+    return;
+  }
+  sendInput(chunk);
+  noteSpeechLevel(chunk);
+}
+
+function startInputFile() {
+  const pcm = readFileSync(INPUT_FILE);
+  const started = Date.now();
+  let offset = 0;
+  const tick = () => {
+    if (shuttingDown) return;
+    const due = Math.floor(
+      ((Date.now() - started) / 1000) * RATE * 2 * INPUT_SPEED,
+    );
+    while (offset < due) {
+      const piece =
+        offset < pcm.length
+          ? pcm.subarray(offset, Math.min(pcm.length, offset + CHUNK_BYTES))
+          : Buffer.alloc(CHUNK_BYTES);
+      offset += piece.length;
+      onMicChunk(piece);
+      if (shuttingDown) return;
+    }
+  };
+  setInterval(tick, 10);
+  log("input_file_started", { bytes: pcm.length, speed: INPUT_SPEED });
+}
+
 function startMic() {
-  if (NO_AUDIO) return;
+  if (NO_AUDIO || INPUT_FILE) return;
   if (mic && mic.exitCode === null) return;
   const args = [
     "-hide_banner",
@@ -499,32 +613,7 @@ function startMic() {
     if (text && !/AVCaptureDeviceType|NSCamera/.test(text))
       log("mic stderr", text.slice(0, 300));
   });
-  mic.stdout.on("data", (chunk) => {
-    trackMic(chunk);
-    captureTurnChunk(chunk);
-    if ((ECHO_GATE && Date.now() < playbackMuteUntil) || replyHold) {
-      if (micBuffer.length) micBuffer = Buffer.alloc(0);
-      return;
-    }
-    if (
-      !sessionReady ||
-      shuttingDown ||
-      !ws ||
-      ws.readyState !== WebSocket.OPEN
-    )
-      return;
-    micBuffer = micBuffer.length ? Buffer.concat([micBuffer, chunk]) : chunk;
-    while (micBuffer.length >= CHUNK_BYTES) {
-      const piece = micBuffer.subarray(0, CHUNK_BYTES);
-      micBuffer = micBuffer.subarray(CHUNK_BYTES);
-      ws.send(
-        JSON.stringify({
-          type: "input_audio_buffer.append",
-          audio: piece.toString("base64"),
-        }),
-      );
-    }
-  });
+  mic.stdout.on("data", onMicChunk);
   mic.on("error", (err) => {
     log("mic error", { message: String(err) });
     ipc({
@@ -602,6 +691,122 @@ function speakerPayload() {
   };
 }
 
+function speakerFromResult(result) {
+  const matched = result.personId && result.personId !== "unknown";
+  return {
+    bestPerson: result.bestPerson ?? null,
+    personId: matched ? result.personId : "unknown",
+    name: matched ? speakerNames.get(result.personId) || result.personId : null,
+    confidence: result.confidence ?? null,
+    margin: result.margin ?? null,
+    quality: result.quality ?? null,
+  };
+}
+
+function resolveTurnSpeaker(pcm) {
+  if (SPK_OVERRIDE) {
+    const owner = SPK_OVERRIDE === "owner";
+    return {
+      bestPerson: owner ? "owner" : null,
+      personId: owner ? "owner" : "unknown",
+      name: owner ? speakerNames.get("owner") || "owner" : null,
+      confidence: owner ? 0.99 : 0.1,
+      margin: owner ? 0.98 : 0.02,
+      quality: {
+        durSec: +(pcm.length / 2 / RATE).toFixed(2),
+        rmsDb: null,
+        gateOk: true,
+        reason: null,
+      },
+    };
+  }
+  if (!speakerId) return null;
+  try {
+    return speakerFromResult(
+      speakerId.resolve({ samples: pcm24kTo16k(pcm), sampleRate: 16000 }),
+    );
+  } catch (err) {
+    log("speaker_error", { error: String(err?.message ?? err) });
+    return {
+      bestPerson: null,
+      personId: "unknown",
+      name: null,
+      confidence: null,
+      margin: null,
+      quality: { gateOk: false, reason: "speaker_error" },
+    };
+  }
+}
+
+const turnTracker = createTurnTracker({
+  vad: VAD,
+  resolveSpeaker: resolveTurnSpeaker,
+  canCommit: (personId) =>
+    voiceMemory
+      ? voiceMemory.can(personId, "read_status")
+      : personId === "owner",
+});
+
+function handleTurnEvent(event) {
+  if (event.type === "turn_start") {
+    callerSpeaking = true;
+    lastTurnEventAt = Date.now();
+    log("turn_start", { mode: TURN_MODE });
+    return;
+  }
+  callerSpeaking = false;
+  lastTurnEventAt = Date.now();
+  const speaker = event.speaker ?? null;
+  if (event.decision === "commit") {
+    currentSpeaker = speaker ?? {
+      personId: "unknown",
+      name: null,
+      confidence: null,
+      margin: null,
+      quality: { gateOk: true, reason: "gate_open" },
+    };
+    if (activeAudioRid) {
+      log("barge_in", { response_id: activeAudioRid });
+      suppressed.add(activeAudioRid);
+      activeAudioRid = null;
+      flushPlayer();
+    }
+    awaitingCommitResponse = true;
+    if (!sendJson({ type: "input_audio_buffer.commit" })) {
+      awaitingCommitResponse = false;
+      log("turn_commit_skipped", { reason: "socket_not_ready" });
+      return;
+    }
+    log("turn_commit", {
+      speech_ms: event.speechMs,
+      reason: event.reason,
+      person_id: currentSpeaker.personId,
+      confidence: currentSpeaker.confidence,
+    });
+    return;
+  }
+  currentSpeaker = null;
+  if (uncommittedBytes > 0) {
+    sendJson({ type: "input_audio_buffer.clear" });
+    uncommittedBytes = 0;
+  }
+  log("turn_cleared", {
+    speech_ms: event.speechMs,
+    reason: event.reason,
+    person_id: speaker?.personId ?? null,
+    confidence: speaker?.confidence ?? null,
+  });
+}
+
+function deleteRelayItems() {
+  while (relayItemIds.length > 0) {
+    const itemId = relayItemIds.shift();
+    sendJson({ type: "conversation.item.delete", item_id: itemId });
+    log("relay_item_deleted", { item_id: itemId });
+  }
+  pendingSystemItems.length = 0;
+}
+
 function handleAnswer(message) {
   pendingAskIds.delete(message.id);
   const text =
@@ -662,6 +867,7 @@ function flushFollowups() {
   const batch = followups.splice(0, followups.length);
   let lastAnswer = null;
   for (const item of batch) {
+    pendingSystemItems.push(item.kind);
     if (item.kind === "notice") {
       sendJson({
         type: "conversation.item.create",
@@ -699,7 +905,7 @@ function flushFollowups() {
       lastAnswer.text
     : "Status note from Braid: it is still working on the answer, which will arrive shortly. Tell the caller this briefly in their language; do not invent details and do not call any tool.";
   awaitingFollowup = true;
-  if (lastAnswer && replyHold) replyFollowupResponsePending = true;
+  followupResponsePending = true;
   sendJson({
     type: "response.create",
     response: { instructions: instruction },
@@ -786,12 +992,14 @@ function sendSessionUpdate() {
       audio: {
         input: {
           format: { type: "audio/pcm", rate: RATE },
-          turn_detection: {
-            type: "semantic_vad",
-            eagerness: "auto",
-            create_response: true,
-            interrupt_response: true,
-          },
+          turn_detection: MANUAL_TURNS
+            ? null
+            : {
+                type: "semantic_vad",
+                eagerness: EAGERNESS,
+                create_response: true,
+                interrupt_response: true,
+              },
           transcription: {},
         },
         output: { format: { type: "audio/pcm", rate: RATE } },
@@ -914,6 +1122,10 @@ function handleEvent(raw) {
     }
     flushFollowups();
   } else if (type === "input_audio_buffer.speech_started") {
+    if (MANUAL_TURNS) {
+      log("server_speech_event_ignored", { type });
+      return;
+    }
     if (replyHold) {
       log("speech_ignored_during_reply", {
         audio_start_ms: event.audio_start_ms ?? null,
@@ -921,6 +1133,7 @@ function handleEvent(raw) {
       return;
     }
     callerSpeaking = true;
+    lastTurnEventAt = Date.now();
     startTurnCapture();
     if (activeAudioRid) {
       log("barge_in", { response_id: activeAudioRid });
@@ -930,7 +1143,12 @@ function handleEvent(raw) {
     log("speech_started", { audio_start_ms: event.audio_start_ms ?? null });
     flushPlayer();
   } else if (type === "input_audio_buffer.speech_stopped") {
+    if (MANUAL_TURNS) {
+      log("server_speech_event_ignored", { type });
+      return;
+    }
     callerSpeaking = false;
+    lastTurnEventAt = Date.now();
     finishTurnCapture();
     log("speech_stopped", {
       audio_end_ms: event.audio_end_ms ?? null,
@@ -938,7 +1156,47 @@ function handleEvent(raw) {
     });
     flushFollowups();
   } else if (type === "input_audio_buffer.committed") {
-    log("turn_committed", { item_id: event.item_id ?? null });
+    uncommittedBytes = 0;
+    lastTurnEventAt = Date.now();
+    log("turn_committed", {
+      item_id: event.item_id ?? null,
+      manual: MANUAL_TURNS,
+    });
+    if (MANUAL_TURNS) {
+      const itemId = event.item_id ?? `t_${Date.now()}`;
+      const previousItem = lastCaller?.itemId ?? null;
+      lastCaller = { itemId, text: "" };
+      if (pendingAskIds.size > 0 && itemId !== previousItem) {
+        askedForItemId = itemId;
+      }
+      turnCommitted = true;
+      if (awaitingCommitResponse) {
+        awaitingCommitResponse = false;
+        sendJson({ type: "response.create" });
+        log("turn_response_requested", { item_id: itemId });
+      }
+    }
+  } else if (type === "input_audio_buffer.cleared") {
+    uncommittedBytes = 0;
+    log("turn_buffer_cleared");
+  } else if (
+    type === "conversation.item.added" ||
+    type === "conversation.item.done"
+  ) {
+    const item = event.item ?? {};
+    if (
+      item.role === "system" &&
+      typeof item.id === "string" &&
+      pendingSystemItems.length > 0 &&
+      !seenSystemItems.has(item.id)
+    ) {
+      seenSystemItems.add(item.id);
+      relayItemIds.push(item.id);
+      pendingSystemItems.shift();
+      if (!followupResponsePending && !responseActive && lastFollowupSpoken) {
+        deleteRelayItems();
+      }
+    }
   } else if (type === "conversation.item.input_audio_transcription.completed") {
     const text = String(event.transcript ?? "").trim();
     if (text) {
@@ -1021,11 +1279,26 @@ function handleEvent(raw) {
         text: spoken.trim().slice(0, 500),
       });
     }
-    const releaseAfterReply = replyFollowupResponsePending;
-    replyFollowupResponsePending = false;
+    const releaseAfterReply = followupResponsePending;
+    followupResponsePending = false;
+    lastFollowupSpoken = Boolean(spoken.trim());
     responseActive = false;
     awaitingFollowup = false;
-    if (releaseAfterReply && replyHold) scheduleReplyRelease();
+    if (releaseAfterReply) {
+      // A relayed item stays in the conversation only while it has not been
+      // spoken: a cancelled relay is picked up by the next response, a spoken
+      // one must not be relayed a second time.
+      if (lastFollowupSpoken) deleteRelayItems();
+      if (replyHold) scheduleReplyRelease();
+    }
+    if (
+      MANUAL_TURNS &&
+      EXIT_AFTER_TURN &&
+      turnCommitted &&
+      response.status === "completed"
+    ) {
+      shutdown("probe_done");
+    }
     if (followupRetryTimer) {
       clearTimeout(followupRetryTimer);
       followupRetryTimer = null;
@@ -1095,7 +1368,15 @@ function connect() {
   awaitingFollowup = false;
   callerSpeaking = false;
   replyHold = false;
-  replyFollowupResponsePending = false;
+  followupResponsePending = false;
+  lastFollowupSpoken = false;
+  awaitingCommitResponse = false;
+  turnCommitted = false;
+  uncommittedBytes = 0;
+  turnTracker.drop();
+  pendingSystemItems.length = 0;
+  relayItemIds.length = 0;
+  seenSystemItems.clear();
   if (replyHoldTimer) {
     clearTimeout(replyHoldTimer);
     replyHoldTimer = null;
@@ -1203,7 +1484,7 @@ function shutdown(reason) {
   if (followupRetryTimer) clearTimeout(followupRetryTimer);
   if (replyHoldTimer) clearTimeout(replyHoldTimer);
   replyHold = false;
-  replyFollowupResponsePending = false;
+  followupResponsePending = false;
   capturingTurn = false;
   turnPcm = null;
   pendingAskIds.clear();
@@ -1249,16 +1530,20 @@ process.on("SIGINT", () => shutdown("sigint"));
 process.on("SIGHUP", () => shutdown("sighup"));
 
 initSpeakerId();
-if (!NO_AUDIO) {
+if (INPUT_FILE) {
+  startInputFile();
+} else if (!NO_AUDIO) {
   startPlayer();
   startMic();
 }
 connect();
 log("started", {
   url: FISH_URL,
-  mic: MIC_DEVICE,
+  mic: INPUT_FILE ?? MIC_DEVICE,
   speaker_id: speakerStatus,
   reply_priority: REPLY_PRIORITY,
+  turn_mode: TURN_MODE,
+  vad: MANUAL_TURNS ? VAD : null,
 });
 setInterval(() => {
   log("heartbeat", {
@@ -1268,7 +1553,12 @@ setInterval(() => {
     caller_speaking: callerSpeaking,
     reply_hold: replyHold,
     speaker_available: speakerStatus.available,
+    turn_mode: TURN_MODE,
+    appended_bytes: appendedBytes - heartbeatAppendedBytes,
+    uncommitted_bytes: uncommittedBytes,
+    since_turn_event_ms: Date.now() - lastTurnEventAt,
   });
+  heartbeatAppendedBytes = appendedBytes;
 }, 15000).unref?.();
 
 // A half-open socket keeps readyState OPEN while nothing reaches the server:
