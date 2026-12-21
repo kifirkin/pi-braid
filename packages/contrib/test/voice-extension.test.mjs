@@ -28,8 +28,8 @@ writeFileSync(
 import fs from "node:fs";
 import readline from "node:readline";
 const out = process.env.FAKE_CHILD_OUT;
-const emitAsk = (id, request) => process.stdout.write(JSON.stringify({ type: "ask", id, request, context: "Caller: привет\\nVoice: Привет!" }) + "\\n");
-setTimeout(() => emitAsk("call_x", "что происходит"), 60);
+const emitAsk = (id, request, speaker) => process.stdout.write(JSON.stringify({ type: "ask", id, request, context: "Caller: привет\\nVoice: Привет!", ...(speaker ? { speaker } : {}) }) + "\\n");
+setTimeout(() => emitAsk("call_x", "что происходит", { personId: "owner", name: "Алексей", confidence: 0.97, margin: 0.94, quality: { durSec: 2.1, rmsDb: -18, gateOk: true, reason: null } }), 60);
 const nextAsk = { call_x: ["call_y", "второй вопрос"], call_y: ["call_z", "третий вопрос"] };
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   fs.appendFileSync(out, line + "\\n");
@@ -146,7 +146,7 @@ test("voice extension bridge: context, arming, mid-work resolve, answer delivery
     assert.equal(first.opts.deliverAs, "steer");
     assert.match(
       first.text,
-      /Voice message from the owner \(spoken through Fish Realtime\)/,
+      /Voice message from Алексей \(owner — voice signature matched, confidence 0\.97, margin 0\.94; spoken through Fish Realtime\):/,
     );
     assert.match(first.text, /что происходит/);
     assert.match(first.text, /Recent voice conversation \(for context\):/);

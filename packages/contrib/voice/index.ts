@@ -12,11 +12,13 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createLogger } from "../logger.js";
 import { readToggleVerdict } from "../module-toggle.js";
 import { braidDir } from "../state-paths.js";
+import { formatVoiceRequest, isVoiceRequest } from "./format.js";
 import type {
   ChildCommand,
   ChildMessage,
   NotifyLevel,
   PendingAsk,
+  SpeakerInfo,
   VoiceContext,
   VoicePaths,
 } from "./types.js";
@@ -79,7 +81,12 @@ export default function voiceExtension(pi: ExtensionAPI): void {
   let notify: ((text: string, level: NotifyLevel) => void) | null = null;
   let pending: PendingAsk | null = null;
   let lastAssistantText = "";
-  let queue: Array<{ id: string; request: string; context?: string }> = [];
+  let queue: Array<{
+    id: string;
+    request: string;
+    context?: string;
+    speaker?: SpeakerInfo;
+  }> = [];
   let stoppedByOwner = false;
 
   function blog(kind: string, data?: unknown): void {
@@ -108,28 +115,6 @@ export default function voiceExtension(pi: ExtensionAPI): void {
     } catch {
       return false;
     }
-  }
-
-  function formatVoiceRequest(
-    request: string,
-    context: string | undefined,
-  ): string {
-    const lines = [
-      "Voice message from the owner (spoken through Fish Realtime):",
-      "",
-      request,
-      "",
-    ];
-    const history = String(context ?? "").trim();
-    if (history)
-      lines.push("Recent voice conversation (for context):", history, "");
-    lines.push(
-      "Reply for speech: concise plain text, no markdown, no code blocks, no URLs unless asked.",
-    );
-    lines.push(
-      "Answer in your very next message: start it with the short spoken reply (1-3 sentences), even if you will keep working with tools afterwards. Never reply with tool calls only.",
-    );
-    return lines.join("\n");
   }
 
   function clearance(entry: PendingAsk | null): void {
@@ -189,6 +174,7 @@ export default function voiceExtension(pi: ExtensionAPI): void {
     id: string;
     request: string;
     context?: string;
+    speaker?: SpeakerInfo;
   }): void {
     const entry: PendingAsk = {
       id: message.id,
@@ -204,6 +190,13 @@ export default function voiceExtension(pi: ExtensionAPI): void {
       id: message.id,
       hasContext: Boolean(message.context),
       queued: queue.length,
+      speaker: message.speaker
+        ? {
+            personId: message.speaker.personId,
+            name: message.speaker.name ?? null,
+            confidence: message.speaker.confidence ?? null,
+          }
+        : null,
     });
     entry.timer = setTimeout(() => {
       if (pending === entry)
@@ -213,9 +206,12 @@ export default function voiceExtension(pi: ExtensionAPI): void {
     }, 600000);
     entry.progressTimer = scheduleProgress(entry, progressMs);
     try {
-      pi.sendUserMessage(formatVoiceRequest(message.request, message.context), {
-        deliverAs: "steer",
-      });
+      pi.sendUserMessage(
+        formatVoiceRequest(message.request, message.context, message.speaker),
+        {
+          deliverAs: "steer",
+        },
+      );
       say("Voice question sent to Braid.", "info");
     } catch (err) {
       const text = `Braid could not accept the request: ${err instanceof Error ? err.message : String(err)}`;
@@ -238,8 +234,13 @@ export default function voiceExtension(pi: ExtensionAPI): void {
     id: string;
     request: string;
     context?: string;
+    speaker?: SpeakerInfo;
   }): void {
-    blog("ask_in", { id: message.id, pending: pending?.id ?? null });
+    blog("ask_in", {
+      id: message.id,
+      pending: pending?.id ?? null,
+      speakerPersonId: message.speaker?.personId ?? null,
+    });
     if (pending) queue.push(message);
     else dispatchAsk(message);
   }
@@ -417,12 +418,7 @@ export default function voiceExtension(pi: ExtensionAPI): void {
     if (!pending) return;
     if (event.message?.role === "user") {
       const content = assistantText(event.message);
-      if (
-        content.includes(
-          "Voice message from the owner (spoken through Fish Realtime):",
-        ) &&
-        !pending.armed
-      ) {
+      if (isVoiceRequest(content) && !pending.armed) {
         pending.armed = true;
         blog("user_msg_armed", { id: pending.id });
       }

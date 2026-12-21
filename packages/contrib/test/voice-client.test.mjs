@@ -655,3 +655,153 @@ test("voice client ignores a late Fish session when stop arrives while connectin
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("voice client reply priority: answer holds the mic and ignores caller speech until the follow-up finishes", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "voice-reply-priority-"));
+  const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+  await new Promise((resolve) => wss.once("listening", resolve));
+  const port = wss.address().port;
+  const serverSeen = [];
+  const sockets = [];
+  wss.on("connection", (sock) => {
+    sockets.push(sock);
+    sock.on("message", (raw) => {
+      const event = JSON.parse(raw.toString());
+      serverSeen.push(event);
+      if (event.type === "session.update") {
+        sock.send(
+          JSON.stringify({
+            type: "session.created",
+            session: { id: "s_prio" },
+          }),
+        );
+        sock.send(
+          JSON.stringify({
+            type: "session.updated",
+            session: {
+              tools: [],
+              fish: {},
+              audio: {
+                input: {
+                  turn_detection: event.session.audio.input.turn_detection,
+                  transcription: {},
+                },
+              },
+            },
+          }),
+        );
+      }
+    });
+  });
+
+  let child = null;
+  try {
+    child = spawn(process.execPath, [CLIENT], {
+      env: {
+        ...process.env,
+        FISH_VOICE_DIR: tmp,
+        FISH_VOICE_URL: `ws://127.0.0.1:${port}/v1/realtime?model=realtime-1-mini`,
+        FISH_VOICE_NO_AUDIO: "1",
+        FISH_API_KEY: "test-key",
+        FISH_VOICE_LOG: join(tmp, "fish-voice.log"),
+        FISH_VOICE_TRANSCRIPT: join(tmp, "transcript.jsonl"),
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.on("data", (d) => (stderr += d.toString()));
+    const logFile = join(tmp, "fish-voice.log");
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    function readLog() {
+      try {
+        return readFileSync(logFile, "utf8");
+      } catch {
+        return "";
+      }
+    }
+    async function waitFor(fn, what, timeoutMs = 6000) {
+      const start = Date.now();
+      while (Date.now() - start < timeoutMs) {
+        if (fn()) return;
+        await sleep(25);
+      }
+      throw new Error(
+        `timeout waiting for ${what}\nstderr: ${stderr}\nlog:\n${readLog()}`,
+      );
+    }
+
+    await waitFor(() => sockets.length === 1, "connection");
+    await waitFor(() => readLog().includes("session_updated"), "session ready");
+    assert.equal(sockets.length, 1);
+
+    child.stdin.write(
+      JSON.stringify({ type: "answer", id: "call_1", text: "Готово" }) + "\n",
+    );
+    await waitFor(
+      () => serverSeen.some((e) => e.type === "response.create"),
+      "followup response.create",
+    );
+    await waitFor(
+      () =>
+        readLog().includes('"kind":"reply_priority_hold"') ||
+        readLog().includes("reply_priority_hold"),
+      "reply hold",
+    );
+    assert.match(readLog(), /reply_priority_hold/);
+
+    sockets[0].send(
+      JSON.stringify({
+        type: "input_audio_buffer.speech_started",
+        audio_start_ms: 10,
+      }),
+    );
+    await waitFor(
+      () => readLog().includes("speech_ignored_during_reply"),
+      "ignored caller speech",
+    );
+    assert.doesNotMatch(readLog(), /barge_in/);
+
+    sockets[0].send(
+      JSON.stringify({ type: "response.created", response: { id: "r_fu" } }),
+    );
+    sockets[0].send(
+      JSON.stringify({
+        type: "response.output_audio_transcript.done",
+        response_id: "r_fu",
+        transcript: "Готово",
+      }),
+    );
+    sockets[0].send(
+      JSON.stringify({
+        type: "response.done",
+        response: { id: "r_fu", status: "completed", output: [] },
+      }),
+    );
+    await waitFor(
+      () => readLog().includes("reply_priority_release"),
+      "reply release",
+      3000,
+    );
+
+    const log = readLog();
+    const holdAt = log.indexOf("reply_priority_hold");
+    const ignoredAt = log.indexOf("speech_ignored_during_reply");
+    const releaseAt = log.indexOf("reply_priority_release");
+    assert.ok(holdAt >= 0 && holdAt < ignoredAt && ignoredAt < releaseAt, log);
+  } finally {
+    try {
+      child?.kill("SIGKILL");
+    } catch {
+      /* already exited */
+    }
+    for (const sock of sockets) {
+      try {
+        sock.terminate();
+      } catch {
+        /* closed */
+      }
+    }
+    wss.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

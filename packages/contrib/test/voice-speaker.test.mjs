@@ -1,0 +1,144 @@
+// Speaker-id matching and voice-memory replay, driven with a deterministic
+// fake sherpa addon (the real native addon is optional and not a test dep).
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createSpeakerId, pcm24kTo16k } from "../voice/speaker-id.mjs";
+import {
+  CAPABILITIES,
+  createVoiceMemory,
+  OWNER_ID,
+} from "../voice/voice-memory.mjs";
+
+function fakeSherpa() {
+  class SpeakerEmbeddingExtractor {
+    constructor(config) {
+      if (!config?.model) throw new Error("model required");
+      this.dim = 4;
+    }
+    createStream() {
+      return {
+        samples: null,
+        acceptWaveform({ samples, sampleRate }) {
+          if (sampleRate !== 16000) throw new Error("expected 16 kHz");
+          this.samples = samples;
+        },
+      };
+    }
+    compute(stream) {
+      const first = stream.samples?.[0] ?? 0;
+      if (first > 0.5) return Float32Array.from([1, 0, 0, 0]);
+      if (first < -0.5) return Float32Array.from([0, 1, 0, 0]);
+      return Float32Array.from([0.7, 0.7, 0, 0]);
+    }
+  }
+  return { SpeakerEmbeddingExtractor };
+}
+
+function constantClip(seconds, amplitude) {
+  const samples = new Float32Array(Math.round(16000 * seconds));
+  samples.fill(amplitude);
+  return { samples, sampleRate: 16000 };
+}
+
+test("pcm24kTo16k converts 24 kHz s16le to 16 kHz floats and preserves duration", () => {
+  const samples24 = 24000 * 2;
+  const buffer = Buffer.alloc(samples24 * 2);
+  for (let i = 0; i < samples24; i++) {
+    buffer.writeInt16LE(Math.round(16384 * Math.sin(i / 20)), i * 2);
+  }
+  const converted = pcm24kTo16k(buffer);
+  assert.equal(converted.length, 32000);
+  assert.ok(converted.every((value) => Math.abs(value) <= 0.5));
+});
+
+test("speaker-id matches enrolled centroids and gates short/quiet turns", () => {
+  const speaker = createSpeakerId({
+    sherpa: fakeSherpa(),
+    model: "fake.onnx",
+    minDurationSec: 1.5,
+    minRmsDb: -45,
+  });
+  assert.equal(speaker.dim, 4);
+  const loaded = speaker.loadCentroids({
+    owner: { centroid: [1, 0, 0, 0] },
+    guest: { centroid: [0, 1, 0, 0] },
+  });
+  assert.deepEqual(loaded.sort(), ["guest", "owner"]);
+
+  const ownerTurn = speaker.resolve({ samples: constantClip(2, 0.8).samples });
+  assert.equal(ownerTurn.personId, "owner");
+  assert.equal(ownerTurn.confidence, 1);
+  assert.equal(ownerTurn.margin, 1);
+
+  const guestTurn = speaker.resolve({ samples: constantClip(2, -0.8).samples });
+  assert.equal(guestTurn.personId, "guest");
+
+  const ambiguous = speaker.resolve({ samples: constantClip(2, 0.1).samples });
+  assert.equal(ambiguous.personId, "unknown");
+
+  const short = speaker.resolve({ samples: constantClip(0.5, 0.8).samples });
+  assert.equal(short.personId, "unknown");
+  assert.equal(short.quality.reason, "too_short");
+
+  const quiet = speaker.resolve({ samples: constantClip(2, 0.001).samples });
+  assert.equal(quiet.personId, "unknown");
+  assert.equal(quiet.quality.reason, "too_quiet");
+});
+
+test("speaker-id can enroll a person from several clips", () => {
+  const speaker = createSpeakerId({
+    sherpa: fakeSherpa(),
+    model: "fake.onnx",
+  });
+  const result = speaker.enroll("owner", [
+    constantClip(2, 0.8),
+    constantClip(2, 0.9),
+  ]);
+  assert.equal(result.clipCount, 2);
+  assert.deepEqual(speaker.listPeople(), ["owner"]);
+  const turn = speaker.resolve({ samples: constantClip(2, 0.85).samples });
+  assert.equal(turn.personId, "owner");
+});
+
+test("voice memory replays enrollments, permissions, notes and episodes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "voice-memory-"));
+  try {
+    const memory = createVoiceMemory(dir);
+    memory.enrollPerson("owner", "Алексей", [1, 0, 0, 0]);
+    memory.addAlias("owner", "@kifir");
+    memory.enrollPerson("guest", "Вася", [0, 1, 0, 0]);
+
+    const people = memory.people();
+    assert.equal(people.owner.name, "Алексей");
+    assert.deepEqual(people.owner.aliases, ["@kifir"]);
+
+    assert.deepEqual(memory.permissionsFor(OWNER_ID), CAPABILITIES);
+    assert.equal(memory.can("guest", "act"), false);
+    memory.grant("guest", "read_status");
+    assert.equal(memory.can("guest", "read_status"), true);
+    memory.grant("guest", "act", {
+      expiresAt: "2099-01-01T00:00:00.000Z",
+    });
+    assert.equal(memory.can("guest", "act"), true);
+    memory.revoke("guest", "act");
+    assert.equal(memory.can("guest", "act"), false);
+    assert.equal(memory.can("guest", "read_status"), true);
+
+    memory.addNote("owner prefers Russian", { speaker: "owner" });
+    memory.appendEpisode({
+      speakersSeen: ["owner"],
+      asks: ["status"],
+      outcomes: ["answered"],
+    });
+    assert.equal(memory.listNotes().length, 1);
+    assert.equal(memory.listEpisodes().length, 1);
+
+    memory.forgetPerson("guest");
+    assert.equal(memory.people().guest, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

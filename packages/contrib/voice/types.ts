@@ -13,6 +13,21 @@ export interface VoicePaths {
   bridgeLog: string;
 }
 
+export interface SpeakerQuality {
+  durSec?: number;
+  rmsDb?: number | null;
+  gateOk?: boolean;
+  reason?: string | null;
+}
+
+export interface SpeakerInfo {
+  personId: string;
+  name?: string | null;
+  confidence?: number | null;
+  margin?: number | null;
+  quality?: SpeakerQuality | null;
+}
+
 export interface PendingAsk {
   id: string;
   request: string;
@@ -23,7 +38,13 @@ export interface PendingAsk {
 }
 
 export type ChildMessage =
-  | { type: "ask"; id: string; request: string; context?: string }
+  | {
+      type: "ask";
+      id: string;
+      request: string;
+      context?: string;
+      speaker?: SpeakerInfo;
+    }
   | { type: "stop_requested" }
   | { type: "fatal"; message: string }
   | { type: "closed"; code?: number | string; reason?: string };
