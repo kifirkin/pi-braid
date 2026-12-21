@@ -1,10 +1,12 @@
 {
   "name": "pi-braid-providers",
-  "version": "1.1.6",
+  "version": "1.1.7",
   "description": "Key rotation, provider failover, and route health for the pi coding agent, so one dead key or provider does not end the session.",
   "type": "module",
   "files": [
     "*.ts",
+    "key-ring/",
+    "outage-watch/",
     "README.md",
     "LICENSE",
     "build-info.json"
