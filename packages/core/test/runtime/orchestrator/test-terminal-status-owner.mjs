@@ -25,6 +25,10 @@
  * rejection alone would also be produced by a typo in the status name, so the
  * row's stored status is read back and must be unchanged.
  *
+ * The in-process closes run as the seat: each close removes BRAID_SESSION_ROLE
+ * for the call and restores it afterwards, pinning both the refusal with the
+ * marker set and the stamped close without it.
+ *
  * Hermetic: HOME is redirected to a temp dir BEFORE the dist imports.
  *
  * Run: node test/runtime/orchestrator/test-terminal-status-owner.mjs (after npm run build)
@@ -86,6 +90,41 @@ async function register(project, workerId, extra = {}) {
     ...extra,
   });
   return JSON.parse(toolText(result));
+}
+
+/**
+ * Run with BRAID_SESSION_ROLE set to `value` (undefined removes it), restoring
+ * whatever the process had afterwards.
+ */
+async function withSessionRole(value, run) {
+  const previous = process.env.BRAID_SESSION_ROLE;
+  if (value === undefined) delete process.env.BRAID_SESSION_ROLE;
+  else process.env.BRAID_SESSION_ROLE = value;
+  try {
+    return await run();
+  } finally {
+    if (previous === undefined) delete process.env.BRAID_SESSION_ROLE;
+    else process.env.BRAID_SESSION_ROLE = previous;
+  }
+}
+
+/**
+ * A close the seat performs: refused while the role marker is set, then
+ * accepted and stamped once the marker is removed. The refusal half is the
+ * control that production's own rule still stands.
+ */
+async function seatClose(project, workerId, seat) {
+  const params = { action: "close-worker", workerId, outcome: "closed", cwd: project };
+  await withSessionRole("worker", async () => {
+    await assert.rejects(
+      () => runTool(params, contextFor(seat)),
+      /may not close its own row - the caller runs with the worker role marker/,
+    );
+  });
+  assert.equal(readWorkers(project).workers[workerId].closedAt, null, "a refused close leaves the row live");
+  const closed = await withSessionRole(undefined, () => runTool(params, contextFor(seat)));
+  assert.equal(readWorkers(project).workers[workerId].closedAt !== null, true, toolText(closed));
+  return closed;
 }
 
 /** Run an update that must be refused; the row's status is named on failure. */
@@ -159,15 +198,7 @@ test("close-worker writes closed with a stamp, and the merge recorder writes mer
   writeFileSync(seat, "", "utf-8");
 
   await register(project, "w-closed-by-owner");
-  const closed = await runTool(
-    {
-      action: "close-worker",
-      workerId: "w-closed-by-owner",
-      outcome: "closed",
-      cwd: project,
-    },
-    contextFor(seat),
-  );
+  const closed = await seatClose(project, "w-closed-by-owner", seat);
   const sealed = readWorkers(project).workers["w-closed-by-owner"];
   assert.equal(sealed.status, "closed", toolText(closed));
   assert.match(String(sealed.closedAt), /^\d{4}-\d{2}-\d{2}T/, "the close stamps closedAt");
@@ -198,10 +229,7 @@ test("a closed row still refuses any status patch as terminal", async () => {
   const seat = join(FAKE_HOME, "seat-session-2.jsonl");
   writeFileSync(seat, "", "utf-8");
   await register(project, "w-already-closed");
-  await runTool(
-    { action: "close-worker", workerId: "w-already-closed", outcome: "closed", cwd: project },
-    contextFor(seat),
-  );
+  await seatClose(project, "w-already-closed", seat);
 
   await assert.rejects(
     () =>

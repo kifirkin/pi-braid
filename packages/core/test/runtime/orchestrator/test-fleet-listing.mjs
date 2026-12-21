@@ -22,6 +22,10 @@
  * 5. `includeClosed` and `includeStats` compose with the mode: both read the
  *    fleet rather than one registry.
  *
+ * The in-process close runs as the seat: each close removes BRAID_SESSION_ROLE
+ * for the call and restores it afterwards, pinning both the refusal with the
+ * marker set and the stamped close without it.
+ *
  * Hermetic: HOME is redirected to a temp dir BEFORE the dist imports, and every
  * project registry in the run lives under it.
  *
@@ -89,6 +93,22 @@ function contextFor(sessionFile) {
 /** The row lines of one worker id, as the listing prints them. */
 function rowLines(text, workerId) {
   return text.split("\n").filter((line) => line.startsWith(`  ${workerId}  `));
+}
+
+/**
+ * Run with BRAID_SESSION_ROLE set to `value` (undefined removes it), restoring
+ * whatever the process had afterwards.
+ */
+async function withSessionRole(value, run) {
+  const previous = process.env.BRAID_SESSION_ROLE;
+  if (value === undefined) delete process.env.BRAID_SESSION_ROLE;
+  else process.env.BRAID_SESSION_ROLE = value;
+  try {
+    return await run();
+  } finally {
+    if (previous === undefined) delete process.env.BRAID_SESSION_ROLE;
+    else process.env.BRAID_SESSION_ROLE = previous;
+  }
 }
 
 // ── 1. a row the caller's own registry does not hold ────────────────────────
@@ -243,16 +263,32 @@ test("includeClosed and includeStats read the fleet, not one registry", async ()
 
   await register(project, "w-finished", { outputFile: join(project, "out.md") });
   await register(other, "w-elsewhere");
-  const closed = await runTool(
-    {
-      action: "close-worker",
-      workerId: "w-finished",
-      outcome: "closed",
-      cwd: project,
-    },
-    contextFor(seat),
+  const closeParams = {
+    action: "close-worker",
+    workerId: "w-finished",
+    outcome: "closed",
+    cwd: project,
+  };
+
+  // With the launch-time role marker set, production refuses the close as the
+  // worker's own and writes nothing.
+  const roleBefore = process.env.BRAID_SESSION_ROLE;
+  await withSessionRole("worker", async () => {
+    await assert.rejects(
+      () => runTool(closeParams, contextFor(seat)),
+      /may not close its own row - the caller runs with the worker role marker/,
+    );
+  });
+  assert.equal(
+    readWorkers(project).workers["w-finished"].closedAt,
+    null,
+    "a refused close leaves the row live",
   );
+
+  // The same close without the marker is a seat close, and it stamps the row.
+  const closed = await withSessionRole(undefined, () => runTool(closeParams, contextFor(seat)));
   assert.equal(readWorkers(project).workers["w-finished"].closedAt !== null, true, toolText(closed));
+  assert.equal(process.env.BRAID_SESSION_ROLE, roleBefore, "the marker is restored");
 
   const live = toolText(await runTool({ action: "list-workers", cwd: project, fleet: true }));
   assert.doesNotMatch(live, /w-finished/, `a closed row needs includeClosed\n${live}`);
