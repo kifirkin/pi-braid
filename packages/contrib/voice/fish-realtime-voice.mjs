@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { createRequire } from "node:module";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import { decide as systemOneDecide, loadSystemOneConfig } from "./jev.mjs";
+import { createObserver } from "./observe.mjs";
 import { createSpeakerId, pcm24kTo16k } from "./speaker-id.mjs";
 import { createTurnTracker, DEFAULT_VAD, frameDbfs } from "./turn-gate.mjs";
 import { createVoiceMemory } from "./voice-memory.mjs";
@@ -70,6 +72,56 @@ function envNumber(name, fallback) {
   const value = Number(process.env[name]);
   return Number.isFinite(value) ? value : fallback;
 }
+
+const CLIENT_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(
+      readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    );
+    return `pi-braid-contrib@${pkg.version ?? "unknown"}`;
+  } catch {
+    return "pi-braid-contrib@unknown";
+  }
+})();
+const SYSTEMONE = loadSystemOneConfig();
+const observe = createObserver({
+  enabled: process.env.FISH_VOICE_UI !== "off",
+  port: Number(process.env.FISH_VOICE_UI_PORT || 8791),
+});
+const OBSERVE_STARTED_AT = Date.now();
+let connectionState = "connecting";
+let lastStateKey = "";
+
+function stateSnapshot() {
+  return {
+    mode: TURN_MODE,
+    connection: connectionState,
+    replyHold,
+    systemOne: SYSTEMONE.mode,
+    version: CLIENT_VERSION,
+  };
+}
+
+function emitState(force = false) {
+  const snapshot = stateSnapshot();
+  const key = JSON.stringify(snapshot);
+  if (!force && key === lastStateKey) return;
+  lastStateKey = key;
+  observe.emit("state", snapshot);
+}
+
+function logLevel(kind) {
+  const k = String(kind);
+  if (/error|fatal|fail|refused|unavailable|(^|\s)exit/.test(k)) return "error";
+  if (
+    /stall|timeout|stale|suppress|ignored|unacknowledged|skipped|reconnect|cleared|dropped|cancelled/.test(
+      k,
+    )
+  )
+    return "warn";
+  return "info";
+}
+
 const SPK_PREROLL_BYTES = RATE * 2 * 0.75; // 750 ms before speech_started
 const SPK_MAX_TURN_BYTES = RATE * 2 * 30; // cap one speaker turn sample at 30 s
 
@@ -106,6 +158,16 @@ function log(kind, data) {
   try {
     appendFileSync(LOG_FILE, line);
   } catch {}
+  observe.emit("log", {
+    level: logLevel(kind),
+    event: kind,
+    data:
+      data && typeof data === "object"
+        ? data
+        : data === undefined
+          ? {}
+          : { value: data },
+  });
 }
 
 function loadKey() {
@@ -367,6 +429,14 @@ function finishTurnCapture() {
     margin: currentSpeaker.margin,
     quality: currentSpeaker.quality,
   });
+  observe.emit("speaker", {
+    personId: currentSpeaker.personId ?? null,
+    name: currentSpeaker.name ?? null,
+    confidence: currentSpeaker.confidence ?? null,
+    margin: currentSpeaker.margin ?? null,
+    gateOk: currentSpeaker.quality?.gateOk ?? false,
+    reason: currentSpeaker.quality?.reason ?? "unknown",
+  });
 }
 
 function beginReplyHold(id) {
@@ -381,11 +451,13 @@ function beginReplyHold(id) {
   preRoll = Buffer.alloc(0);
   currentSpeaker = null;
   log("reply_priority_hold", { id, caller_speech_preempted: preempted });
+  emitState();
   replyHoldTimer = setTimeout(() => {
     replyHoldTimer = null;
     if (!replyHold) return;
     replyHold = false;
     log("reply_priority_timeout", { id });
+    emitState();
   }, 30000);
   replyHoldTimer.unref?.();
 }
@@ -400,6 +472,7 @@ function scheduleReplyRelease() {
     replyHold = false;
     preRoll = Buffer.alloc(0);
     log("reply_priority_release", { waited_ms: waitMs });
+    emitState();
     flushFollowups();
   }, waitMs);
   replyHoldTimer.unref?.();
@@ -424,9 +497,14 @@ const suppressed = new Set();
 const assistantTranscripts = new Map();
 const followups = [];
 const pendingAskIds = new Set();
+const askSentAt = new Map();
+const relayItemMeta = new Map();
 let lastCaller = null;
 let askedForItemId = null;
 let pendingPromiseCheck = null;
+let playbackRid = null;
+let lastSpeechAt = 0;
+let lastTurnSpeechMs = 0;
 const PROMISE_RE =
   /(спрош|спрос|спрашив|уточн|провер|отправл|сделаю запрос|сделать запрос|запрос отправлен|жду ответ|узнаю|попрош|ask_braid|ask braid)/i;
 let micBuffer = Buffer.alloc(0);
@@ -469,6 +547,10 @@ function startPlayer() {
 
 function flushPlayer() {
   playbackMuteUntil = 0;
+  if (playbackRid) {
+    observe.emit("playback", { state: "end", id: playbackRid });
+    playbackRid = null;
+  }
   if (player && player.exitCode === null) {
     try {
       process.kill(player.pid, "SIGUSR1");
@@ -537,8 +619,34 @@ function noteSpeechLevel(chunk) {
   });
 }
 
+function emitAudio(chunk) {
+  let rms = 0;
+  const n = Math.floor(chunk.length / 2);
+  if (n > 0) {
+    let acc = 0;
+    for (let i = 0; i < n; i++) {
+      const v = chunk.readInt16LE(i * 2);
+      acc += v * v;
+    }
+    rms = Math.sqrt(acc / n);
+  }
+  const speech = frameDbfs(chunk) >= VAD.dbfs;
+  const now = Date.now();
+  if (speech) lastSpeechAt = now;
+  observe.emit("audio", {
+    level: Math.round(Math.min(1, Math.max(0, rms / 32768)) * 1000) / 1000,
+    speech,
+    silenceMs: speech
+      ? 0
+      : lastSpeechAt
+        ? now - lastSpeechAt
+        : now - OBSERVE_STARTED_AT,
+  });
+}
+
 function onMicChunk(chunk) {
   trackMic(chunk);
+  emitAudio(chunk);
   const ready =
     sessionReady && !shuttingDown && ws && ws.readyState === WebSocket.OPEN;
   const gated = (ECHO_GATE && Date.now() < playbackMuteUntil) || replyHold;
@@ -752,11 +860,13 @@ function handleTurnEvent(event) {
     callerSpeaking = true;
     lastTurnEventAt = Date.now();
     log("turn_start", { mode: TURN_MODE });
+    observe.emit("turn", { phase: "open", speechMs: 0 });
     return;
   }
   callerSpeaking = false;
   lastTurnEventAt = Date.now();
   const speaker = event.speaker ?? null;
+  lastTurnSpeechMs = event.speechMs ?? 0;
   if (event.decision === "commit") {
     currentSpeaker = speaker ?? {
       personId: "unknown",
@@ -775,6 +885,11 @@ function handleTurnEvent(event) {
     if (!sendJson({ type: "input_audio_buffer.commit" })) {
       awaitingCommitResponse = false;
       log("turn_commit_skipped", { reason: "socket_not_ready" });
+      observe.emit("turn", {
+        phase: "skipped",
+        speechMs: lastTurnSpeechMs,
+        reason: "socket_not_ready",
+      });
       return;
     }
     log("turn_commit", {
@@ -782,6 +897,19 @@ function handleTurnEvent(event) {
       reason: event.reason,
       person_id: currentSpeaker.personId,
       confidence: currentSpeaker.confidence,
+    });
+    observe.emit("turn", {
+      phase: "commit",
+      speechMs: lastTurnSpeechMs,
+      reason: event.reason,
+    });
+    observe.emit("speaker", {
+      personId: currentSpeaker.personId ?? null,
+      name: currentSpeaker.name ?? null,
+      confidence: currentSpeaker.confidence ?? null,
+      margin: currentSpeaker.margin ?? null,
+      gateOk: currentSpeaker.quality?.gateOk ?? true,
+      reason: currentSpeaker.quality?.reason ?? event.reason ?? "unknown",
     });
     return;
   }
@@ -796,11 +924,45 @@ function handleTurnEvent(event) {
     person_id: speaker?.personId ?? null,
     confidence: speaker?.confidence ?? null,
   });
+  observe.emit("turn", {
+    phase: "cleared",
+    speechMs: lastTurnSpeechMs,
+    reason: event.reason,
+  });
+  observe.emit(
+    "speaker",
+    speaker
+      ? {
+          personId: speaker.personId ?? null,
+          name: speaker.name ?? null,
+          confidence: speaker.confidence ?? null,
+          margin: speaker.margin ?? null,
+          gateOk: speaker.quality?.gateOk ?? false,
+          reason: speaker.quality?.reason ?? event.reason ?? "unknown",
+        }
+      : {
+          personId: null,
+          name: null,
+          confidence: null,
+          margin: null,
+          gateOk: false,
+          reason: event.reason ?? "cleared",
+        },
+  );
 }
 
 function deleteRelayItems() {
   while (relayItemIds.length > 0) {
     const itemId = relayItemIds.shift();
+    const meta = relayItemMeta.get(itemId);
+    relayItemMeta.delete(itemId);
+    if (meta) {
+      observe.emit("followup", {
+        id: meta.id,
+        text: meta.text,
+        state: "deleted",
+      });
+    }
     sendJson({ type: "conversation.item.delete", item_id: itemId });
     log("relay_item_deleted", { item_id: itemId });
   }
@@ -809,12 +971,16 @@ function deleteRelayItems() {
 
 function handleAnswer(message) {
   pendingAskIds.delete(message.id);
+  const answeredAt = askSentAt.get(message.id);
+  askSentAt.delete(message.id);
   const text =
     String(message.text ?? "")
       .trim()
       .slice(0, 12000) || "(Braid returned no text.)";
   recordTranscript("braid", text);
+  const latencyMs = answeredAt ? Date.now() - answeredAt : 0;
   log("answer_received", { call_id: message.id, chars: text.length });
+  observe.emit("answer", { id: message.id, text, latencyMs });
   if (REPLY_PRIORITY) beginReplyHold(message.id);
   followups.push({ id: message.id, kind: "answer", text });
   flushFollowups();
@@ -827,12 +993,19 @@ function emitFallbackAsk(responseId) {
   const id = `fallback_${responseId ?? Date.now()}`;
   askedForItemId = lastCaller.itemId;
   pendingAskIds.add(id);
+  const speaker = speakerPayload();
+  askSentAt.set(id, Date.now());
   log("fallback_ask", {
     id,
     response_id: responseId ?? null,
     chars: lastCaller.text.length,
   });
-  const speaker = speakerPayload();
+  observe.emit("ask", {
+    id,
+    text: lastCaller.text,
+    speaker: speaker.personId ?? null,
+    source: "fallback",
+  });
   ipc({
     type: "ask",
     id,
@@ -847,6 +1020,109 @@ function emitFallbackAsk(responseId) {
     confidence: speaker.confidence,
   });
   return "asked";
+}
+
+function maybeSystemOneAsk(caller, speaker) {
+  if (SYSTEMONE.mode === "off") return;
+  if (!caller || !caller.text) return;
+  if (pendingAskIds.size > 0) {
+    log("jev_skipped", { item_id: caller.itemId, reason: "pending_ask" });
+    return;
+  }
+  if (caller.itemId === askedForItemId) {
+    log("jev_skipped", { item_id: caller.itemId, reason: "already_asked" });
+    return;
+  }
+  void runSystemOneDecision(caller.itemId, caller.text, speaker);
+}
+
+async function runSystemOneDecision(itemId, text, speaker) {
+  const started = Date.now();
+  let result;
+  try {
+    result = await systemOneDecide(
+      { callerText: text, pendingAnswer: pendingAskIds.size > 0 },
+      {
+        url: SYSTEMONE.url,
+        model: SYSTEMONE.model,
+        key: SYSTEMONE.key,
+        timeoutMs: SYSTEMONE.timeoutMs,
+        askAt: SYSTEMONE.askAt,
+        deferBelow: SYSTEMONE.deferBelow,
+      },
+    );
+  } catch (err) {
+    const latencyMs = Date.now() - started;
+    const message = String(err?.message ?? err).slice(0, 200);
+    log("jev_error", { item_id: itemId, message, latency_ms: latencyMs });
+    observe.emit("jev", { action: "error", p: null, latencyMs, itemId });
+    return;
+  }
+  const { action, p, latencyMs, kind } = result;
+  const rounded = Number(Number(p).toFixed(3));
+  log("jev_decision", {
+    item_id: itemId,
+    mode: SYSTEMONE.mode,
+    action,
+    p: rounded,
+    kind: kind ?? null,
+    latency_ms: latencyMs,
+    chars: text.length,
+    ask_at: SYSTEMONE.askAt,
+    defer_below: SYSTEMONE.deferBelow,
+  });
+  observe.emit("jev", {
+    action,
+    p: rounded,
+    ...(kind ? { kind } : {}),
+    latencyMs,
+    itemId,
+  });
+  if (action !== "ask" || SYSTEMONE.mode !== "on") return;
+  // The HTTP answer lands after the transcript handler returned, so the
+  // emitFallbackAsk guards are re-read here: whichever path asked first wins,
+  // and a stale item never asks for older text.
+  if (pendingAskIds.size > 0) {
+    log("jev_ask_dropped", { item_id: itemId, reason: "pending_ask" });
+    return;
+  }
+  if (askedForItemId === itemId) {
+    log("jev_ask_dropped", { item_id: itemId, reason: "already_asked" });
+    return;
+  }
+  if (!lastCaller || lastCaller.itemId !== itemId) {
+    log("jev_ask_dropped", { item_id: itemId, reason: "stale_item" });
+    return;
+  }
+  const id = `jev_${itemId}`;
+  askedForItemId = itemId;
+  pendingAskIds.add(id);
+  askSentAt.set(id, Date.now());
+  log("jev_ask", {
+    id,
+    item_id: itemId,
+    p: rounded,
+    chars: text.length,
+  });
+  observe.emit("ask", {
+    id,
+    text,
+    speaker: speaker?.personId ?? null,
+    source: "jev",
+  });
+  ipc({
+    type: "ask",
+    id,
+    request: text,
+    context: recentTranscriptContext(1200),
+    speaker,
+  });
+  log("jev_ask_speaker", {
+    id,
+    personId: speaker?.personId ?? null,
+    name: speaker?.name ?? null,
+    confidence: speaker?.confidence ?? null,
+  });
 }
 
 function handleNotice(message) {
@@ -867,7 +1143,18 @@ function flushFollowups() {
   const batch = followups.splice(0, followups.length);
   let lastAnswer = null;
   for (const item of batch) {
-    pendingSystemItems.push(item.kind);
+    const noticeText =
+      "Status note: Braid is still working on the answer; the final answer will follow shortly.";
+    pendingSystemItems.push({
+      kind: item.kind,
+      id: item.id,
+      text: item.kind === "notice" ? noticeText : item.text,
+    });
+    observe.emit("followup", {
+      id: item.id,
+      text: item.kind === "notice" ? noticeText : item.text,
+      state: "queued",
+    });
     if (item.kind === "notice") {
       sendJson({
         type: "conversation.item.create",
@@ -877,7 +1164,7 @@ function flushFollowups() {
           content: [
             {
               type: "text",
-              text: "Status note: Braid is still working on the answer; the final answer will follow shortly.",
+              text: noticeText,
             },
           ],
         },
@@ -1047,6 +1334,7 @@ function handleFunctionCall(event) {
     }
     pendingAskIds.add(callId);
     const speaker = speakerPayload();
+    askSentAt.set(callId, Date.now());
     log("ask_sent", {
       call_id: callId,
       chars: request.length,
@@ -1057,6 +1345,12 @@ function handleFunctionCall(event) {
         margin: speaker.margin,
         quality: speaker.quality,
       },
+    });
+    observe.emit("ask", {
+      id: callId,
+      text: request,
+      speaker: speaker.personId ?? null,
+      source: "model",
     });
     sendToolOutput(
       callId,
@@ -1135,6 +1429,7 @@ function handleEvent(raw) {
     callerSpeaking = true;
     lastTurnEventAt = Date.now();
     startTurnCapture();
+    observe.emit("turn", { phase: "open", speechMs: 0 });
     if (activeAudioRid) {
       log("barge_in", { response_id: activeAudioRid });
       suppressed.add(activeAudioRid);
@@ -1161,6 +1456,10 @@ function handleEvent(raw) {
     log("turn_committed", {
       item_id: event.item_id ?? null,
       manual: MANUAL_TURNS,
+    });
+    observe.emit("turn", {
+      phase: "committed",
+      speechMs: lastTurnSpeechMs,
     });
     if (MANUAL_TURNS) {
       const itemId = event.item_id ?? `t_${Date.now()}`;
@@ -1192,7 +1491,8 @@ function handleEvent(raw) {
     ) {
       seenSystemItems.add(item.id);
       relayItemIds.push(item.id);
-      pendingSystemItems.shift();
+      const meta = pendingSystemItems.shift();
+      if (meta && typeof meta === "object") relayItemMeta.set(item.id, meta);
       if (!followupResponsePending && !responseActive && lastFollowupSpoken) {
         deleteRelayItems();
       }
@@ -1214,6 +1514,7 @@ function handleEvent(raw) {
       lastCaller = { itemId: event.item_id ?? `t_${Date.now()}`, text };
       if (pendingAskIds.size > 0 && lastCaller.itemId !== previousItem)
         askedForItemId = lastCaller.itemId;
+      maybeSystemOneAsk(lastCaller, speakerPayload());
       if (pendingPromiseCheck && Date.now() - pendingPromiseCheck.at < 5000) {
         const check = pendingPromiseCheck;
         pendingPromiseCheck = null;
@@ -1238,6 +1539,10 @@ function handleEvent(raw) {
     const rid = event.response_id;
     if (rid && !suppressed.has(rid)) {
       activeAudioRid = rid;
+      if (playbackRid !== rid) {
+        playbackRid = rid;
+        observe.emit("playback", { state: "start", id: rid });
+      }
       const p = startPlayer();
       const audio = Buffer.from(event.delta, "base64");
       if (p?.stdin?.writable) p.stdin.write(audio);
@@ -1269,6 +1574,10 @@ function handleEvent(raw) {
     const response = event.response ?? {};
     const id = response.id ?? event.response_id ?? null;
     if (id && activeAudioRid === id) activeAudioRid = null;
+    if (id && playbackRid === id) {
+      observe.emit("playback", { state: "end", id });
+      playbackRid = null;
+    }
     if (id) suppressed.delete(id);
     const spoken = id ? assistantTranscripts.get(id) || "" : "";
     if (id) assistantTranscripts.delete(id);
@@ -1288,7 +1597,16 @@ function handleEvent(raw) {
       // A relayed item stays in the conversation only while it has not been
       // spoken: a cancelled relay is picked up by the next response, a spoken
       // one must not be relayed a second time.
-      if (lastFollowupSpoken) deleteRelayItems();
+      if (lastFollowupSpoken) {
+        for (const meta of relayItemMeta.values()) {
+          observe.emit("followup", {
+            id: meta.id,
+            text: meta.text,
+            state: "spoken",
+          });
+        }
+        deleteRelayItems();
+      }
       if (replyHold) scheduleReplyRelease();
     }
     if (
@@ -1376,6 +1694,7 @@ function connect() {
   turnTracker.drop();
   pendingSystemItems.length = 0;
   relayItemIds.length = 0;
+  relayItemMeta.clear();
   seenSystemItems.clear();
   if (replyHoldTimer) {
     clearTimeout(replyHoldTimer);
@@ -1386,6 +1705,9 @@ function connect() {
   preRoll = Buffer.alloc(0);
   sessionReady = false;
   activeAudioRid = null;
+  playbackRid = null;
+  connectionState = "connecting";
+  emitState();
   const sock = new WebSocket(FISH_URL, {
     headers: { Authorization: `Bearer ${key}` },
     perMessageDeflate: false,
@@ -1401,6 +1723,8 @@ function connect() {
     }
     lastPongAt = Date.now();
     log("ws_open");
+    connectionState = "open";
+    emitState();
     sendSessionUpdate();
   });
   sock.on("pong", () => {
@@ -1441,6 +1765,10 @@ function connect() {
     callerSpeaking = false;
     activeAudioRid = null;
     suppressed.clear();
+    if (ws === null) {
+      connectionState = "closed";
+      emitState();
+    }
     if (shuttingDown) return;
     if (code === 4002) {
       ipc({
@@ -1480,6 +1808,9 @@ function shutdown(reason) {
   if (shuttingDown) return;
   shuttingDown = true;
   log("shutdown", { reason });
+  connectionState = "closed";
+  emitState();
+  observe.close();
   if (reconnectTimer) clearTimeout(reconnectTimer);
   if (followupRetryTimer) clearTimeout(followupRetryTimer);
   if (replyHoldTimer) clearTimeout(replyHoldTimer);
@@ -1536,7 +1867,6 @@ if (INPUT_FILE) {
   startPlayer();
   startMic();
 }
-connect();
 log("started", {
   url: FISH_URL,
   mic: INPUT_FILE ?? MIC_DEVICE,
@@ -1544,7 +1874,19 @@ log("started", {
   reply_priority: REPLY_PRIORITY,
   turn_mode: TURN_MODE,
   vad: MANUAL_TURNS ? VAD : null,
+  systemone: {
+    mode: SYSTEMONE.mode,
+    reason: SYSTEMONE.reason,
+    url: SYSTEMONE.url,
+    model: SYSTEMONE.model,
+    ask_at: SYSTEMONE.askAt,
+    defer_below: SYSTEMONE.deferBelow,
+    timeout_ms: SYSTEMONE.timeoutMs,
+    has_key: Boolean(SYSTEMONE.key),
+  },
 });
+emitState(true);
+connect();
 setInterval(() => {
   log("heartbeat", {
     ws: ws ? ws.readyState : null,
