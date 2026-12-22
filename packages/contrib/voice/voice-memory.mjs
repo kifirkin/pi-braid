@@ -68,7 +68,7 @@ export function createVoiceMemory(dir) {
   const writeSnapshot = () =>
     fs.writeFileSync(files.people, JSON.stringify(people(), null, 1));
 
-  function enrollPerson(personId, name, centroid) {
+  function enrollPerson(personId, name, centroid, { by = "system" } = {}) {
     const arr = Array.from(centroid);
     append(files.enrollments, {
       at: now(),
@@ -77,7 +77,7 @@ export function createVoiceMemory(dir) {
       name,
       centroid: arr,
       dim: arr.length,
-      by: "system",
+      by,
     });
     writeSnapshot();
   }

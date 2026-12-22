@@ -23,10 +23,13 @@ import {
   failOpenDecision,
   loadAddresseeConfig,
 } from "./addressee.mjs";
+import { loadVoiceConfig } from "./config.mjs";
 import { createObserver } from "./observe.mjs";
 import { createSpeakerId, pcm24kTo16k } from "./speaker-id.mjs";
+import { createTraceRecorder } from "./traces.mjs";
 import { createTurnTracker, DEFAULT_VAD, frameDbfs } from "./turn-gate.mjs";
-import { createVoiceMemory } from "./voice-memory.mjs";
+import { createUnknownSpeakers } from "./unknown-speakers.mjs";
+import { CAPABILITIES, createVoiceMemory } from "./voice-memory.mjs";
 
 const require = createRequire(import.meta.url);
 const WebSocket = require("ws");
@@ -65,7 +68,8 @@ const INPUT_FILE = process.env.FISH_VOICE_INPUT_FILE || null;
 const INPUT_SPEED = envNumber("FISH_VOICE_INPUT_SPEED", 1);
 const EXIT_AFTER_TURN = process.env.FISH_VOICE_EXIT_AFTER_TURN === "1";
 const SPK_OVERRIDE = process.env.FISH_VOICE_SPK_OVERRIDE || null;
-const CALIBRATION = process.env.FISH_VOICE_CALIBRATION === "1";
+const VOICE_CONFIG = loadVoiceConfig({ dir: VOICE_DIR });
+const CALIBRATION = VOICE_CONFIG.values.calibration === true;
 const VAD = {
   dbfs: envNumber("FISH_VOICE_VAD_DBFS", DEFAULT_VAD.dbfs),
   silenceMs: envNumber("FISH_VOICE_VAD_SILENCE_MS", DEFAULT_VAD.silenceMs),
@@ -91,10 +95,15 @@ const CLIENT_VERSION = (() => {
   }
 })();
 const SYSTEMONE = loadSystemOneConfig();
-const ADDRESSEE = loadAddresseeConfig();
+const ADDRESSEE = loadAddresseeConfig({ env: VOICE_CONFIG.env });
+const traces = createTraceRecorder({
+  dir: join(VOICE_DIR, "traces"),
+  enabled: process.env.FISH_VOICE_TRACE !== "off",
+});
 const observe = createObserver({
   enabled: process.env.FISH_VOICE_UI !== "off",
   port: Number(process.env.FISH_VOICE_UI_PORT || 8791),
+  tracesDir: traces.dir,
 });
 const OBSERVE_STARTED_AT = Date.now();
 let connectionState = "connecting";
@@ -432,6 +441,7 @@ const voiceMemory = (() => {
     return null;
   }
 })();
+const unknownSpeakers = createUnknownSpeakers({ dir: VOICE_DIR });
 
 let speakerId = null;
 const speakerNames = new Map();
@@ -506,6 +516,14 @@ function initSpeakerId() {
   }
 }
 
+function refreshSpeakerCentroids() {
+  const people = voiceMemory ? voiceMemory.people() : {};
+  for (const [id, person] of Object.entries(people)) {
+    speakerNames.set(id, person.name || id);
+  }
+  if (speakerId) speakerId.loadCentroids(people);
+}
+
 let preRoll = Buffer.alloc(0);
 let turnPcm = null;
 let capturingTurn = false;
@@ -532,6 +550,203 @@ const turnResponseByItem = new Map();
 const turnItemByResponse = new Map();
 const addresseeSuppressed = new Set();
 let pendingTurnItemId = null;
+let currentTraceId = null;
+let currentTurnSpanId = null;
+let currentTurnT0 = 0;
+let currentTurnOpen = false;
+const rootSpanByTrace = new Map();
+const traceByItem = new Map();
+const traceByResponse = new Map();
+const responseT0 = new Map();
+const responseFirstTokenAt = new Map();
+const askSpanById = new Map();
+const noticeCountByAsk = new Map();
+let playbackSpan = null;
+
+function setBounded(map, key, value, cap = 500) {
+  if (!key) return;
+  map.set(key, value);
+  if (map.size > cap) {
+    const oldest = map.keys().next().value;
+    map.delete(oldest);
+  }
+}
+
+function beginTurnTrace(at = Date.now()) {
+  currentTraceId = traces.newTraceId(at);
+  currentTurnSpanId = traces.newSpanId();
+  currentTurnT0 = at;
+  currentTurnOpen = true;
+  setBounded(rootSpanByTrace, currentTraceId, currentTurnSpanId, 1000);
+}
+
+function closeTurnTrace({ speechMs = 0, now = Date.now() } = {}) {
+  if (!currentTurnSpanId) return;
+  traces.write({
+    traceId: currentTraceId,
+    spanId: currentTurnSpanId,
+    parent: null,
+    name: "turn",
+    t0: currentTurnT0,
+    t1: now,
+    attrs: {
+      vad_open: currentTurnT0,
+      vad_close: now,
+      speech_ms: speechMs,
+    },
+  });
+  currentTurnSpanId = null;
+  currentTurnOpen = false;
+}
+
+function recordTraceSpan(traceId, name, options = {}) {
+  if (!traceId) return null;
+  const root = rootSpanByTrace.get(traceId) ?? null;
+  const start = options.t0 ?? Date.now();
+  const end = options.t1 ?? start;
+  return traces.write({
+    traceId,
+    spanId: options.spanId ?? traces.newSpanId(),
+    parent: options.parent !== undefined ? options.parent : (root ?? null),
+    name,
+    t0: start,
+    t1: end,
+    attrs: options.attrs ?? {},
+  });
+}
+
+function traceForItem(itemId) {
+  if (itemId && traceByItem.has(itemId)) return traceByItem.get(itemId);
+  return currentTraceId;
+}
+
+function markFirstTokenTrace(rid, at = Date.now()) {
+  if (!rid) return;
+  if (responseT0.has(rid) && !responseFirstTokenAt.has(rid)) {
+    responseFirstTokenAt.set(rid, at);
+  }
+}
+
+function startPlaybackTrace(rid, at = Date.now()) {
+  const traceId = (rid && traceByResponse.get(rid)) || currentTraceId;
+  if (!traceId) return;
+  if (playbackSpan) endPlaybackTrace(playbackSpan.responseId, at);
+  playbackSpan = {
+    traceId,
+    responseId: rid ?? null,
+    t0: at,
+  };
+}
+
+function endPlaybackTrace(rid = null, at = Date.now()) {
+  if (!playbackSpan) return;
+  const span = playbackSpan;
+  playbackSpan = null;
+  recordTraceSpan(span.traceId, "playback", {
+    t0: span.t0,
+    t1: at,
+    attrs: {
+      start: span.t0,
+      stop: at,
+      response_id: span.responseId ?? rid ?? null,
+    },
+  });
+}
+
+function recordAskTrace({
+  traceId,
+  id,
+  path,
+  requestChars,
+  contextChars,
+  at = Date.now(),
+}) {
+  const spanId = traces.newSpanId();
+  if (traceId) {
+    recordTraceSpan(traceId, "ask", {
+      spanId,
+      parent: rootSpanByTrace.get(traceId) ?? null,
+      t0: at,
+      t1: at,
+      attrs: {
+        path,
+        id,
+        request_chars: requestChars,
+        context_chars: contextChars,
+      },
+    });
+  }
+  setBounded(askSpanById, id, {
+    traceId: traceId ?? null,
+    spanId: traceId ? spanId : null,
+    at,
+  });
+  return spanId;
+}
+
+function recordAddresseeTrace(traceId, decision, t0, t1) {
+  if (!traceId || !decision) return null;
+  const attrs = {
+    mode: ADDRESSEE.mode,
+    arm: decision.arm ?? ADDRESSEE.arm,
+    decision: decision.action ?? (decision.addressed ? "address" : "suppress"),
+    latency_ms: decision.latencyMs ?? Math.max(0, t1 - t0),
+  };
+  if (typeof decision.p === "number" && Number.isFinite(decision.p))
+    attrs.p = Number(decision.p.toFixed(3));
+  if (decision.action === "fail_open") {
+    attrs.fail_open_reason = decision.error ?? decision.reason ?? "error";
+  }
+  return recordTraceSpan(traceId, "addressee", {
+    t0,
+    t1,
+    attrs,
+  });
+}
+
+function noteUnknownSpeaker(speaker, speechMs, reason) {
+  if (!speaker || speaker.personId !== "unknown") return;
+  const embedding = speaker.embedding;
+  const quality = speaker.quality ?? {};
+  if (!embedding || quality.reason === "too_quiet") return;
+  if (!(typeof quality.durSec === "number" && quality.durSec >= 0.5)) return;
+  let result = null;
+  try {
+    result = unknownSpeakers.observe({
+      embedding,
+      at: new Date().toISOString(),
+      speechMs,
+      bestScore: speaker.bestScore ?? speaker.confidence ?? null,
+      durSec: quality.durSec,
+      rmsDb: quality.rmsDb ?? null,
+    });
+  } catch (err) {
+    log("unknown_speaker_error", {
+      error: String(err?.message ?? err).slice(0, 200),
+    });
+    return;
+  }
+  if (!result || !result.candidate) {
+    log("unknown_voice_observed", {
+      speech_ms: speechMs ?? null,
+      dur_sec: quality.durSec,
+      best_score: speaker.bestScore ?? null,
+      reason: reason ?? null,
+    });
+    return;
+  }
+  if (!result.becameCandidate && !result.grew) return;
+  observe.emit("speaker_candidate", result.candidate);
+  log("speaker_candidate", result.candidate);
+  publishSpeakerCandidates();
+}
+
+function publishSpeakerCandidates() {
+  ipc({
+    type: "speaker_candidates",
+    candidates: unknownSpeakers.candidates(),
+  });
+}
 
 function captureTurnChunk(chunk) {
   if (!speakerId) return;
@@ -579,15 +794,20 @@ function finishTurnCapture() {
     log("speaker_error", { error: String(err?.message ?? err) });
   }
   const matched = result.personId && result.personId !== "unknown";
-  currentSpeaker = {
-    personId: matched ? result.personId : "unknown",
-    name: matched ? speakerNames.get(result.personId) || result.personId : null,
-    confidence: result.confidence ?? null,
-    margin: result.margin ?? null,
-    bestScore: result.bestScore ?? null,
-    secondScore: result.secondScore ?? null,
-    quality: result.quality ?? null,
-  };
+  currentSpeaker = attachEmbedding(
+    {
+      personId: matched ? result.personId : "unknown",
+      name: matched
+        ? speakerNames.get(result.personId) || result.personId
+        : null,
+      confidence: result.confidence ?? null,
+      margin: result.margin ?? null,
+      bestScore: result.bestScore ?? null,
+      secondScore: result.secondScore ?? null,
+      quality: result.quality ?? null,
+    },
+    result.embedding,
+  );
   pendingCommitSpeaker = currentSpeaker;
   log("speaker_decision", {
     personId: currentSpeaker.personId,
@@ -723,6 +943,7 @@ function flushPlayer() {
   playbackMuteUntil = 0;
   if (playbackRid) {
     observe.emit("playback", { state: "end", id: playbackRid });
+    endPlaybackTrace(playbackRid);
     playbackRid = null;
   }
   if (player && player.exitCode === null) {
@@ -1002,18 +1223,34 @@ function logCalibration({ speechMs, speaker, decision, reason, personId }) {
   });
 }
 
+function attachEmbedding(target, embedding) {
+  if (embedding && typeof embedding.length === "number") {
+    Object.defineProperty(target, "embedding", {
+      value: embedding,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  return target;
+}
+
 function speakerFromResult(result) {
   const matched = result.personId && result.personId !== "unknown";
-  return {
-    bestPerson: result.bestPerson ?? null,
-    personId: matched ? result.personId : "unknown",
-    name: matched ? speakerNames.get(result.personId) || result.personId : null,
-    confidence: result.confidence ?? null,
-    margin: result.margin ?? null,
-    bestScore: result.bestScore ?? null,
-    secondScore: result.secondScore ?? null,
-    quality: result.quality ?? null,
-  };
+  return attachEmbedding(
+    {
+      bestPerson: result.bestPerson ?? null,
+      personId: matched ? result.personId : "unknown",
+      name: matched
+        ? speakerNames.get(result.personId) || result.personId
+        : null,
+      confidence: result.confidence ?? null,
+      margin: result.margin ?? null,
+      bestScore: result.bestScore ?? null,
+      secondScore: result.secondScore ?? null,
+      quality: result.quality ?? null,
+    },
+    result.embedding,
+  );
 }
 
 function resolveTurnSpeaker(pcm) {
@@ -1069,12 +1306,14 @@ function handleTurnEvent(event) {
     callerSpeaking = true;
     currentSpeaker = null;
     lastTurnEventAt = Date.now();
+    beginTurnTrace(lastTurnEventAt);
     log("turn_start", { mode: TURN_MODE });
     observe.emit("turn", { phase: "open", speechMs: 0 });
     return;
   }
   callerSpeaking = false;
-  lastTurnEventAt = Date.now();
+  const eventAt = Date.now();
+  lastTurnEventAt = eventAt;
   const speaker = event.speaker ?? null;
   lastTurnSpeechMs = event.speechMs ?? 0;
   if (speaker) {
@@ -1085,7 +1324,22 @@ function handleTurnEvent(event) {
       margin: speaker.margin ?? null,
       quality: speaker.quality ?? null,
     });
+    recordTraceSpan(currentTraceId, "speaker", {
+      t0: eventAt,
+      t1: eventAt,
+      attrs: {
+        bestScore: speaker.bestScore ?? null,
+        secondScore: speaker.secondScore ?? null,
+        margin: speaker.margin ?? null,
+        durSec: speaker.quality?.durSec ?? null,
+        rmsDb: speaker.quality?.rmsDb ?? null,
+        decision: event.decision ?? null,
+        reason: event.reason ?? null,
+        personId: speaker.personId ?? "unknown",
+      },
+    });
   }
+  closeTurnTrace({ speechMs: lastTurnSpeechMs, now: eventAt });
   logCalibration({
     speechMs: event.speechMs,
     speaker,
@@ -1179,6 +1433,7 @@ function handleTurnEvent(event) {
           reason: event.reason ?? "cleared",
         },
   );
+  noteUnknownSpeaker(speaker, event.speechMs, event.reason);
 }
 
 function deleteRelayItems() {
@@ -1203,12 +1458,28 @@ function handleAnswer(message) {
   pendingAskIds.delete(message.id);
   const answeredAt = askSentAt.get(message.id);
   askSentAt.delete(message.id);
+  const answerAt = Date.now();
+  const askEntry = askSpanById.get(message.id) ?? null;
+  askSpanById.delete(message.id);
   const text =
     String(message.text ?? "")
       .trim()
       .slice(0, 12000) || "(Braid returned no text.)";
   recordTranscript("braid", text);
-  const latencyMs = answeredAt ? Date.now() - answeredAt : 0;
+  const latencyMs = answeredAt ? answerAt - answeredAt : 0;
+  const answerTraceId = askEntry?.traceId ?? currentTraceId;
+  if (answerTraceId) {
+    recordTraceSpan(answerTraceId, "answer", {
+      parent: askEntry?.spanId ?? rootSpanByTrace.get(answerTraceId) ?? null,
+      t0: answeredAt ?? answerAt,
+      t1: answerAt,
+      attrs: {
+        id: message.id,
+        chars: text.length,
+        latency_ms: latencyMs,
+      },
+    });
+  }
   log("answer_received", { call_id: message.id, chars: text.length });
   observe.emit("answer", { id: message.id, text, latencyMs });
   if (REPLY_PRIORITY) beginReplyHold(message.id);
@@ -1236,7 +1507,17 @@ function emitFallbackAsk(responseId) {
   const speaker = speakerPayload(
     responseTurnItem(responseId) ?? lastCaller.itemId ?? null,
   );
-  askSentAt.set(id, Date.now());
+  const askAt = Date.now();
+  const context = recentTranscriptContext(1200);
+  askSentAt.set(id, askAt);
+  recordAskTrace({
+    traceId: traceForItem(lastCaller.itemId),
+    id,
+    path: "fallback",
+    requestChars: lastCaller.text.length,
+    contextChars: context.length,
+    at: askAt,
+  });
   log("fallback_ask", {
     id,
     response_id: responseId ?? null,
@@ -1252,7 +1533,7 @@ function emitFallbackAsk(responseId) {
     type: "ask",
     id,
     request: lastCaller.text,
-    context: recentTranscriptContext(1200),
+    context,
     speaker,
   });
   log("fallback_ask_speaker", {
@@ -1339,7 +1620,17 @@ async function runSystemOneDecision(itemId, text, speaker) {
   const id = `jev_${itemId}`;
   askedForItemId = itemId;
   pendingAskIds.add(id);
-  askSentAt.set(id, Date.now());
+  const askAt = Date.now();
+  const context = recentTranscriptContext(1200);
+  askSentAt.set(id, askAt);
+  recordAskTrace({
+    traceId: traceForItem(itemId),
+    id,
+    path: "jev",
+    requestChars: text.length,
+    contextChars: context.length,
+    at: askAt,
+  });
   log("jev_ask", {
     id,
     item_id: itemId,
@@ -1356,7 +1647,7 @@ async function runSystemOneDecision(itemId, text, speaker) {
     type: "ask",
     id,
     request: text,
-    context: recentTranscriptContext(1200),
+    context,
     speaker,
   });
   log("jev_ask_speaker", {
@@ -1368,6 +1659,18 @@ async function runSystemOneDecision(itemId, text, speaker) {
 }
 
 function handleNotice(message) {
+  const at = Date.now();
+  const askEntry = askSpanById.get(message.id) ?? null;
+  const traceId = askEntry?.traceId ?? currentTraceId;
+  const count = (noticeCountByAsk.get(message.id) ?? 0) + 1;
+  noticeCountByAsk.set(message.id, count);
+  if (traceId) {
+    recordTraceSpan(traceId, "notice", {
+      t0: at,
+      t1: at,
+      attrs: { count },
+    });
+  }
   log("notice_received", { call_id: message.id });
   followups.push({ id: message.id, kind: "notice", text: "" });
   flushFollowups();
@@ -1578,7 +1881,17 @@ function handleFunctionCall(event) {
       }
       pendingAskIds.add(callId);
       const speaker = speakerPayload(itemId);
-      askSentAt.set(callId, Date.now());
+      const askAt = Date.now();
+      const context = recentTranscriptContext(1200);
+      askSentAt.set(callId, askAt);
+      recordAskTrace({
+        traceId: traceForItem(itemId),
+        id: callId,
+        path: "tool",
+        requestChars: request.length,
+        contextChars: context.length,
+        at: askAt,
+      });
       log("ask_sent", {
         call_id: callId,
         chars: request.length,
@@ -1604,7 +1917,7 @@ function handleFunctionCall(event) {
         type: "ask",
         id: callId,
         request,
-        context: recentTranscriptContext(1200),
+        context,
         speaker,
       });
     };
@@ -1697,6 +2010,7 @@ function handleEvent(raw) {
     callerSpeaking = true;
     currentSpeaker = null;
     lastTurnEventAt = Date.now();
+    beginTurnTrace(lastTurnEventAt);
     startTurnCapture();
     observe.emit("turn", { phase: "open", speechMs: 0 });
     if (activeAudioRid) {
@@ -1714,6 +2028,7 @@ function handleEvent(raw) {
     callerSpeaking = false;
     lastTurnEventAt = Date.now();
     finishTurnCapture();
+    closeTurnTrace({ speechMs: lastTurnSpeechMs, now: lastTurnEventAt });
     log("speech_stopped", {
       audio_end_ms: event.audio_end_ms ?? null,
       speaker_person_id: currentSpeaker?.personId ?? null,
@@ -1739,6 +2054,10 @@ function handleEvent(raw) {
       const itemId = event.item_id ?? `t_${Date.now()}`;
       const previousItem = lastCaller?.itemId ?? null;
       lastCaller = { itemId, text: "" };
+      setBounded(traceByItem, itemId, currentTraceId);
+      if (committedSpeaker && !speakerByItem.has(itemId)) {
+        bindSpeakerToItem(itemId, committedSpeaker);
+      }
       if (pendingAskIds.size > 0 && itemId !== previousItem) {
         askedForItemId = itemId;
       }
@@ -1751,6 +2070,7 @@ function handleEvent(raw) {
       }
     } else if (event.item_id) {
       pendingTurnItemId = event.item_id;
+      setBounded(traceByItem, event.item_id, currentTraceId);
     }
   } else if (type === "input_audio_buffer.cleared") {
     uncommittedBytes = 0;
@@ -1779,6 +2099,9 @@ function handleEvent(raw) {
     if (text) {
       const previousItem = lastCaller?.itemId ?? null;
       const itemId = event.item_id ?? `t_${Date.now()}`;
+      if (!traceByItem.has(itemId) && currentTraceId) {
+        setBounded(traceByItem, itemId, currentTraceId);
+      }
       const speaker = speakerPayload(itemId);
       log("caller_transcript", {
         chars: text.length,
@@ -1815,29 +2138,45 @@ function handleEvent(raw) {
       if (ADDRESSEE.mode === "off") {
         continueTurn(null);
       } else if (ADDRESSEE.mode === "shadow") {
+        const decisionStarted = Date.now();
         void computeAddresseeDecision({
           callerText: text,
           priorTurn,
           speaker,
         }).then((decision) => {
+          const decisionEnded = Date.now();
           log("addressee_decision", {
             item_id: itemId,
             chars: text.length,
             ...addresseeDecisionMeta(decision),
           });
+          recordAddresseeTrace(
+            traceForItem(itemId),
+            decision,
+            decisionStarted,
+            decisionEnded,
+          );
         });
         continueTurn(null);
       } else {
+        const decisionStarted = Date.now();
         void computeAddresseeDecision({
           callerText: text,
           priorTurn,
           speaker,
         }).then((decision) => {
+          const decisionEnded = Date.now();
           log("addressee_decision", {
             item_id: itemId,
             chars: text.length,
             ...addresseeDecisionMeta(decision),
           });
+          recordAddresseeTrace(
+            traceForItem(itemId),
+            decision,
+            decisionStarted,
+            decisionEnded,
+          );
           if (decision.addressed) {
             continueTurn(decision);
           } else {
@@ -1852,18 +2191,26 @@ function handleEvent(raw) {
     log("caller_transcript_failed", { error: event.error ?? null });
   } else if (type === "response.created") {
     const rid = event.response?.id ?? null;
+    const createdAt = Date.now();
     const wasAwaitingFollowup = awaitingFollowup;
     responseActive = true;
     awaitingFollowup = false;
+    if (rid) {
+      responseT0.set(rid, createdAt);
+      responseFirstTokenAt.delete(rid);
+    }
     if (!wasAwaitingFollowup && pendingTurnItemId && rid) {
       const itemId = pendingTurnItemId;
       pendingTurnItemId = null;
       turnResponseByItem.set(itemId, rid);
       turnItemByResponse.set(rid, itemId);
+      setBounded(traceByResponse, rid, traceForItem(itemId), 500);
       const decision = addresseeSettled(itemId);
       if (ADDRESSEE.mode === "on" && decision && !decision.addressed) {
         muteResponseForTurn(rid, itemId);
       }
+    } else if (rid && currentTraceId) {
+      setBounded(traceByResponse, rid, currentTraceId, 500);
     }
     if (followupRetryTimer) {
       clearTimeout(followupRetryTimer);
@@ -1874,9 +2221,11 @@ function handleEvent(raw) {
     const rid = event.response_id;
     if (rid && !suppressed.has(rid)) {
       activeAudioRid = rid;
+      markFirstTokenTrace(rid);
       if (playbackRid !== rid) {
         playbackRid = rid;
         observe.emit("playback", { state: "start", id: rid });
+        startPlaybackTrace(rid);
       }
       const p = startPlayer();
       const audio = Buffer.from(event.delta, "base64");
@@ -1894,6 +2243,7 @@ function handleEvent(raw) {
     }
   } else if (type === "response.output_audio_transcript.delta") {
     const rid = event.response_id || "?";
+    markFirstTokenTrace(event.response_id);
     assistantTranscripts.set(
       rid,
       (assistantTranscripts.get(rid) || "") + (event.delta ?? ""),
@@ -1904,10 +2254,33 @@ function handleEvent(raw) {
       assistantTranscripts.set(rid, event.transcript);
     }
   } else if (type === "response.function_call_arguments.done") {
+    markFirstTokenTrace(event.response_id);
     handleFunctionCall(event);
   } else if (type === "response.done") {
     const response = event.response ?? {};
+    const doneAt = Date.now();
     const id = response.id ?? event.response_id ?? null;
+    if (id) {
+      const created = responseT0.get(id) ?? null;
+      const firstToken = responseFirstTokenAt.get(id) ?? null;
+      const modelTraceId = traceByResponse.get(id) ?? currentTraceId;
+      recordTraceSpan(modelTraceId, "model", {
+        t0: created ?? doneAt,
+        t1: doneAt,
+        attrs: {
+          response_id: id,
+          ttft_ms:
+            created !== null && firstToken !== null
+              ? firstToken - created
+              : null,
+          status: response.status ?? null,
+          usage: response.usage ?? null,
+        },
+      });
+      traceByResponse.delete(id);
+      responseT0.delete(id);
+      responseFirstTokenAt.delete(id);
+    }
     const turnItemId = responseTurnItem(id);
     const turnDecision =
       ADDRESSEE.mode === "on" ? addresseeSettled(turnItemId) : null;
@@ -1918,6 +2291,7 @@ function handleEvent(raw) {
     if (id && activeAudioRid === id) activeAudioRid = null;
     if (id && playbackRid === id) {
       observe.emit("playback", { state: "end", id });
+      endPlaybackTrace(id, doneAt);
       playbackRid = null;
     }
     if (id) {
@@ -2079,6 +2453,10 @@ function connect() {
   sessionReady = false;
   activeAudioRid = null;
   playbackRid = null;
+  playbackSpan = null;
+  traceByResponse.clear();
+  responseT0.clear();
+  responseFirstTokenAt.clear();
   connectionState = "connecting";
   emitState();
   const sock = new WebSocket(FISH_URL, {
@@ -2214,6 +2592,137 @@ function shutdown(reason) {
   maybeExitAfterShutdown();
 }
 
+const OWNER_ONLY_CAPABILITIES = new Set([
+  "act",
+  "voice_control",
+  "grant",
+  "enroll",
+]);
+
+function validPersonId(value) {
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    !/\s/.test(value.trim()) &&
+    value.trim() !== "unknown"
+  );
+}
+
+function handleEnrollSpeaker(msg) {
+  const personId = typeof msg.personId === "string" ? msg.personId.trim() : "";
+  const name = typeof msg.name === "string" ? msg.name.trim() : "";
+  const candidateId =
+    typeof msg.candidateId === "string" ? msg.candidateId.trim() : "";
+  const reply = {
+    type: "enroll_result",
+    ok: false,
+    personId: personId || null,
+    name: name || null,
+  };
+  if (!validPersonId(personId)) {
+    ipc({ ...reply, error: "invalid_person_id" });
+    return;
+  }
+  if (!name) {
+    ipc({ ...reply, error: "invalid_name" });
+    return;
+  }
+  const centroid = unknownSpeakers.centroid(candidateId);
+  if (!centroid) {
+    ipc({ ...reply, error: "unknown_candidate" });
+    return;
+  }
+  if (!voiceMemory) {
+    ipc({ ...reply, error: "voice_memory_unavailable" });
+    return;
+  }
+  try {
+    voiceMemory.enrollPerson(personId, name, centroid, { by: "owner" });
+    if (msg.readStatus === true) {
+      voiceMemory.grant(personId, "read_status", { by: "owner" });
+    }
+    refreshSpeakerCentroids();
+    unknownSpeakers.forget(candidateId);
+    log("speaker_enrolled", {
+      candidate_id: candidateId,
+      person_id: personId,
+      read_status: msg.readStatus === true,
+    });
+    ipc({ type: "enroll_result", ok: true, personId, name });
+    publishSpeakerCandidates();
+  } catch (err) {
+    ipc({
+      ...reply,
+      error: String(err?.message ?? err).slice(0, 200),
+    });
+  }
+}
+
+function handleForgetCandidate(msg) {
+  const candidateId =
+    typeof msg.candidateId === "string" ? msg.candidateId.trim() : "";
+  const reply = {
+    type: "forget_result",
+    ok: false,
+    candidateId: candidateId || null,
+  };
+  if (!candidateId || !unknownSpeakers.forget(candidateId)) {
+    ipc({ ...reply, error: "unknown_candidate" });
+    return;
+  }
+  log("speaker_candidate_forgotten", { candidate_id: candidateId });
+  ipc({ ...reply, ok: true });
+  publishSpeakerCandidates();
+}
+
+function handleCapabilityCommand(msg, action) {
+  const personId = typeof msg.personId === "string" ? msg.personId.trim() : "";
+  const capability =
+    typeof msg.capability === "string" ? msg.capability.trim() : "";
+  const reply = {
+    type: "capability_result",
+    ok: false,
+    action,
+    personId: personId || null,
+    capability: capability || null,
+  };
+  if (!validPersonId(personId)) {
+    ipc({ ...reply, error: "invalid_person_id" });
+    return;
+  }
+  if (!CAPABILITIES.includes(capability)) {
+    ipc({ ...reply, error: "unknown_capability" });
+    return;
+  }
+  if (
+    action === "grant" &&
+    OWNER_ONLY_CAPABILITIES.has(capability) &&
+    personId !== "owner"
+  ) {
+    ipc({ ...reply, reason: "owner_only", error: "owner_only" });
+    return;
+  }
+  if (!voiceMemory) {
+    ipc({ ...reply, error: "voice_memory_unavailable" });
+    return;
+  }
+  try {
+    if (action === "grant") {
+      voiceMemory.grant(personId, capability, { by: "owner" });
+    } else {
+      voiceMemory.revoke(personId, capability, { by: "owner" });
+    }
+    log("capability_changed", {
+      action,
+      person_id: personId,
+      capability,
+    });
+    ipc({ ...reply, ok: true });
+  } catch (err) {
+    ipc({ ...reply, error: String(err?.message ?? err).slice(0, 200) });
+  }
+}
+
 readline
   .createInterface({ input: process.stdin })
   .on("line", (line) => {
@@ -2226,6 +2735,12 @@ readline
     if (msg.type === "answer") handleAnswer(msg);
     else if (msg.type === "notice") handleNotice(msg);
     else if (msg.type === "stop") shutdown("parent_stop");
+    else if (msg.type === "enroll_speaker") handleEnrollSpeaker(msg);
+    else if (msg.type === "forget_candidate") handleForgetCandidate(msg);
+    else if (msg.type === "grant_capability")
+      handleCapabilityCommand(msg, "grant");
+    else if (msg.type === "revoke_capability")
+      handleCapabilityCommand(msg, "revoke");
   })
   .on("close", () => shutdown("parent_eof"));
 
@@ -2240,6 +2755,19 @@ if (INPUT_FILE) {
   startPlayer();
   startMic();
 }
+for (const problem of VOICE_CONFIG.invalid) {
+  log("voice_config_invalid", {
+    path: VOICE_CONFIG.path,
+    ...problem,
+  });
+}
+log("voice_config", {
+  addressee: ADDRESSEE.mode,
+  addresseeArm: ADDRESSEE.arm,
+  calibration: CALIBRATION,
+  source: VOICE_CONFIG.sources,
+  file: VOICE_CONFIG.present ? VOICE_CONFIG.path : null,
+});
 log("started", {
   url: FISH_URL,
   mic: INPUT_FILE ?? MIC_DEVICE,
@@ -2270,6 +2798,10 @@ log("started", {
   },
 });
 emitState(true);
+const existingCandidates = unknownSpeakers.candidates();
+if (existingCandidates.length > 0) {
+  ipc({ type: "speaker_candidates", candidates: existingCandidates });
+}
 connect();
 setInterval(() => {
   log("heartbeat", {

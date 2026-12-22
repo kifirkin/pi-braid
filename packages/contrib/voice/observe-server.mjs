@@ -10,7 +10,8 @@
 
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -20,6 +21,13 @@ const DEFAULT_PORT = 8791;
 const DEFAULT_RING = 500;
 const UI_FILE = join(HERE, "ui", "index.html");
 const DEMO_FILE = join(HERE, "ui", "demo-session.json");
+const DEFAULT_TRACES_DIR = join(
+  process.env.FISH_VOICE_DIR || join(homedir(), ".pi/agent/braid", "voice"),
+  "traces",
+);
+const TRACE_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TRACE_DEFAULT_LIMIT = 200;
+const TRACE_MAX_LIMIT = 2000;
 
 const isObject = (value) =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -43,6 +51,10 @@ export function startServer(options = {}) {
       ? process.env.FISH_VOICE_UI_DEMO === "1"
       : Boolean(options.demo);
   const demoFile = options.demoFile ?? DEMO_FILE;
+  const tracesDir =
+    typeof options.tracesDir === "string" && options.tracesDir
+      ? options.tracesDir
+      : DEFAULT_TRACES_DIR;
 
   const records = [];
   const clients = new Map();
@@ -147,6 +159,79 @@ export function startServer(options = {}) {
     res.end(text);
   }
 
+  async function readTraceFile(day) {
+    const path = join(tracesDir, `${day}.jsonl`);
+    let text = "";
+    try {
+      text = await readFile(path, "utf8");
+    } catch (err) {
+      if (err?.code === "ENOENT") return [];
+      return [];
+    }
+    const rows = [];
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        rows.push(JSON.parse(line));
+      } catch {
+        /* a torn trace line is skipped */
+      }
+    }
+    return rows;
+  }
+
+  async function serveTraces(url, res) {
+    const dayParam = url.searchParams.get("day");
+    const day = dayParam ?? new Date().toISOString().slice(0, 10);
+    if (!TRACE_DAY_RE.test(day)) {
+      writeJson(res, 400, { error: "invalid day" });
+      return;
+    }
+    const rawLimit = url.searchParams.get("limit");
+    const limitNumber = rawLimit === null ? NaN : Number(rawLimit);
+    const limit =
+      Number.isInteger(limitNumber) && limitNumber > 0
+        ? Math.min(TRACE_MAX_LIMIT, limitNumber)
+        : TRACE_DEFAULT_LIMIT;
+    const rows = await readTraceFile(day);
+    writeJson(res, 200, rows.reverse().slice(0, limit));
+  }
+
+  async function serveTrace(traceId, res) {
+    let id = traceId;
+    try {
+      id = decodeURIComponent(traceId);
+    } catch {
+      writeJson(res, 400, { error: "bad trace id" });
+      return;
+    }
+    if (!id) {
+      writeJson(res, 404, { error: "not found" });
+      return;
+    }
+    let files = [];
+    try {
+      files = (await readdir(tracesDir)).filter((name) =>
+        name.endsWith(".jsonl"),
+      );
+    } catch {
+      files = [];
+    }
+    const matches = [];
+    for (const file of files.sort()) {
+      const rows = await readTraceFile(file.slice(0, -".jsonl".length));
+      for (const row of rows) {
+        if (row && row.trace_id === id) matches.push(row);
+      }
+    }
+    if (matches.length === 0) {
+      writeJson(res, 404, { error: "not found" });
+      return;
+    }
+    matches.sort((a, b) => (a.t0 ?? 0) - (b.t0 ?? 0));
+    writeJson(res, 200, matches);
+  }
+
   async function servePage(res) {
     try {
       const html = await readFile(UI_FILE);
@@ -219,8 +304,10 @@ export function startServer(options = {}) {
       return;
     }
     let pathname = "/";
+    let url;
     try {
-      pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      url = new URL(req.url ?? "/", "http://127.0.0.1");
+      pathname = url.pathname;
     } catch {
       writeJson(res, 400, { error: "bad request" });
       return;
@@ -235,6 +322,14 @@ export function startServer(options = {}) {
     }
     if (pathname === "/state") {
       writeJson(res, 200, records);
+      return;
+    }
+    if (pathname === "/traces") {
+      void serveTraces(url, res);
+      return;
+    }
+    if (pathname.startsWith("/trace/")) {
+      void serveTrace(pathname.slice("/trace/".length), res);
       return;
     }
     if (pathname === "/health") {
@@ -263,6 +358,7 @@ export function startServer(options = {}) {
     port: requestedPort,
     url: `http://${HOST}:${requestedPort}/`,
     ring: records,
+    tracesDir,
     server,
     ready,
     publish,

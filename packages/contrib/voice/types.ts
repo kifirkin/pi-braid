@@ -28,6 +28,15 @@ export interface SpeakerInfo {
   quality?: SpeakerQuality | null;
 }
 
+export interface SpeakerCandidate {
+  candidateId: string;
+  size: number;
+  firstSeen: string;
+  lastSeen: string;
+  meanScore: number | null;
+  suggestedLabel: string;
+}
+
 export interface PendingAsk {
   id: string;
   request: string;
@@ -45,6 +54,29 @@ export type ChildMessage =
       context?: string;
       speaker?: SpeakerInfo;
     }
+  | { type: "speaker_candidates"; candidates: SpeakerCandidate[] }
+  | {
+      type: "enroll_result";
+      ok: boolean;
+      personId: string | null;
+      name: string | null;
+      error?: string;
+    }
+  | {
+      type: "forget_result";
+      ok: boolean;
+      candidateId: string | null;
+      error?: string;
+    }
+  | {
+      type: "capability_result";
+      ok: boolean;
+      action: "grant" | "revoke";
+      personId: string | null;
+      capability: string | null;
+      reason?: string;
+      error?: string;
+    }
   | { type: "stop_requested" }
   | { type: "fatal"; message: string }
   | { type: "closed"; code?: number | string; reason?: string };
@@ -52,4 +84,14 @@ export type ChildMessage =
 export type ChildCommand =
   | { type: "answer"; id: string; text: string }
   | { type: "notice"; id: string }
-  | { type: "stop" };
+  | { type: "stop" }
+  | {
+      type: "enroll_speaker";
+      candidateId: string;
+      personId: string;
+      name: string;
+      readStatus?: boolean;
+    }
+  | { type: "forget_candidate"; candidateId: string }
+  | { type: "grant_capability"; personId: string; capability: string }
+  | { type: "revoke_capability"; personId: string; capability: string };
