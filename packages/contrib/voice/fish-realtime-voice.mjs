@@ -65,6 +65,7 @@ const INPUT_FILE = process.env.FISH_VOICE_INPUT_FILE || null;
 const INPUT_SPEED = envNumber("FISH_VOICE_INPUT_SPEED", 1);
 const EXIT_AFTER_TURN = process.env.FISH_VOICE_EXIT_AFTER_TURN === "1";
 const SPK_OVERRIDE = process.env.FISH_VOICE_SPK_OVERRIDE || null;
+const CALIBRATION = process.env.FISH_VOICE_CALIBRATION === "1";
 const VAD = {
   dbfs: envNumber("FISH_VOICE_VAD_DBFS", DEFAULT_VAD.dbfs),
   silenceMs: envNumber("FISH_VOICE_VAD_SILENCE_MS", DEFAULT_VAD.silenceMs),
@@ -509,6 +510,8 @@ let preRoll = Buffer.alloc(0);
 let turnPcm = null;
 let capturingTurn = false;
 let currentSpeaker = null;
+let pendingCommitSpeaker = null;
+const speakerByItem = new Map();
 let replyHold = false;
 let replyHoldTimer = null;
 let followupResponsePending = false;
@@ -581,14 +584,24 @@ function finishTurnCapture() {
     name: matched ? speakerNames.get(result.personId) || result.personId : null,
     confidence: result.confidence ?? null,
     margin: result.margin ?? null,
+    bestScore: result.bestScore ?? null,
+    secondScore: result.secondScore ?? null,
     quality: result.quality ?? null,
   };
+  pendingCommitSpeaker = currentSpeaker;
   log("speaker_decision", {
     personId: currentSpeaker.personId,
     name: currentSpeaker.name,
     confidence: currentSpeaker.confidence,
     margin: currentSpeaker.margin,
     quality: currentSpeaker.quality,
+  });
+  logCalibration({
+    speechMs: null,
+    speaker: currentSpeaker,
+    decision: null,
+    reason: currentSpeaker.quality?.reason ?? null,
+    personId: currentSpeaker.personId,
   });
   observe.emit("speaker", {
     personId: currentSpeaker.personId ?? null,
@@ -929,22 +942,25 @@ function replayTranscript() {
   if (entries.length) log("transcript_replayed", { count: entries.length });
 }
 
-function speakerPayload() {
+function speakerPayload(itemId = null) {
+  if (itemId) {
+    const bound = speakerByItem.get(itemId);
+    if (bound) return bound;
+  }
   if (speakerId) {
-    return (
-      currentSpeaker ?? {
-        personId: "unknown",
-        name: null,
-        confidence: null,
-        margin: null,
-        quality: {
-          durSec: 0,
-          rmsDb: null,
-          gateOk: false,
-          reason: "no_turn_audio",
-        },
-      }
-    );
+    if (!itemId && currentSpeaker) return currentSpeaker;
+    return {
+      personId: "unknown",
+      name: null,
+      confidence: null,
+      margin: null,
+      quality: {
+        durSec: 0,
+        rmsDb: null,
+        gateOk: false,
+        reason: itemId ? "unbound_turn" : "no_turn_audio",
+      },
+    };
   }
   return {
     personId: "unknown",
@@ -960,6 +976,32 @@ function speakerPayload() {
   };
 }
 
+function bindSpeakerToItem(itemId, speaker) {
+  if (!itemId || !speaker) return;
+  speakerByItem.set(itemId, speaker);
+  while (speakerByItem.size > 200) {
+    const oldest = speakerByItem.keys().next().value;
+    speakerByItem.delete(oldest);
+  }
+}
+
+function logCalibration({ speechMs, speaker, decision, reason, personId }) {
+  if (!CALIBRATION) return;
+  log("speaker_calibration", {
+    ...(speechMs === null || speechMs === undefined
+      ? { speechMs: null }
+      : { speechMs }),
+    bestScore: speaker?.bestScore ?? speaker?.confidence ?? null,
+    secondScore: speaker?.secondScore ?? null,
+    margin: speaker?.margin ?? null,
+    durSec: speaker?.quality?.durSec ?? null,
+    rmsDb: speaker?.quality?.rmsDb ?? null,
+    decision: decision ?? null,
+    reason: reason ?? null,
+    personId: personId ?? speaker?.personId ?? "unknown",
+  });
+}
+
 function speakerFromResult(result) {
   const matched = result.personId && result.personId !== "unknown";
   return {
@@ -968,6 +1010,8 @@ function speakerFromResult(result) {
     name: matched ? speakerNames.get(result.personId) || result.personId : null,
     confidence: result.confidence ?? null,
     margin: result.margin ?? null,
+    bestScore: result.bestScore ?? null,
+    secondScore: result.secondScore ?? null,
     quality: result.quality ?? null,
   };
 }
@@ -981,6 +1025,8 @@ function resolveTurnSpeaker(pcm) {
       name: owner ? speakerNames.get("owner") || "owner" : null,
       confidence: owner ? 0.99 : 0.1,
       margin: owner ? 0.98 : 0.02,
+      bestScore: owner ? 0.99 : 0.1,
+      secondScore: null,
       quality: {
         durSec: +(pcm.length / 2 / RATE).toFixed(2),
         rmsDb: null,
@@ -1002,6 +1048,8 @@ function resolveTurnSpeaker(pcm) {
       name: null,
       confidence: null,
       margin: null,
+      bestScore: null,
+      secondScore: null,
       quality: { gateOk: false, reason: "speaker_error" },
     };
   }
@@ -1019,6 +1067,7 @@ const turnTracker = createTurnTracker({
 function handleTurnEvent(event) {
   if (event.type === "turn_start") {
     callerSpeaking = true;
+    currentSpeaker = null;
     lastTurnEventAt = Date.now();
     log("turn_start", { mode: TURN_MODE });
     observe.emit("turn", { phase: "open", speechMs: 0 });
@@ -1028,6 +1077,22 @@ function handleTurnEvent(event) {
   lastTurnEventAt = Date.now();
   const speaker = event.speaker ?? null;
   lastTurnSpeechMs = event.speechMs ?? 0;
+  if (speaker) {
+    log("speaker_decision", {
+      personId: speaker.personId ?? "unknown",
+      name: speaker.name ?? null,
+      confidence: speaker.confidence ?? null,
+      margin: speaker.margin ?? null,
+      quality: speaker.quality ?? null,
+    });
+  }
+  logCalibration({
+    speechMs: event.speechMs,
+    speaker,
+    decision: event.decision,
+    reason: event.reason,
+    personId: speaker?.personId ?? "unknown",
+  });
   if (event.decision === "commit") {
     currentSpeaker = speaker ?? {
       personId: "unknown",
@@ -1036,6 +1101,7 @@ function handleTurnEvent(event) {
       margin: null,
       quality: { gateOk: true, reason: "gate_open" },
     };
+    pendingCommitSpeaker = currentSpeaker;
     if (activeAudioRid) {
       log("barge_in", { response_id: activeAudioRid });
       suppressed.add(activeAudioRid);
@@ -1045,6 +1111,7 @@ function handleTurnEvent(event) {
     awaitingCommitResponse = true;
     if (!sendJson({ type: "input_audio_buffer.commit" })) {
       awaitingCommitResponse = false;
+      pendingCommitSpeaker = null;
       log("turn_commit_skipped", { reason: "socket_not_ready" });
       observe.emit("turn", {
         phase: "skipped",
@@ -1058,6 +1125,7 @@ function handleTurnEvent(event) {
       reason: event.reason,
       person_id: currentSpeaker.personId,
       confidence: currentSpeaker.confidence,
+      margin: currentSpeaker.margin ?? null,
     });
     observe.emit("turn", {
       phase: "commit",
@@ -1084,6 +1152,7 @@ function handleTurnEvent(event) {
     reason: event.reason,
     person_id: speaker?.personId ?? null,
     confidence: speaker?.confidence ?? null,
+    margin: speaker?.margin ?? null,
   });
   observe.emit("turn", {
     phase: "cleared",
@@ -1164,7 +1233,9 @@ function emitFallbackAsk(responseId) {
   const id = `fallback_${responseId ?? Date.now()}`;
   askedForItemId = lastCaller.itemId;
   pendingAskIds.add(id);
-  const speaker = speakerPayload();
+  const speaker = speakerPayload(
+    responseTurnItem(responseId) ?? lastCaller.itemId ?? null,
+  );
   askSentAt.set(id, Date.now());
   log("fallback_ask", {
     id,
@@ -1491,6 +1562,7 @@ function handleFunctionCall(event) {
       sendToolOutput(callId, "No request was provided.");
       return;
     }
+    const itemId = lastCaller?.itemId ?? null;
     const forward = () => {
       if (
         lastCaller &&
@@ -1505,7 +1577,7 @@ function handleFunctionCall(event) {
         return;
       }
       pendingAskIds.add(callId);
-      const speaker = speakerPayload();
+      const speaker = speakerPayload(itemId);
       askSentAt.set(callId, Date.now());
       log("ask_sent", {
         call_id: callId,
@@ -1536,7 +1608,6 @@ function handleFunctionCall(event) {
         speaker,
       });
     };
-    const itemId = lastCaller?.itemId ?? null;
     if (ADDRESSEE.mode === "on" && itemId) {
       const decision = addresseeByItem.get(itemId);
       const block = () => {
@@ -1624,6 +1695,7 @@ function handleEvent(raw) {
       return;
     }
     callerSpeaking = true;
+    currentSpeaker = null;
     lastTurnEventAt = Date.now();
     startTurnCapture();
     observe.emit("turn", { phase: "open", speechMs: 0 });
@@ -1650,6 +1722,11 @@ function handleEvent(raw) {
   } else if (type === "input_audio_buffer.committed") {
     uncommittedBytes = 0;
     lastTurnEventAt = Date.now();
+    const committedSpeaker = pendingCommitSpeaker ?? currentSpeaker;
+    if (event.item_id && committedSpeaker) {
+      bindSpeakerToItem(event.item_id, committedSpeaker);
+    }
+    pendingCommitSpeaker = null;
     log("turn_committed", {
       item_id: event.item_id ?? null,
       manual: MANUAL_TURNS,
@@ -1668,11 +1745,11 @@ function handleEvent(raw) {
       turnCommitted = true;
       if (awaitingCommitResponse) {
         awaitingCommitResponse = false;
-        if (ADDRESSEE.mode === "on") pendingTurnItemId = itemId;
+        pendingTurnItemId = itemId;
         sendJson({ type: "response.create" });
         log("turn_response_requested", { item_id: itemId });
       }
-    } else if (ADDRESSEE.mode === "on" && event.item_id) {
+    } else if (event.item_id) {
       pendingTurnItemId = event.item_id;
     }
   } else if (type === "input_audio_buffer.cleared") {
@@ -1702,15 +1779,15 @@ function handleEvent(raw) {
     if (text) {
       const previousItem = lastCaller?.itemId ?? null;
       const itemId = event.item_id ?? `t_${Date.now()}`;
+      const speaker = speakerPayload(itemId);
       log("caller_transcript", {
         chars: text.length,
         text: text.slice(0, 500),
-        speaker_person_id: currentSpeaker?.personId ?? null,
+        speaker_person_id: speaker.personId ?? null,
       });
       lastCaller = { itemId, text };
       if (pendingAskIds.size > 0 && itemId !== previousItem)
         askedForItemId = itemId;
-      const speaker = speakerPayload();
       const priorTurn = priorTranscriptTurn();
       const promiseCheck =
         pendingPromiseCheck && Date.now() - pendingPromiseCheck.at < 5000
@@ -1719,7 +1796,7 @@ function handleEvent(raw) {
       if (promiseCheck) pendingPromiseCheck = null;
       const recordRow = (decision) =>
         recordTranscript("caller", text, {
-          ...(currentSpeaker ? { speaker: currentSpeaker } : {}),
+          speaker,
           ...(ADDRESSEE.mode === "on" && decision
             ? { addressee: addresseeDecisionMeta(decision) }
             : {}),
@@ -1984,6 +2061,8 @@ function connect() {
   turnResponseByItem.clear();
   turnItemByResponse.clear();
   addresseeSuppressed.clear();
+  speakerByItem.clear();
+  pendingCommitSpeaker = null;
   pendingTurnItemId = null;
   turnTracker.drop();
   pendingSystemItems.length = 0;

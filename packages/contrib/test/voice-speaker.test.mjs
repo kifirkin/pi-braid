@@ -72,6 +72,8 @@ test("speaker-id matches enrolled centroids and gates short/quiet turns", () => 
   assert.equal(ownerTurn.personId, "owner");
   assert.equal(ownerTurn.confidence, 1);
   assert.equal(ownerTurn.margin, 1);
+  assert.equal(ownerTurn.bestScore, 1);
+  assert.equal(ownerTurn.secondScore, 0);
 
   const guestTurn = speaker.resolve({ samples: constantClip(2, -0.8).samples });
   assert.equal(guestTurn.personId, "guest");

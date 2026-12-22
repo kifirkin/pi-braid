@@ -122,11 +122,25 @@ export function createSpeakerId({
     if (rms < minRmsDb) {
       quality.gateOk = false;
       quality.reason = "too_quiet";
-      return { personId: "unknown", confidence: null, margin: null, quality };
+      return {
+        personId: "unknown",
+        confidence: null,
+        margin: null,
+        bestScore: null,
+        secondScore: null,
+        quality,
+      };
     }
     if (enrolled.size === 0) {
       quality.reason = "no_enrollments";
-      return { personId: "unknown", confidence: null, margin: null, quality };
+      return {
+        personId: "unknown",
+        confidence: null,
+        margin: null,
+        bestScore: null,
+        secondScore: null,
+        quality,
+      };
     }
     const tooShort = durSec < minDurationSec;
     if (durSec < 0.5) {
@@ -137,6 +151,8 @@ export function createSpeakerId({
         bestPerson: null,
         confidence: null,
         margin: null,
+        bestScore: null,
+        secondScore: null,
         quality,
       };
     }
@@ -145,7 +161,8 @@ export function createSpeakerId({
       .map(([id, centroid]) => ({ id, score: cos(embedding, centroid) }))
       .sort((a, b) => b.score - a.score);
     const best = scores[0];
-    const second = scores[1]?.score ?? -1;
+    const secondScore = scores[1]?.score ?? null;
+    const second = secondScore ?? -1;
     const margin = best.score - second;
     if (tooShort) {
       // The scores are still returned: the turn gate may weigh a short clip
@@ -160,6 +177,8 @@ export function createSpeakerId({
       personId: accepted ? best.id : "unknown",
       confidence: +best.score.toFixed(3),
       margin: +margin.toFixed(3),
+      bestScore: +best.score.toFixed(3),
+      secondScore: secondScore === null ? null : +secondScore.toFixed(3),
       quality,
     };
   }

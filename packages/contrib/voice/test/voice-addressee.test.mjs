@@ -7,7 +7,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -133,10 +139,14 @@ async function startHarness({
   extraEnv = {},
   transcriptDelayMs = 40,
   doneDelayMs = 300,
+  setup = null,
+  inputBuilder = null,
 } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "voice-addressee-"));
   const inputFile = join(tmp, "input.raw");
-  makeTurnInput(inputFile, Math.max(1, turns.length));
+  if (setup) setup(tmp);
+  if (inputBuilder) inputBuilder(inputFile);
+  else makeTurnInput(inputFile, Math.max(1, turns.length));
   const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
   await new Promise((resolve) => wss.once("listening", resolve));
   const port = wss.address().port;
@@ -1017,5 +1027,252 @@ test("on + rule arm: suppresses only a turn with no address cue and no direct re
   } finally {
     await h.close();
     await jev.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Speaker binding across a later cleared turn
+// ---------------------------------------------------------------------------
+
+/** Deterministic fake sherpa addon + an enrolled owner centroid: the loud
+ *  owner tone embeds onto the owner axis, the quieter colleague tone onto an
+ *  orthogonal one, so the gate commits the first turn and clears the second
+ *  as unknown_speaker. */
+function ownerSpeakerFixture(tmp) {
+  const model = join(
+    tmp,
+    "models",
+    "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
+  );
+  mkdirSync(dirname(model), { recursive: true });
+  writeFileSync(model, "");
+  mkdirSync(join(tmp, "node_modules", "sherpa-onnx-node"), {
+    recursive: true,
+  });
+  writeFileSync(
+    join(tmp, "node_modules", "sherpa-onnx-node", "index.js"),
+    [
+      "class SpeakerEmbeddingExtractor {",
+      "  constructor(config) {",
+      "    if (!config || !config.model) throw new Error('model required');",
+      "    this.dim = 4;",
+      "  }",
+      "  createStream() {",
+      "    return {",
+      "      samples: null,",
+      "      acceptWaveform({ samples, sampleRate }) {",
+      "        if (sampleRate !== 16000) throw new Error('expected 16 kHz');",
+      "        this.samples = samples;",
+      "      },",
+      "    };",
+      "  }",
+      "  compute(stream) {",
+      "    let peak = 0;",
+      "    for (const s of stream.samples || []) {",
+      "      const v = Math.abs(s);",
+      "      if (v > peak) peak = v;",
+      "    }",
+      "    if (peak > 0.15) return Float32Array.from([1, 0, 0, 0]);",
+      "    if (peak > 0.03) return Float32Array.from([0, 1, 0, 0]);",
+      "    return Float32Array.from([0, 0, 1, 0]);",
+      "  }",
+      "}",
+      "module.exports = { SpeakerEmbeddingExtractor };",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(tmp, "package.json"),
+    JSON.stringify({ name: "voice-fixture" }),
+  );
+  mkdirSync(join(tmp, "memory"), { recursive: true });
+  const enrollment = {
+    at: "2026-12-22T00:00:00.000Z",
+    kind: "enroll",
+    personId: "owner",
+    name: "Owner",
+    centroid: [1, 0, 0, 0],
+    dim: 4,
+    by: "system",
+  };
+  writeFileSync(
+    join(tmp, "memory", "enrollments.jsonl"),
+    JSON.stringify(enrollment) + "\n",
+  );
+  writeFileSync(
+    join(tmp, "memory", "people.json"),
+    JSON.stringify({
+      owner: {
+        id: "owner",
+        name: "Owner",
+        aliases: [],
+        centroid: [1, 0, 0, 0],
+        dim: 4,
+        enrolledAt: enrollment.at,
+        enrolledBy: "system",
+      },
+    }),
+  );
+}
+
+/** Two loud turns: owner first, then a colleague whose embedding misses the
+ *  owner centroid, long enough to clear as unknown_speaker, not too_short. */
+function ownerThenColleagueInput(file) {
+  const rate = 24000;
+  const silence = (s) => Buffer.alloc(Math.round(rate * 2 * s));
+  const tone = (s, amp) => {
+    const buf = Buffer.alloc(Math.round(rate * 2 * s));
+    for (let i = 0; i < buf.length / 2; i++) buf.writeInt16LE(amp, i * 2);
+    return buf;
+  };
+  writeFileSync(
+    file,
+    Buffer.concat([
+      silence(0.2),
+      tone(2.0, 8000),
+      silence(0.9),
+      tone(2.0, 3000),
+      silence(0.9),
+    ]),
+  );
+}
+
+test("manual: an owner commit keeps its speaker for the transcript row and the fallback ask after a later turn is cleared", async () => {
+  const OWNER_TEXT = "Брейд, проверь почту;";
+  const h = await startHarness({
+    addressee: "off",
+    systemone: "off",
+    turns: [{ text: OWNER_TEXT, reply: "Спрошу у Брейда." }],
+    transcriptDelayMs: 3000,
+    doneDelayMs: 3800,
+    setup: ownerSpeakerFixture,
+    inputBuilder: ownerThenColleagueInput,
+    extraEnv: {
+      FISH_VOICE_SPK: "1",
+      FISH_VOICE_SPK_OVERRIDE: "",
+      FISH_VOICE_CALIBRATION: "1",
+    },
+  });
+  try {
+    await h.waitFor(
+      () => /"reason":"unknown_speaker"/.test(h.readLog()),
+      "the colleague turn cleared after the owner commit",
+      15000,
+    );
+    await h.waitFor(
+      () => h.asks().some((m) => m.id.startsWith("fallback_")),
+      "the promise fallback ask",
+      15000,
+    );
+    const log = h.readLog();
+    const commitAt = log.indexOf("turn_commit");
+    const clearAt = log.indexOf('"reason":"unknown_speaker"');
+    assert.ok(
+      commitAt >= 0 && clearAt > commitAt,
+      "the owner commit precedes the cleared colleague turn",
+    );
+    assert.match(
+      log.slice(commitAt, clearAt),
+      /"person_id":"owner"/,
+      "the committed turn is attributed to the owner",
+    );
+    const ask = h.asks().find((m) => m.id.startsWith("fallback_"));
+    assert.equal(ask.request, OWNER_TEXT);
+    assert.equal(
+      ask.speaker.personId,
+      "owner",
+      `fallback ask speaker: ${JSON.stringify(ask.speaker)}`,
+    );
+    await h.waitFor(
+      () =>
+        h
+          .readTranscript()
+          .some((r) => r.role === "caller" && r.text === OWNER_TEXT),
+      "the caller transcript row",
+      15000,
+    );
+    const row = h
+      .readTranscript()
+      .find((r) => r.role === "caller" && r.text === OWNER_TEXT);
+    assert.equal(
+      row.speaker?.personId,
+      "owner",
+      `transcript speaker: ${JSON.stringify(row.speaker)}`,
+    );
+    assert.equal(row.speaker?.name, "Owner");
+    assert.match(
+      h.logLine(/speaker_calibration/),
+      /"decision":"commit"/,
+      "the calibration log records the committed turn",
+    );
+    assert.match(
+      h.logLine(/speaker_calibration/),
+      /"bestScore"/,
+      "the calibration log carries the best score",
+    );
+    assert.ok(
+      h.logLine(/ speaker_decision /),
+      "speaker_decision is logged in manual mode",
+    );
+    assert.match(
+      h.readLog(),
+      /turn_commit .*"margin":/,
+      "turn_commit logs the margin",
+    );
+    assert.match(
+      h.readLog(),
+      /turn_cleared .*"margin":/,
+      "turn_cleared logs the margin",
+    );
+  } finally {
+    await h.close();
+  }
+});
+
+test("manual: a model ask_braid call after a later cleared turn keeps the committed owner speaker", async () => {
+  const OWNER_TEXT = "Брейд, проверь почту;";
+  const h = await startHarness({
+    addressee: "off",
+    systemone: "off",
+    turns: [{ text: OWNER_TEXT, reply: "Готово." }],
+    transcriptDelayMs: 2000,
+    doneDelayMs: 800,
+    setup: ownerSpeakerFixture,
+    inputBuilder: ownerThenColleagueInput,
+    extraEnv: {
+      FISH_VOICE_SPK: "1",
+      FISH_VOICE_SPK_OVERRIDE: "",
+      FISH_VOICE_INPUT_SPEED: "2",
+    },
+  });
+  try {
+    await h.waitFor(
+      () => /"reason":"unknown_speaker"/.test(h.readLog()),
+      "the colleague turn cleared after the owner commit",
+      12000,
+    );
+    await h.waitFor(
+      () =>
+        h
+          .readTranscript()
+          .some((r) => r.role === "caller" && r.text === OWNER_TEXT),
+      "the caller transcript row after the cleared turn",
+      12000,
+    );
+    h.modelAsk("call_owner_1", OWNER_TEXT);
+    await h.waitFor(
+      () => h.asks().some((m) => m.id === "call_owner_1"),
+      "the model ask after the cleared turn",
+      12000,
+    );
+    const ask = h.asks().find((m) => m.id === "call_owner_1");
+    assert.equal(ask.request, OWNER_TEXT);
+    assert.equal(
+      ask.speaker.personId,
+      "owner",
+      `model ask speaker: ${JSON.stringify(ask.speaker)}`,
+    );
+    assert.equal(ask.speaker.name, "Owner");
+  } finally {
+    await h.close();
   }
 });
