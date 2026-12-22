@@ -29,12 +29,14 @@ function noopObserver(enabled, reason) {
  * @param {number} [options.ring]
  * @param {object|Function} [options.server] test injection: a module-like
  *   object with a startServer function, or the start function itself
+ * @param {string} [options.tracesDir] turn-trace directory passed to the server
  */
 export function createObserver({
   enabled = true,
   port = DEFAULT_PORT,
   ring = DEFAULT_RING,
   server,
+  tracesDir,
 } = {}) {
   if (!enabled) return noopObserver(false, "disabled");
   const capacity = Number.isInteger(ring) && ring > 0 ? ring : DEFAULT_RING;
@@ -138,7 +140,10 @@ export function createObserver({
   function attach(start) {
     let started;
     try {
-      started = start({ port: listenPort, ring: capacity });
+      const options = { port: listenPort, ring: capacity };
+      if (typeof tracesDir === "string" && tracesDir)
+        options.tracesDir = tracesDir;
+      started = start(options);
     } catch {
       return;
     }

@@ -131,18 +131,6 @@ export function createSpeakerId({
         quality,
       };
     }
-    if (enrolled.size === 0) {
-      quality.reason = "no_enrollments";
-      return {
-        personId: "unknown",
-        confidence: null,
-        margin: null,
-        bestScore: null,
-        secondScore: null,
-        quality,
-      };
-    }
-    const tooShort = durSec < minDurationSec;
     if (durSec < 0.5) {
       quality.gateOk = false;
       quality.reason = "too_short";
@@ -157,6 +145,19 @@ export function createSpeakerId({
       };
     }
     const embedding = norm(embed(samples, sampleRate));
+    if (enrolled.size === 0) {
+      quality.reason = "no_enrollments";
+      return {
+        personId: "unknown",
+        confidence: null,
+        margin: null,
+        bestScore: null,
+        secondScore: null,
+        quality,
+        embedding,
+      };
+    }
+    const tooShort = durSec < minDurationSec;
     const scores = [...enrolled]
       .map(([id, centroid]) => ({ id, score: cos(embedding, centroid) }))
       .sort((a, b) => b.score - a.score);
@@ -180,6 +181,7 @@ export function createSpeakerId({
       bestScore: +best.score.toFixed(3),
       secondScore: secondScore === null ? null : +secondScore.toFixed(3),
       quality,
+      embedding,
     };
   }
 
