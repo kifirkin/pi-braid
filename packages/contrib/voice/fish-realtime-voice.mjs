@@ -17,6 +17,12 @@ import { createRequire } from "node:module";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { decide as systemOneDecide, loadSystemOneConfig } from "./jev.mjs";
+import {
+  decideJev,
+  decideRule,
+  failOpenDecision,
+  loadAddresseeConfig,
+} from "./addressee.mjs";
 import { createObserver } from "./observe.mjs";
 import { createSpeakerId, pcm24kTo16k } from "./speaker-id.mjs";
 import { createTurnTracker, DEFAULT_VAD, frameDbfs } from "./turn-gate.mjs";
@@ -84,6 +90,7 @@ const CLIENT_VERSION = (() => {
   }
 })();
 const SYSTEMONE = loadSystemOneConfig();
+const ADDRESSEE = loadAddresseeConfig();
 const observe = createObserver({
   enabled: process.env.FISH_VOICE_UI !== "off",
   port: Number(process.env.FISH_VOICE_UI_PORT || 8791),
@@ -226,6 +233,7 @@ function recordTranscript(role, text, extra = {}) {
     role,
     text: String(text).slice(0, 4000),
     ...(extra.speaker ? { speaker: extra.speaker } : {}),
+    ...(extra.addressee ? { addressee: extra.addressee } : {}),
   };
   transcript.push(entry);
   while (transcript.length > 200) transcript.shift();
@@ -266,6 +274,153 @@ function recentTranscriptContext(maxChars = 1200) {
       return `${prefix}: ${entry.text}`;
     })
     .join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Addressee gate: does the caller's turn speak to the assistant, or to
+// someone else in the room? Only `on` changes behaviour; `shadow` logs the
+// decision and leaves the ask paths and the audio exactly as they are.
+// ---------------------------------------------------------------------------
+
+function priorTranscriptTurn() {
+  for (let i = transcript.length - 1; i >= 0; i--) {
+    const entry = transcript[i];
+    if (
+      entry.role !== "caller" &&
+      entry.role !== "assistant" &&
+      entry.role !== "braid"
+    )
+      continue;
+    const text = String(entry.text ?? "");
+    return {
+      role: entry.role,
+      text: text.slice(0, 400),
+      endsQuestion: /[?？]\s*$/.test(text.trim()),
+    };
+  }
+  return null;
+}
+
+function addresseeSettled(itemId) {
+  return itemId ? (addresseeByItem.get(itemId) ?? null) : null;
+}
+
+/** Run an ask-path action now when no gate is on, or once the turn's
+ *  addressee decision settles: addressed runs it, not-addressed skips it. */
+function whenAddresseeSettled(itemId, onAddressed, onSuppressed) {
+  if (ADDRESSEE.mode !== "on" || !itemId) {
+    onAddressed?.();
+    return;
+  }
+  const decision = addresseeSettled(itemId);
+  if (decision) {
+    (decision.addressed ? onAddressed : onSuppressed)?.();
+    return;
+  }
+  const waiting = addresseeWaiting.get(itemId) ?? [];
+  waiting.push({ onAddressed, onSuppressed });
+  addresseeWaiting.set(itemId, waiting);
+}
+
+function settleAddressee(itemId, decision) {
+  addresseeByItem.set(itemId, decision);
+  const waiting = addresseeWaiting.get(itemId);
+  if (!waiting) return;
+  addresseeWaiting.delete(itemId);
+  for (const pending of waiting) {
+    try {
+      (decision.addressed ? pending.onAddressed : pending.onSuppressed)?.();
+    } catch (err) {
+      log("addressee_callback_error", {
+        error: String(err?.message ?? err).slice(0, 200),
+      });
+    }
+  }
+}
+
+function addresseeDecisionMeta(decision) {
+  return {
+    mode: ADDRESSEE.mode,
+    arm: decision.arm,
+    action: decision.action,
+    addressed: decision.addressed,
+    ...(typeof decision.p === "number" && Number.isFinite(decision.p)
+      ? { p: Number(decision.p.toFixed(3)) }
+      : {}),
+    ...(decision.reason ? { reason: decision.reason } : {}),
+    ...(decision.error ? { error: decision.error } : {}),
+    ...(decision.latencyMs !== undefined && decision.latencyMs !== null
+      ? { latency_ms: decision.latencyMs }
+      : {}),
+  };
+}
+
+/** One decision for the turn. Any failure or timeout fails open: addressed,
+ *  so the turn behaves as today. */
+async function computeAddresseeDecision({ callerText, priorTurn, speaker }) {
+  try {
+    if (ADDRESSEE.arm === "rule") {
+      const outcome = decideRule({ callerText, priorTurn });
+      return {
+        arm: "rule",
+        addressed: outcome.addressed,
+        action: outcome.addressed ? "address" : "suppress",
+        reason: outcome.reason,
+        p: null,
+        latencyMs: null,
+      };
+    }
+    const result = await decideJev(
+      { callerText, priorTurn, speaker },
+      {
+        url: ADDRESSEE.url,
+        model: ADDRESSEE.model,
+        key: ADDRESSEE.key,
+        timeoutMs: ADDRESSEE.timeoutMs,
+        addressedAt: ADDRESSEE.addressedAt,
+        suppressBelow: ADDRESSEE.suppressBelow,
+      },
+    );
+    return {
+      arm: "jev",
+      addressed: result.addressed,
+      action: result.action,
+      reason: result.action,
+      p: result.p,
+      latencyMs: result.latencyMs,
+      usage: result.usage ?? null,
+    };
+  } catch (err) {
+    const message = String(err?.message ?? err).slice(0, 200);
+    log("addressee_fallback", { arm: ADDRESSEE.arm, error: message });
+    return failOpenDecision(ADDRESSEE.arm, message);
+  }
+}
+
+/** Mute the response the same way a barge-in does: suppress its remaining
+ *  audio deltas and flush the player. */
+function muteResponseForTurn(rid, itemId) {
+  if (!rid) return false;
+  suppressed.add(rid);
+  addresseeSuppressed.add(rid);
+  if (activeAudioRid === rid) activeAudioRid = null;
+  if (playbackRid === rid) flushPlayer();
+  log("addressee_response_suppressed", {
+    response_id: rid,
+    item_id: itemId ?? null,
+  });
+  return true;
+}
+
+function suppressTurnResponse(itemId) {
+  const rid = turnResponseByItem.get(itemId) ?? null;
+  if (rid) return muteResponseForTurn(rid, itemId);
+  log("addressee_suppress_pending", { item_id: itemId });
+  return false;
+}
+
+function responseTurnItem(responseId) {
+  return responseId ? (turnItemByResponse.get(responseId) ?? null) : null;
 }
 
 const voiceMemory = (() => {
@@ -368,6 +523,12 @@ let stallLogged = false;
 const pendingSystemItems = [];
 const relayItemIds = [];
 const seenSystemItems = new Set();
+const addresseeByItem = new Map();
+const addresseeWaiting = new Map();
+const turnResponseByItem = new Map();
+const turnItemByResponse = new Map();
+const addresseeSuppressed = new Set();
+let pendingTurnItemId = null;
 
 function captureTurnChunk(chunk) {
   if (!speakerId) return;
@@ -988,6 +1149,16 @@ function handleAnswer(message) {
 
 function emitFallbackAsk(responseId) {
   if (pendingAskIds.size > 0) return "asked";
+  if (ADDRESSEE.mode === "on" && lastCaller?.itemId) {
+    const decision = addresseeSettled(lastCaller.itemId);
+    if (decision && !decision.addressed) {
+      log("addressee_fallback_blocked", {
+        response_id: responseId ?? null,
+        item_id: lastCaller.itemId,
+      });
+      return "not_addressed";
+    }
+  }
   if (!lastCaller || !lastCaller.text) return "wait";
   if (lastCaller.itemId === askedForItemId) return "noop";
   const id = `fallback_${responseId ?? Date.now()}`;
@@ -1320,49 +1491,75 @@ function handleFunctionCall(event) {
       sendToolOutput(callId, "No request was provided.");
       return;
     }
-    if (
-      lastCaller &&
-      askedForItemId === lastCaller.itemId &&
-      pendingAskIds.size > 0
-    ) {
-      log("duplicate_ask_suppressed", { call_id: callId });
+    const forward = () => {
+      if (
+        lastCaller &&
+        askedForItemId === lastCaller.itemId &&
+        pendingAskIds.size > 0
+      ) {
+        log("duplicate_ask_suppressed", { call_id: callId });
+        sendToolOutput(
+          callId,
+          "This question is already sent to Braid; the answer will arrive in a follow-up message. Just tell the caller you are checking.",
+        );
+        return;
+      }
+      pendingAskIds.add(callId);
+      const speaker = speakerPayload();
+      askSentAt.set(callId, Date.now());
+      log("ask_sent", {
+        call_id: callId,
+        chars: request.length,
+        speaker: {
+          personId: speaker.personId,
+          name: speaker.name,
+          confidence: speaker.confidence,
+          margin: speaker.margin,
+          quality: speaker.quality,
+        },
+      });
+      observe.emit("ask", {
+        id: callId,
+        text: request,
+        speaker: speaker.personId ?? null,
+        source: "model",
+      });
       sendToolOutput(
         callId,
-        "This question is already sent to Braid; the answer will arrive in a follow-up message. Just tell the caller you are checking.",
+        "Sent to Braid. The answer will arrive in a follow-up message; briefly tell the caller you are checking if that is natural.",
       );
-      return;
+      ipc({
+        type: "ask",
+        id: callId,
+        request,
+        context: recentTranscriptContext(1200),
+        speaker,
+      });
+    };
+    const itemId = lastCaller?.itemId ?? null;
+    if (ADDRESSEE.mode === "on" && itemId) {
+      const decision = addresseeByItem.get(itemId);
+      const block = () => {
+        log("addressee_ask_blocked", {
+          call_id: callId,
+          item_id: itemId,
+          source: "model",
+        });
+        sendToolOutput(
+          callId,
+          "That turn was not addressed to the assistant; do not answer it.",
+        );
+      };
+      if (decision && !decision.addressed) {
+        block();
+        return;
+      }
+      if (!decision) {
+        whenAddresseeSettled(itemId, forward, block);
+        return;
+      }
     }
-    pendingAskIds.add(callId);
-    const speaker = speakerPayload();
-    askSentAt.set(callId, Date.now());
-    log("ask_sent", {
-      call_id: callId,
-      chars: request.length,
-      speaker: {
-        personId: speaker.personId,
-        name: speaker.name,
-        confidence: speaker.confidence,
-        margin: speaker.margin,
-        quality: speaker.quality,
-      },
-    });
-    observe.emit("ask", {
-      id: callId,
-      text: request,
-      speaker: speaker.personId ?? null,
-      source: "model",
-    });
-    sendToolOutput(
-      callId,
-      "Sent to Braid. The answer will arrive in a follow-up message; briefly tell the caller you are checking if that is natural.",
-    );
-    ipc({
-      type: "ask",
-      id: callId,
-      request,
-      context: recentTranscriptContext(1200),
-      speaker,
-    });
+    forward();
   } else if (name === "get_time") {
     const now = new Date();
     const local = now.toLocaleString("en-US", {
@@ -1471,9 +1668,12 @@ function handleEvent(raw) {
       turnCommitted = true;
       if (awaitingCommitResponse) {
         awaitingCommitResponse = false;
+        if (ADDRESSEE.mode === "on") pendingTurnItemId = itemId;
         sendJson({ type: "response.create" });
         log("turn_response_requested", { item_id: itemId });
       }
+    } else if (ADDRESSEE.mode === "on" && event.item_id) {
+      pendingTurnItemId = event.item_id;
     }
   } else if (type === "input_audio_buffer.cleared") {
     uncommittedBytes = 0;
@@ -1501,35 +1701,93 @@ function handleEvent(raw) {
     const text = String(event.transcript ?? "").trim();
     if (text) {
       const previousItem = lastCaller?.itemId ?? null;
+      const itemId = event.item_id ?? `t_${Date.now()}`;
       log("caller_transcript", {
         chars: text.length,
         text: text.slice(0, 500),
         speaker_person_id: currentSpeaker?.personId ?? null,
       });
-      recordTranscript(
-        "caller",
-        text,
-        currentSpeaker ? { speaker: currentSpeaker } : {},
-      );
-      lastCaller = { itemId: event.item_id ?? `t_${Date.now()}`, text };
-      if (pendingAskIds.size > 0 && lastCaller.itemId !== previousItem)
-        askedForItemId = lastCaller.itemId;
-      maybeSystemOneAsk(lastCaller, speakerPayload());
-      if (pendingPromiseCheck && Date.now() - pendingPromiseCheck.at < 5000) {
-        const check = pendingPromiseCheck;
-        pendingPromiseCheck = null;
-        const verdict = emitFallbackAsk(check.responseId);
-        log("promise_check_after_transcript", {
-          response_id: check.responseId,
-          verdict,
+      lastCaller = { itemId, text };
+      if (pendingAskIds.size > 0 && itemId !== previousItem)
+        askedForItemId = itemId;
+      const speaker = speakerPayload();
+      const priorTurn = priorTranscriptTurn();
+      const promiseCheck =
+        pendingPromiseCheck && Date.now() - pendingPromiseCheck.at < 5000
+          ? pendingPromiseCheck
+          : null;
+      if (promiseCheck) pendingPromiseCheck = null;
+      const recordRow = (decision) =>
+        recordTranscript("caller", text, {
+          ...(currentSpeaker ? { speaker: currentSpeaker } : {}),
+          ...(ADDRESSEE.mode === "on" && decision
+            ? { addressee: addresseeDecisionMeta(decision) }
+            : {}),
+        });
+      const continueTurn = (decision) => {
+        recordRow(decision);
+        maybeSystemOneAsk(lastCaller, speaker);
+        if (promiseCheck) {
+          const verdict = emitFallbackAsk(promiseCheck.responseId);
+          log("promise_check_after_transcript", {
+            response_id: promiseCheck.responseId,
+            verdict,
+          });
+        }
+      };
+      if (ADDRESSEE.mode === "off") {
+        continueTurn(null);
+      } else if (ADDRESSEE.mode === "shadow") {
+        void computeAddresseeDecision({
+          callerText: text,
+          priorTurn,
+          speaker,
+        }).then((decision) => {
+          log("addressee_decision", {
+            item_id: itemId,
+            chars: text.length,
+            ...addresseeDecisionMeta(decision),
+          });
+        });
+        continueTurn(null);
+      } else {
+        void computeAddresseeDecision({
+          callerText: text,
+          priorTurn,
+          speaker,
+        }).then((decision) => {
+          log("addressee_decision", {
+            item_id: itemId,
+            chars: text.length,
+            ...addresseeDecisionMeta(decision),
+          });
+          if (decision.addressed) {
+            continueTurn(decision);
+          } else {
+            suppressTurnResponse(itemId);
+            recordRow(decision);
+          }
+          settleAddressee(itemId, decision);
         });
       }
     }
   } else if (type === "conversation.item.input_audio_transcription.failed") {
     log("caller_transcript_failed", { error: event.error ?? null });
   } else if (type === "response.created") {
+    const rid = event.response?.id ?? null;
+    const wasAwaitingFollowup = awaitingFollowup;
     responseActive = true;
     awaitingFollowup = false;
+    if (!wasAwaitingFollowup && pendingTurnItemId && rid) {
+      const itemId = pendingTurnItemId;
+      pendingTurnItemId = null;
+      turnResponseByItem.set(itemId, rid);
+      turnItemByResponse.set(rid, itemId);
+      const decision = addresseeSettled(itemId);
+      if (ADDRESSEE.mode === "on" && decision && !decision.addressed) {
+        muteResponseForTurn(rid, itemId);
+      }
+    }
     if (followupRetryTimer) {
       clearTimeout(followupRetryTimer);
       followupRetryTimer = null;
@@ -1573,20 +1831,38 @@ function handleEvent(raw) {
   } else if (type === "response.done") {
     const response = event.response ?? {};
     const id = response.id ?? event.response_id ?? null;
+    const turnItemId = responseTurnItem(id);
+    const turnDecision =
+      ADDRESSEE.mode === "on" ? addresseeSettled(turnItemId) : null;
+    const wasSuppressed = Boolean(
+      (id && addresseeSuppressed.has(id)) ||
+      (turnDecision && !turnDecision.addressed),
+    );
     if (id && activeAudioRid === id) activeAudioRid = null;
     if (id && playbackRid === id) {
       observe.emit("playback", { state: "end", id });
       playbackRid = null;
     }
-    if (id) suppressed.delete(id);
+    if (id) {
+      suppressed.delete(id);
+      addresseeSuppressed.delete(id);
+    }
     const spoken = id ? assistantTranscripts.get(id) || "" : "";
     if (id) assistantTranscripts.delete(id);
-    if (spoken.trim()) {
+    const recordSpoken = () => {
+      if (!spoken.trim()) return;
       recordTranscript("assistant", spoken.trim());
       log("assistant_transcript", {
         chars: spoken.length,
         text: spoken.trim().slice(0, 500),
       });
+    };
+    if (spoken.trim() && !wasSuppressed) {
+      if (ADDRESSEE.mode === "on" && turnItemId && !turnDecision) {
+        whenAddresseeSettled(turnItemId, recordSpoken, () => {});
+      } else {
+        recordSpoken();
+      }
     }
     const releaseAfterReply = followupResponsePending;
     followupResponsePending = false;
@@ -1643,10 +1919,22 @@ function handleEvent(raw) {
       pendingAskIds.size === 0 &&
       PROMISE_RE.test(spoken)
     ) {
-      const verdict = emitFallbackAsk(id);
-      log("promise_without_call", { response_id: id, verdict });
-      if (verdict === "wait")
-        pendingPromiseCheck = { responseId: id, at: Date.now() };
+      const runPromiseFallback = () => {
+        const verdict = emitFallbackAsk(id);
+        log("promise_without_call", { response_id: id, verdict });
+        if (verdict === "wait")
+          pendingPromiseCheck = { responseId: id, at: Date.now() };
+      };
+      if (ADDRESSEE.mode === "on" && turnItemId) {
+        whenAddresseeSettled(turnItemId, runPromiseFallback, () => {
+          log("promise_without_call", {
+            response_id: id,
+            verdict: "not_addressed",
+          });
+        });
+      } else {
+        runPromiseFallback();
+      }
     }
     flushFollowups();
   } else if (type === "error") {
@@ -1691,6 +1979,12 @@ function connect() {
   awaitingCommitResponse = false;
   turnCommitted = false;
   uncommittedBytes = 0;
+  addresseeByItem.clear();
+  addresseeWaiting.clear();
+  turnResponseByItem.clear();
+  turnItemByResponse.clear();
+  addresseeSuppressed.clear();
+  pendingTurnItemId = null;
   turnTracker.drop();
   pendingSystemItems.length = 0;
   relayItemIds.length = 0;
@@ -1883,6 +2177,17 @@ log("started", {
     defer_below: SYSTEMONE.deferBelow,
     timeout_ms: SYSTEMONE.timeoutMs,
     has_key: Boolean(SYSTEMONE.key),
+  },
+  addressee: {
+    mode: ADDRESSEE.mode,
+    reason: ADDRESSEE.reason,
+    arm: ADDRESSEE.arm,
+    url: ADDRESSEE.url,
+    model: ADDRESSEE.model,
+    addressed_at: ADDRESSEE.addressedAt,
+    suppress_below: ADDRESSEE.suppressBelow,
+    timeout_ms: ADDRESSEE.timeoutMs,
+    has_key: Boolean(ADDRESSEE.key),
   },
 });
 emitState(true);
