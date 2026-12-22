@@ -34,7 +34,6 @@ import {
 
 const DEFAULT_CWD = process.cwd();
 const READ_IMAGE_PREFIX = "Read image file ";
-const READ_IMAGE_MARKER = "Read image file [";
 const DIFF_CUT_LIMIT = 3000;
 
 export interface FileToolShapeOptions {
@@ -66,9 +65,11 @@ function replaceFirstText<TResult extends ResultWithContent>(
 }
 
 /**
- * Name the path in pi's image-read text. pi writes `Read image file [<mime>]`,
- * with a hint or resize line after it when one applies; the tail stays, only
- * the prefix changes. A text result is returned as pi produced it.
+ * Name the path in pi's image-read text. pi 1.9 wrote `Read image file
+ * [<mime>]`; pi 1.11 names the file itself (`Read image file <path> [<mime>]`).
+ * Both keep the hint or resize tail after the first line; only the prefix or the
+ * repeated path changes, so the result always reads `Image <path> [<mime>]`.
+ * A text result is returned as pi produced it.
  */
 function shapeReadResult<TResult extends ResultWithContent>(
   result: TResult,
@@ -81,13 +82,18 @@ function shapeReadResult<TResult extends ResultWithContent>(
       item &&
       item.type === "text" &&
       typeof item.text === "string" &&
-      item.text.startsWith(READ_IMAGE_MARKER)
+      item.text.startsWith(READ_IMAGE_PREFIX)
     ) {
-      changed = true;
-      return {
-        ...(block as Record<string, unknown>),
-        text: `Image ${path} ${item.text.slice(READ_IMAGE_PREFIX.length)}`,
-      };
+      const rest = item.text.slice(READ_IMAGE_PREFIX.length);
+      const bracket = rest.startsWith("[") ? 0 : rest.indexOf(" [");
+      if (bracket >= 0) {
+        const tail = bracket === 0 ? rest : rest.slice(bracket + 1);
+        changed = true;
+        return {
+          ...(block as Record<string, unknown>),
+          text: `Image ${path} ${tail}`,
+        };
+      }
     }
     return block;
   });

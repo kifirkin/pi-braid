@@ -59,10 +59,10 @@ const RESERVE = 96_000;
 const PROVIDER = "opencode-go";
 const MAIN_MODEL = "deepseek-v4.1-flash"; // catalog 1_000_000
 const OTHER_MODEL = "gemini-4-argon"; // catalog 1_048_576
-const SMALL_MODEL = "iceman-contributor-free"; // catalog 262_144, below CAP
-// pi 1.9.0 dropped the opencode-go `hy3` id the fixture originally pinned; the
-// fixture reads the installed catalog, so the small-window role follows the
-// id the installed catalog actually carries.
+const SMALL_PROVIDER = "mistral";
+const SMALL_MODEL = "mistral-small-latest"; // catalog 262_144, below CAP
+// pi 1.11's opencode-go catalog carries no chat model below CAP; the pinned
+// role uses the builtin mistral catalog entry, whose window is below CAP.
 
 // HOME must point at the fixture's temp home before the dist modules evaluate
 // SETTINGS_PATH; braid's readSettings re-reads the file per call.
@@ -160,13 +160,15 @@ async function makeRuntime() {
 
 /** The catalog window of every model this fixture writes to. */
 const catalogWindows = new Map();
-function rememberCatalogWindow(runtime, modelId) {
-  const window = runtime.getPhysicalModel(PROVIDER, modelId)?.contextWindow;
-  if (typeof window === "number") catalogWindows.set(modelId, window);
+function rememberCatalogWindow(runtime, modelId, provider = PROVIDER) {
+  const window = runtime.getPhysicalModel(provider, modelId)?.contextWindow;
+  if (typeof window === "number") {
+    catalogWindows.set(`${provider}\u0000${modelId}`, { provider, modelId, window });
+  }
 }
 function restoreCatalogWindows(runtime) {
-  for (const [modelId, window] of catalogWindows) {
-    const model = runtime.getPhysicalModel(PROVIDER, modelId);
+  for (const { provider, modelId, window } of catalogWindows.values()) {
+    const model = runtime.getPhysicalModel(provider, modelId);
     if (model) model.contextWindow = window;
   }
 }
@@ -477,8 +479,8 @@ await test("the routed model is the latest SUCCESSFUL response, not an error aft
 await test("a pinned model below the cap keeps its own window; above the cap it is clamped", async () => {
   const runtime = await makeRuntime();
   try {
-    rememberCatalogWindow(runtime, SMALL_MODEL);
-    const pinned = runtime.getPhysicalModel(PROVIDER, SMALL_MODEL);
+    rememberCatalogWindow(runtime, SMALL_MODEL, SMALL_PROVIDER);
+    const pinned = runtime.getPhysicalModel(SMALL_PROVIDER, SMALL_MODEL);
     assert.equal(pinned.contextWindow, 262_144, "the pinned catalog window");
 
     writeSettings(1_500_000);
@@ -536,9 +538,9 @@ await test("windowSource is configured only when the cap binds", async () => {
   const runtime = await makeRuntime();
   try {
     rememberCatalogWindow(runtime, MAIN_MODEL);
-    rememberCatalogWindow(runtime, SMALL_MODEL);
+    rememberCatalogWindow(runtime, SMALL_MODEL, SMALL_PROVIDER);
     const bigWindow = runtime.getPhysicalModel(PROVIDER, MAIN_MODEL).contextWindow;
-    const smallWindow = runtime.getPhysicalModel(PROVIDER, SMALL_MODEL).contextWindow;
+    const smallWindow = runtime.getPhysicalModel(SMALL_PROVIDER, SMALL_MODEL).contextWindow;
 
     writeSettings(CAP);
     const bound = contextUsage.resolveWindow(bigWindow);
