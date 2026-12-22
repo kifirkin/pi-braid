@@ -9,6 +9,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
   ToolDefinition,
+  ToolLoadout,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Static } from "typebox";
@@ -24,6 +25,36 @@ const setToolProfileOutputSchema = Type.Object({
   tools: Type.Array(Type.String()),
 });
 
+/**
+ * What the model reads when it calls a tool this turn does not declare.
+ *
+ * A declared name is one the turn can still activate mid-batch, so the loop's
+ * own handling applies. An unknown or uncallable name is not this tool's to
+ * explain. A codemode-only tool is pi's codemode tool to explain, which answers
+ * first in loadout order when active, so this returns undefined for it. A
+ * deferred tool points at both ways back in: `tool_search` loads it, and
+ * `set_tool_profile` switches to a profile that includes it.
+ */
+export function setToolProfileDirectCallError(
+  toolName: string,
+  loadout: ToolLoadout,
+): string | undefined {
+  if (loadout.declared.some((tool) => tool.name === toolName)) return undefined;
+  if (!loadout.callable.some((tool) => tool.name === toolName)) return undefined;
+  const exposure = loadout.getExposure(toolName);
+  if (exposure === "codemode") return undefined;
+  if (exposure === "deferred") {
+    return (
+      `Tool "${toolName}" is deferred and not declared in this turn: ` +
+      `call tool_search with query "${toolName}" to load it, or set_tool_profile with profile "full" to activate every registered tool.`
+    );
+  }
+  return (
+    `Tool "${toolName}" is registered but not active in this turn: ` +
+    `call set_tool_profile with a profile that includes it (or profile "full") to activate it.`
+  );
+}
+
 export function createSetToolProfileTool(pi: ExtensionAPI): ToolDefinition<any, any, any> {
   return {
     name: "set_tool_profile",
@@ -31,6 +62,7 @@ export function createSetToolProfileTool(pi: ExtensionAPI): ToolDefinition<any, 
     promptSnippet: `Switch tool profiles: ${[...PROFILE_NAMES, "full"].join(", ")}`,
     description:
       "Switch between curated tool profiles that cut the active tool set to ~12, or the full registered set; takes effect immediately, prompt rebuilt.",
+    directCallError: setToolProfileDirectCallError,
     parameters: Type.Object({
       profile: Type.Union(
         [...PROFILE_NAMES, "full"].map((name) => Type.Literal(name)),

@@ -1,10 +1,11 @@
 {
   "version": 1,
   "packages": {
-    "@earendil-works/pi-coding-agent": "1.9.0",
-    "@earendil-works/pi-ai": "1.9.0",
-    "@earendil-works/pi-agent-core": "1.9.0",
-    "@earendil-works/pi-tui": "1.9.0"
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-agent-core": "1.11.0",
+    "@earendil-works/pi-tui": "1.11.0",
+    "@earendil-works/pi-codemode": "1.11.0"
   },
   "surfaces": {
     "extension-api": {
@@ -98,6 +99,10 @@
             ],
             "getActiveTools": ["getActiveTools(): string[]"],
             "getAllTools": ["getAllTools(): ToolInfo[]"],
+            "registerPendingNamespace": [
+              "registerPendingNamespace(namespace: ToolNamespace, ready: Promise<unknown>): void"
+            ],
+            "getPendingNamespaces": ["getPendingNamespaces(): PendingNamespace[]"],
             "getSettings": ["getSettings(): Settings"],
             "setActiveTools": ["setActiveTools(toolNames: string[]): void"],
             "getCommands": ["getCommands(): SlashCommandInfo[]"],
@@ -251,6 +256,9 @@
             "prepareLoadout": [
               "prepareLoadout?: (loadout: ToolLoadout) => ToolLoadoutChanges | undefined"
             ],
+            "directCallError": [
+              "directCallError?: (toolName: string, loadout: ToolLoadout) => string | undefined"
+            ],
             "executionMode": ["executionMode?: ToolExecutionMode"],
             "execute": [
               "execute(toolCallId: string, params: Static<TParams>, signal: AbortSignal | undefined, onUpdate: AgentToolUpdateCallback<TDetails> | undefined, ctx: ExtensionToolContext): Promise<AgentToolResult<TDetails>>"
@@ -272,6 +280,22 @@
             "annotations": ["annotations?: ToolAnnotations"],
             "sourceInfo": ["sourceInfo: SourceInfo"]
           }
+        },
+        "ToolLoadout": {
+          "kind": "interface",
+          "signature": "export interface ToolLoadout {",
+          "members": {
+            "declared": ["readonly declared: readonly AgentTool[]"],
+            "callable": ["readonly callable: readonly AgentTool[]"],
+            "registered": ["readonly registered: readonly AgentTool[]"],
+            "getExposure": ["getExposure(name: string): ToolExposure"],
+            "getNamespace": ["getNamespace(name: string): ToolNamespace | undefined"],
+            "getPromptGuidelines": ["getPromptGuidelines(name: string): readonly string[]"]
+          }
+        },
+        "ToolExposure": {
+          "kind": "type",
+          "signature": "export type ToolExposure = \"direct\" | \"model-only\" | \"codemode\" | \"deferred\" | \"hidden\""
         },
         "CompactOptions": {
           "kind": "interface",
@@ -579,6 +603,8 @@
             "drainErrors": ["drainErrors(): SettingsError[]"],
             "getLastChangelogVersion": ["getLastChangelogVersion(): string | undefined"],
             "setLastChangelogVersion": ["setLastChangelogVersion(version: string): void"],
+            "getRadiusIntroShown": ["getRadiusIntroShown(): boolean"],
+            "setRadiusIntroShown": ["setRadiusIntroShown(): void"],
             "getExtensionChangelogVersion": [
               "getExtensionChangelogVersion(key: string): string | undefined"
             ],
@@ -745,6 +771,8 @@
             "setMermaidRenderingMode": [
               "setMermaidRenderingMode(mode: MermaidRenderingMode): void"
             ],
+            "getShowLinkUrls": ["getShowLinkUrls(): boolean"],
+            "setShowLinkUrls": ["setShowLinkUrls(show: boolean): void"],
             "getWarnings": ["getWarnings(): WarningSettings"],
             "setWarnings": ["setWarnings(warnings: WarningSettings): void"],
             "getNotices": ["getNotices(): Required<NoticeSettings>"],
@@ -858,6 +886,7 @@
             "providerAvailabilitySeq": ["private readonly providerAvailabilitySeq"],
             "availabilityError": ["private availabilityError"],
             "credentialOperations": ["private readonly credentialOperations"],
+            "lifetime": ["private readonly lifetime"],
             "constructor": ["private constructor()"],
             "create": ["static create(options?: CreateModelRuntimeOptions): Promise<ModelRuntime>"],
             "configureRadiusProviders": ["private configureRadiusProviders"],
@@ -868,6 +897,7 @@
             "updateModelSnapshot": ["private updateModelSnapshot"],
             "runAvailabilityRefresh": ["private runAvailabilityRefresh"],
             "queueAvailabilityRefresh": ["private queueAvailabilityRefresh"],
+            "filteredCatalog": ["private filteredCatalog"],
             "refreshProviderAvailability": ["private refreshProviderAvailability"],
             "getProviders": ["getProviders(): readonly Provider[]"],
             "getProvider": ["getProvider(providerId: string): Provider | undefined"],
@@ -920,6 +950,8 @@
               "removeRuntimeApiKey(providerId: string, options?: AuthOperationOptions): Promise<void>"
             ],
             "settleCredentialWrites": ["settleCredentialWrites(): Promise<void>"],
+            "dispose": ["dispose(): Promise<void>"],
+            "withLifetime": ["private withLifetime"],
             "listCredentials": [
               "listCredentials(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]>"
             ],
@@ -1209,6 +1241,7 @@
             "auth": ["readonly auth: ProviderAuth"],
             "getModels": ["getModels(): readonly Model<TApi>[]"],
             "getAllModels": ["getAllModels?(): readonly ProviderModel<TApi>[]"],
+            "getDefaultModelId": ["getDefaultModelId?(): string | undefined"],
             "refreshModels": ["refreshModels?(context: RefreshModelsContext): Promise<void>"],
             "refreshModelsAuth": ["readonly refreshModelsAuth?: \"credential\" | \"configured\""],
             "filterModels": [
@@ -1217,6 +1250,7 @@
             "filterAllModels": [
               "filterAllModels?(models: readonly ProviderModel<TApi>[], credential: Credential | undefined): readonly ProviderModel<TApi>[]"
             ],
+            "chatApis": ["readonly chatApis?: readonly Api[]"],
             "stream": [
               "stream<T extends TApi>(model: Model<T>, context: TranscriptContext, options?: ApiStreamOptions<T>): AssistantMessageEventStream"
             ],
@@ -1229,9 +1263,11 @@
             "cancelDeferred": [
               "cancelDeferred?(model: Model<TApi>, handle: DeferredHandle, options?: DeferredCancelOptions): Promise<void>"
             ],
+            "imageApis": ["readonly imageApis?: readonly ImageApi[]"],
             "generateImages": [
               "generateImages?(model: ImageModel<ImageApi>, context: ImagesContext, options?: ImagesOptions): Promise<AssistantImages>"
             ],
+            "classifierApis": ["readonly classifierApis?: readonly ClassifierApi[]"],
             "classify": [
               "classify?(model: ClassifierModel<ClassifierApi>, context: ClassifierContext, options?: ClassifierOptions): Promise<ClassifierResult>"
             ]
@@ -1443,7 +1479,8 @@
           "members": {
             "value": ["value: string"],
             "label": ["label: string"],
-            "description": ["description?: string"]
+            "description": ["description?: string"],
+            "trigger": ["trigger?: string"]
           }
         }
       }
@@ -1612,8 +1649,106 @@
             "handleMouse": [
               "handleMouse(event: TuiMouseEvent): TuiMouseDispatchResult | undefined"
             ],
-            "render": ["render(width: number): readonly string[]"]
+            "render": ["render(width: number): readonly string[]"],
+            "(unnamed 1)": ["[RENDER_CHILD_LINES](width: number): ChildLines"],
+            "(unnamed 2)": ["[RENDERED_CHILD_LINES](): ChildLines | undefined"]
           }
+        }
+      }
+    },
+    "codemode-types": {
+      "package": "@earendil-works/pi-codemode",
+      "file": "dist/types.d.ts",
+      "why": "the rlm tool builds its sandbox tool and global tables as CodemodeTool rows, runs them with CodemodeToolContext, and reads CodemodeResult, CodemodeError and CodemodeOutputItem field by field.",
+      "symbols": {
+        "CodemodeTool": {
+          "kind": "interface",
+          "signature": "export interface CodemodeTool {",
+          "members": {
+            "name": ["name: string"],
+            "description": ["description?: string"],
+            "inputSchema": ["inputSchema?: CodemodeJsonSchema"],
+            "outputSchema": ["outputSchema?: CodemodeJsonSchema"],
+            "spread": ["spread?: boolean"],
+            "signature": ["signature?: string"],
+            "execute": [
+              "execute(args: unknown, context: CodemodeToolContext): Promise<unknown> | unknown"
+            ]
+          }
+        },
+        "CodemodeToolContext": {
+          "kind": "interface",
+          "signature": "export interface CodemodeToolContext {",
+          "members": {
+            "signal": ["signal: AbortSignal"]
+          }
+        },
+        "CodemodeResult": {
+          "kind": "type",
+          "signature": "export type CodemodeResult = {",
+          "members": {
+            "ok": ["ok: true"],
+            "value": ["value: unknown"],
+            "output": ["output: CodemodeOutputItem[]"],
+            "calls": ["calls: CodemodeCall[]"],
+            "storeWrites": ["storeWrites: CodemodeStoreWrites"],
+            "during": ["during?: CodemodeDuring"]
+          }
+        },
+        "CodemodeError": {
+          "kind": "interface",
+          "signature": "export interface CodemodeError {",
+          "members": {
+            "kind": ["kind: CodemodeErrorKind"],
+            "name": ["name?: string"],
+            "message": ["message: string"],
+            "stack": ["stack?: string"]
+          }
+        },
+        "CodemodeOutputItem": {
+          "kind": "type",
+          "signature": "export type CodemodeOutputItem = {",
+          "members": {
+            "type": ["type: \"text\""],
+            "text": ["text: string"],
+            "console": ["console?: true"]
+          }
+        }
+      }
+    },
+    "codemode-sandbox": {
+      "package": "@earendil-works/pi-codemode",
+      "file": "dist/runtime/host.d.ts",
+      "why": "the rlm tool constructs CodemodeSandbox per script, the worker-thread sandbox that runs it.",
+      "symbols": {
+        "CodemodeSandbox": {
+          "kind": "class",
+          "signature": "export declare class CodemodeSandbox extends CodemodeSandboxBase {",
+          "members": {
+            "constructor": ["constructor(options?: CodemodeSandboxOptions)"]
+          }
+        }
+      }
+    },
+    "codemode-source": {
+      "package": "@earendil-works/pi-codemode",
+      "file": "dist/source.d.ts",
+      "why": "the rlm tool splits each script's @options line with parseCodemodeSource before running it.",
+      "symbols": {
+        "parseCodemodeSource": {
+          "kind": "function",
+          "signature": "export declare function parseCodemodeSource(input: string): ParsedCodemodeSource"
+        }
+      }
+    },
+    "codemode-wasm": {
+      "package": "@earendil-works/pi-codemode",
+      "file": "dist/wasm.d.ts",
+      "why": "the rlm tool loads the QuickJS wasm module through loadQuickJSWasm when it builds the sandbox.",
+      "symbols": {
+        "loadQuickJSWasm": {
+          "kind": "function",
+          "signature": "export declare function loadQuickJSWasm(path?: string): Promise<CodemodeWasmModule>"
         }
       }
     }
