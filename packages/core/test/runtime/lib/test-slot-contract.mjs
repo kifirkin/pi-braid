@@ -20,7 +20,7 @@
 //   src/dist split. The shared value lives on globalThis; the registry lives
 //   on `Symbol.for`, so it counts both definitions.
 
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -199,6 +199,6 @@ test("describe() and the census report version, owner, age and subscribers", () 
   );
 });
 
-test("cleanup", () => {
+after(() => {
   for (const key of used) delete globalThis[key];
 });

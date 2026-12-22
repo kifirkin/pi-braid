@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 
 const { scoreEpisode, processConsolidationTick } =
   await import("../../../dist/lib/events/consolidation-channel.js");
+const { clearLogBuffer, getLogBuffer } = await import("../../../dist/lib/core/logger.js");
 
 // Sample episodes for testing
 const successfulEpisode = {
@@ -54,12 +55,19 @@ describe("Consolidation Channel", () => {
     );
   });
 
-  it("processConsolidationTick runs without error on empty queue", () => {
+  it("processConsolidationTick runs without error on empty queue", async () => {
     // Should not throw when queue is empty. processConsolidationTick
     // now takes ctx (required for the isHintTooGeneric classify() call
     // when a candidate is processed); with an empty queue the function
     // returns early before ctx is used, so a minimal mock is fine.
-    processConsolidationTick({} /* mock ExtensionContext */);
+    clearLogBuffer();
+    const result = await processConsolidationTick({} /* mock ExtensionContext */);
+    assert.equal(result, undefined, "empty-queue tick resolves without a result");
+    const processed = getLogBuffer().filter(
+      (entry) =>
+        entry.source === "consolidation" && entry.message.includes("Processing candidate"),
+    );
+    assert.equal(processed.length, 0, "empty queue processes no candidate");
   });
 });
 

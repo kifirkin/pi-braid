@@ -7,6 +7,10 @@ import { readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
+const { HINT_MAX_AGE_MS } = await import(
+  "../../../dist/lib/constants/session-thresholds.js"
+);
+
 let passed = 0;
 let failed = 0;
 
@@ -36,7 +40,7 @@ console.log("\n[E2E] Hint file parsing");
     steps: ["Old step"],
     score: 70,
     source: "consolidation",
-    createdAt: Date.now() - 8 * 24 * 60 * 60 * 1000, // 8 days ago (stale under the 7-day TTL)
+    createdAt: Date.now() - HINT_MAX_AGE_MS - 24 * 60 * 60 * 1000, // one day past the shipped TTL
   };
 
   writeFileSync(hintsFile, JSON.stringify(staleHint) + "\n" + JSON.stringify(validHint) + "\n");
@@ -48,8 +52,7 @@ console.log("\n[E2E] Hint file parsing");
   // Verify parsing
   const parsed = lines.map((l) => JSON.parse(l));
   const now = Date.now();
-  const SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000; // mirrors HINT_MAX_AGE_MS (lib/constants/session-thresholds.ts)
-  const fresh = parsed.filter((h) => now - (h.createdAt ?? 0) < SEVEN_DAYS);
+  const fresh = parsed.filter((h) => now - (h.createdAt ?? 0) < HINT_MAX_AGE_MS);
   assert.equal(fresh.length, 1, "Should have 1 fresh hint (stale one filtered)");
   assert.equal(fresh[0].task, "Fix type error", "Fresh hint should be the valid one");
 

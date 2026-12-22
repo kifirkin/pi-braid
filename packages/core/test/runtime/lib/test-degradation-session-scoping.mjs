@@ -34,7 +34,7 @@
  * Run: node test/runtime/lib/test-degradation-session-scoping.mjs
  */
 
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -155,6 +155,6 @@ test("polluted degradation.json seeds the TELEMETRY mirror but NOT a new session
   assert.equal(onDisk.metrics.length, 41, "telemetry file keeps accumulating");
 });
 
-test("cleanup", () => {
+after(() => {
   rmSync(tmpBase, { recursive: true, force: true });
 });

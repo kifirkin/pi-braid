@@ -27,7 +27,7 @@
  * loadMetrics() reads to a throwaway tmp tree instead of real user state.
  */
 
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -226,6 +226,6 @@ test("loadMetrics: clean file loads unchanged (no over-filtering)", async () => 
   );
 });
 
-test("cleanup", () => {
+after(() => {
   rmSync(tmpBase, { recursive: true, force: true });
 });

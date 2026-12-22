@@ -38,7 +38,7 @@
  * Run: node test/runtime/lib/test-degradation-recovery.mjs
  */
 
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -353,7 +353,7 @@ test("the slot read fails open: a stranger's value is empty, an unreadable recor
   );
 });
 
-test("cleanup", () => {
+after(() => {
   delete globalThis[ROUTE_EXHAUSTION_SLOT_KEY];
   rmSync(tmpBase, { recursive: true, force: true });
 });
