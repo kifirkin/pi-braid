@@ -62,6 +62,20 @@ export function registerIdentityCoreCases() {
       output.includes("Verify before finalize: every done item carries evidence"),
       "evidence-carrying done items must render",
     );
+    // Completion stance: the deliverable is the working thing, and a gap the
+    // agent can close is work rather than a finding to report.
+    assert.ok(
+      output.includes("You finish what you start. The deliverable is the working thing"),
+      "completion stance must render",
+    );
+    assert.ok(
+      output.includes("a gap you can close is work, not a finding"),
+      "a closable gap is work, not a finding",
+    );
+    assert.ok(
+      output.includes("you report when the work is done, not when the window closes"),
+      "a long window is for finishing",
+    );
     // Result-schema addition: the worker's final-message contract lists the
     // seven fields literally, so the assembled prompt must carry them.
     assert.ok(
