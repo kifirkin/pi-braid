@@ -1033,9 +1033,11 @@ test("on + rule arm: suppresses only a turn with no address cue and no direct re
     assert.equal(turn1.addressed, false);
     assert.equal(turn1.action, "suppress");
     assert.equal(turn1.arm, "rule");
-    assert.match(
-      h.readLog(),
-      /addressee_response_suppressed.*resp_item_turn_1/,
+    // The suppression is logged after the decision line, with a trace write in
+    // between; wait for it instead of reading the file once.
+    await h.waitFor(
+      () => /addressee_response_suppressed.*resp_item_turn_1/.test(h.readLog()),
+      "the turn 1 response suppression",
     );
     await h.waitFor(
       () => readDecisions().some((d) => d.item_id === "item_turn_2"),
