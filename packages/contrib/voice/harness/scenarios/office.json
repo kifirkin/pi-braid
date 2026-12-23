@@ -1,0 +1,54 @@
+{
+  "name": "office",
+  "seed": 42,
+  "people": [{ "id": "owner", "name": "Owner", "capabilities": [] }],
+  "config": {
+    "vad": {},
+    "speaker": { "cosineThreshold": 0.6, "marginThreshold": 0.08 },
+    "addressee": { "mode": "off", "arm": "rule" }
+  },
+  "turns": [
+    {
+      "speaker": "owner",
+      "text": "Брейд, проверь почту",
+      "speechMs": 1500,
+      "rmsDb": -20
+    },
+    {
+      "speaker": "unknown",
+      "text": "Да, я сейчас туда пойду, извини",
+      "speechMs": 1500,
+      "rmsDb": -25
+    },
+    {
+      "speaker": "owner",
+      "text": "Ну ладно, давай дальше",
+      "speechMs": 1500,
+      "rmsDb": -22
+    },
+    {
+      "speaker": "unknown",
+      "text": "Слушай, а когда обед",
+      "speechMs": 1600,
+      "rmsDb": -26
+    },
+    {
+      "speaker": "owner",
+      "text": "Брейд, что там по сборке?",
+      "speechMs": 1700,
+      "rmsDb": -20
+    },
+    {
+      "speaker": "unknown",
+      "text": "Давай позже",
+      "speechMs": 1500,
+      "rmsDb": -24
+    },
+    {
+      "speaker": "owner",
+      "text": "Брейд, запиши заметку",
+      "speechMs": 1500,
+      "rmsDb": -21
+    }
+  ]
+}
