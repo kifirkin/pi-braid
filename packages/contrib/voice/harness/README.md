@@ -33,7 +33,7 @@ them.
   "turns": [
     {
       "speaker": "owner",
-      "text": "Брейд, проверь почту",
+      "text": "Бриджет, проверь почту",
       "speechMs": 1500,
       "rmsDb": -20
     }

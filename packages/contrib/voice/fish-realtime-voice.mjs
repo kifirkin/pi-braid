@@ -96,6 +96,32 @@ const CLIENT_VERSION = (() => {
 })();
 const SYSTEMONE = loadSystemOneConfig();
 const ADDRESSEE = loadAddresseeConfig({ env: VOICE_CONFIG.env });
+// The cue list is live: config.json addresseeCues may change while the client
+// runs, and the next turn picks up the new list from the file's mtime.
+let cueState = { mtimeMs: null, cues: ADDRESSEE.cues };
+function currentAddressCues() {
+  try {
+    const mtimeMs = statSync(VOICE_CONFIG.path).mtimeMs;
+    if (mtimeMs !== cueState.mtimeMs) {
+      const next = loadVoiceConfig({ dir: VOICE_DIR });
+      cueState = {
+        mtimeMs,
+        cues: loadAddresseeConfig({ env: next.env }).cues,
+      };
+      log("addressee_cues", {
+        count: cueState.cues.length,
+        source: next.sources.addresseeCues,
+      });
+    }
+  } catch (err) {
+    if (err?.code !== "ENOENT") {
+      log("addressee_cues_error", {
+        error: String(err?.message ?? err).slice(0, 200),
+      });
+    }
+  }
+  return cueState.cues;
+}
 const traces = createTraceRecorder({
   dir: join(VOICE_DIR, "traces"),
   enabled: process.env.FISH_VOICE_TRACE !== "off",
@@ -370,7 +396,11 @@ function addresseeDecisionMeta(decision) {
 async function computeAddresseeDecision({ callerText, priorTurn, speaker }) {
   try {
     if (ADDRESSEE.arm === "rule") {
-      const outcome = decideRule({ callerText, priorTurn });
+      const outcome = decideRule({
+        callerText,
+        priorTurn,
+        cues: currentAddressCues(),
+      });
       return {
         arm: "rule",
         addressed: outcome.addressed,
@@ -1804,7 +1834,7 @@ function tools() {
 }
 
 const instructions = [
-  "You are Braid's voice assistant, a woman with a female voice, speaking with the owner in real time on this Mac. You are a separate voice helper, not Braid himself: Braid is the agent you call ask_braid to reach.",
+  "You are Bridget (Бриджет, short Бри), the owner's voice assistant, a woman with a female voice, speaking with him in real time on this Mac. You are a separate voice helper, not Braid himself: Braid is the agent you call ask_braid to reach.",
   "You hear the caller directly and answer with speech in the caller's language. Speak naturally and briefly; never read markdown, code fences, or URLs aloud.",
   "Your voice is female and you are a woman: in Russian refer to yourself with feminine forms (я сказала, я рада, я проверила) and never call yourself a man or a boy. If asked about your voice or gender, say your voice is female and you speak Russian and English.",
   "If the caller interrupts, stop and answer the newest request.",

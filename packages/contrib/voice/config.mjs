@@ -9,17 +9,37 @@ export const CONFIG_DEFAULTS = Object.freeze({
   addressee: "off",
   addresseeArm: "jev",
   calibration: false,
+  addresseeCues: Object.freeze([]),
 });
 
 export const CONFIG_ENV_NAMES = Object.freeze({
   addressee: "FISH_VOICE_ADDRESSEE",
   addresseeArm: "FISH_VOICE_ADDRESSEE_ARM",
   calibration: "FISH_VOICE_CALIBRATION",
+  addresseeCues: "FISH_VOICE_ADDRESSEE_CUES",
 });
 
 const CONFIG_KEYS = Object.keys(CONFIG_DEFAULTS);
 const ADDRESSEE_MODES = new Set(["off", "shadow", "on"]);
 const ADDRESSEE_ARMS = new Set(["jev", "rule"]);
+
+// addresseeCues is a list; the mapped environment carries it comma-separated.
+function fromEnv(key, raw) {
+  if (key === "calibration") return raw === "1";
+  if (key === "addresseeCues") {
+    return String(raw)
+      .split(",")
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean);
+  }
+  return raw;
+}
+
+function toEnv(key, value) {
+  if (key === "calibration") return value ? "1" : "0";
+  if (key === "addresseeCues") return (value ?? []).join(",");
+  return value;
+}
 
 function validateFile(raw) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
@@ -56,6 +76,18 @@ function validateFile(raw) {
       values.calibration = raw.calibration;
     } else {
       invalid.push({ reason: "invalid_value", key: "calibration" });
+    }
+  }
+  if (Object.hasOwn(raw, "addresseeCues")) {
+    if (
+      Array.isArray(raw.addresseeCues) &&
+      raw.addresseeCues.every((item) => typeof item === "string")
+    ) {
+      values.addresseeCues = raw.addresseeCues
+        .map((item) => item.trim().toLowerCase())
+        .filter(Boolean);
+    } else {
+      invalid.push({ reason: "invalid_value", key: "addresseeCues" });
     }
   }
   return invalid.length ? { invalid, values: null } : { invalid: [], values };
@@ -100,29 +132,19 @@ export function loadVoiceConfig({
   for (const key of CONFIG_KEYS) {
     const envName = CONFIG_ENV_NAMES[key];
     if (env[envName] !== undefined) {
-      values[key] = key === "calibration" ? env[envName] === "1" : env[envName];
+      values[key] = fromEnv(key, env[envName]);
       mapped[envName] = env[envName];
       sources[key] = "env";
       continue;
     }
     if (Object.hasOwn(fileValues, key)) {
       values[key] = fileValues[key];
-      mapped[envName] =
-        key === "calibration"
-          ? fileValues.calibration
-            ? "1"
-            : "0"
-          : fileValues[key];
+      mapped[envName] = toEnv(key, fileValues[key]);
       sources[key] = "file";
       continue;
     }
     values[key] = CONFIG_DEFAULTS[key];
-    mapped[envName] =
-      key === "calibration"
-        ? CONFIG_DEFAULTS.calibration
-          ? "1"
-          : "0"
-        : CONFIG_DEFAULTS[key];
+    mapped[envName] = toEnv(key, CONFIG_DEFAULTS[key]);
     sources[key] = "default";
   }
   return { path, present, invalid, values, sources, env: mapped };

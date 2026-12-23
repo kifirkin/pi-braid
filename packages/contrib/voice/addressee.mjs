@@ -31,39 +31,75 @@ export function failOpenDecision(arm = DEFAULT_ARM, error = null) {
   };
 }
 
-// Address in the caller's text: the agent/assistant by name in the spellings
-// speech recognition produced on the owner's recordings, an attention-getter,
-// or a term of address.
-const NAME_CUE =
-  /(?:брейд|брайд|брэйд|брейт|брет|бред|грейд|braid|ask\s?braid)/i;
-const WAKE_CUE = /(?:^|[\s,!.?—–-])эй(?:[\s,!.?]|$)/iu;
-const TERM_CUE = /(?:^|[\s,!.?])милая(?:[\s,!.?]|$)/iu;
+// Address in the caller's text: the assistant's name, in the spellings speech
+// recognition produces (Bridget, Бриджет, the short Бри). The default list is
+// a starting point only: config.json addresseeCues extends it, and the client
+// re-reads the file when it changes.
+export const DEFAULT_NAME_CUES = Object.freeze([
+  "bridget",
+  "бриджет",
+  "бри",
+]);
 
-/** The explicit address cues present in a caller text. */
-export function addressCues(text) {
-  const value = String(text ?? "");
-  return {
-    name: NAME_CUE.test(value),
-    wake: WAKE_CUE.test(value),
-    term: TERM_CUE.test(value),
-  };
+export function normalizeCues(cues) {
+  const list = [];
+  for (const raw of Array.isArray(cues) ? cues : []) {
+    const cue = String(raw ?? "")
+      .trim()
+      .toLowerCase();
+    if (cue && !list.includes(cue)) list.push(cue);
+  }
+  return list.length ? list : [...DEFAULT_NAME_CUES];
 }
 
-/** True when the text names or otherwise directly addresses the assistant. */
-export function hasAddressCue(text) {
-  const cues = addressCues(text);
-  return cues.name || cues.wake || cues.term;
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const cuePatterns = new Map();
+
+/**
+ * Whole-word pattern for a cue list, so "бри" fires on "Бри, ты тут?" and
+ * not inside "бригада".
+ * @param {string[]} cues
+ */
+export function buildCuePattern(cues = DEFAULT_NAME_CUES) {
+  const list = normalizeCues(cues);
+  const key = list.join("\u0000");
+  const cached = cuePatterns.get(key);
+  if (cached) return cached;
+  const alternatives = [...list]
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegExp)
+    .join("|");
+  const pattern = new RegExp(
+    `(?<![\\p{L}\\p{N}])(?:${alternatives})(?![\\p{L}\\p{N}])`,
+    "iu",
+  );
+  cuePatterns.set(key, pattern);
+  return pattern;
+}
+
+/** The explicit address cues present in a caller text. */
+export function addressCues(text, cues = DEFAULT_NAME_CUES) {
+  const value = String(text ?? "");
+  return { name: buildCuePattern(cues).test(value) };
+}
+
+/** True when the text names the assistant directly. */
+export function hasAddressCue(text, cues = DEFAULT_NAME_CUES) {
+  return addressCues(text, cues).name;
 }
 
 /**
  * The deterministic arm. Addressed when the text carries an explicit address
  * cue, or the turn is a direct reply to the assistant's own question. Anything
  * else is treated as not addressed (the gate stays silent).
- * @param {{ callerText?: string, priorTurn?: { role?: string, text?: string, endsQuestion?: boolean } | null }} input
+ * @param {{ callerText?: string, priorTurn?: { role?: string, text?: string, endsQuestion?: boolean } | null, cues?: string[] }} input
  */
-export function decideRule({ callerText, priorTurn } = {}) {
+export function decideRule({ callerText, priorTurn, cues } = {}) {
   const text = String(callerText ?? "").trim();
-  if (hasAddressCue(text)) {
+  if (hasAddressCue(text, cues)) {
     return { addressed: true, reason: "address_cue" };
   }
   const prior = priorTurn ?? null;
@@ -81,7 +117,7 @@ export function decideRule({ callerText, priorTurn } = {}) {
 const ADDRESSED = {
   type: "noul",
   instructions:
-    "The latest caller utterance addresses the voice assistant (by name, wake phrase, or in direct reply to it) rather than another person in the room, someone on a phone or call, or an audience.",
+    "The latest caller utterance addresses the voice assistant (by name, or in direct reply to it) rather than another person in the room, someone on a phone or call, or an audience.",
   criteria: {
     true: "Spoken to the voice assistant: a request, question, command or reply meant for it, including a direct reply to what the assistant just said.",
     false:
@@ -270,6 +306,12 @@ export function loadAddresseeConfig({
     env.FISH_VOICE_ADDRESSEE_SUPPRESS_BELOW,
     DEFAULT_SUPPRESS_BELOW,
   );
+  const cues = normalizeCues(
+    String(env.FISH_VOICE_ADDRESSEE_CUES ?? "")
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean),
+  );
   const zshenv = parseZshenv(zshenvText);
   const typesafeHost = /(^|\.)typesafe\.ai$/i.test(safeHost(url));
   const names = typesafeHost
@@ -290,6 +332,7 @@ export function loadAddresseeConfig({
       timeoutMs,
       addressedAt,
       suppressBelow,
+      cues,
       key: null,
     };
   }
@@ -303,6 +346,7 @@ export function loadAddresseeConfig({
       timeoutMs,
       addressedAt,
       suppressBelow,
+      cues,
       key: null,
     };
   }
@@ -315,6 +359,7 @@ export function loadAddresseeConfig({
     timeoutMs,
     addressedAt,
     suppressBelow,
+    cues,
     key: arm === "jev" ? key : null,
   };
 }

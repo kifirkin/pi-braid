@@ -135,7 +135,7 @@ async function startHarness({
   addressee = "off",
   systemone = "off",
   jevUrl = "http://127.0.0.1:1/v1/decisions",
-  turns = [{ text: "Брейд, проверь почту", reply: "Проверяю." }],
+  turns = [{ text: "Бриджет, проверь почту", reply: "Проверяю." }],
   extraEnv = {},
   transcriptDelayMs = 40,
   doneDelayMs = 300,
@@ -401,11 +401,10 @@ async function startHarness({
 
 test("pure: the rule arm treats explicit address cues and direct replies as addressed, and nothing else", () => {
   for (const text of [
-    "Брейд, проверь почту",
-    "Так, ну что, погнали проверять, как дела у Брейда.",
-    "Эй, ты чё засихла?",
-    "Милая, привет, как дела?",
-    "ask braid please",
+    "Бриджет, проверь почту",
+    "Так, ну что, погнали проверять, как дела у Бриджет.",
+    "Бри, ты тут?",
+    "Bridget, check the mail please",
   ]) {
     assert.equal(hasAddressCue(text), true, text);
     assert.deepEqual(decideRule({ callerText: text }), {
@@ -413,12 +412,26 @@ test("pure: the rule arm treats explicit address cues and direct replies as addr
       reason: "address_cue",
     });
   }
-  assert.equal(addressCues("Kaže braid.").name, true);
+  // The old cues and the wake words are gone: nothing matches them, and the
+  // short call name does not fire inside a longer word.
+  for (const text of [
+    "Брейд, проверь почту",
+    "ask braid please",
+    "Эй, ты чё засихла?",
+    "Милая, привет, как дела?",
+    "Бригада пришла на объект",
+    "бриллиант блестит",
+  ]) {
+    assert.equal(hasAddressCue(text), false, text);
+  }
+  assert.equal(addressCues("Kaže bridget.").name, true);
   assert.deepEqual(addressCues("Да, я сейчас туда пойду, извини"), {
     name: false,
-    wake: false,
-    term: false,
   });
+  // A cue list passed in extends or replaces the defaults at call time.
+  assert.equal(hasAddressCue("Окей Беатрис, глянь", ["беатрис"]), true);
+  assert.equal(hasAddressCue("Бри, ты тут?", ["беатрис"]), false);
+  assert.equal(hasAddressCue("Бри, ты тут?", []), true);
   assert.equal(
     decideRule({
       callerText: "Нормально",
@@ -532,7 +545,7 @@ test("pure: the fail-safe branch is addressed for any failure or timeout", async
   for (const c of cases) {
     await assert.rejects(
       decideJev(
-        { callerText: "Брейд, проверь почту" },
+        { callerText: "Бриджет, проверь почту" },
         {
           key: JEV_KEY,
           ...c.options,
@@ -652,6 +665,18 @@ test("pure: the addressee switch defaults to off and the Jev arm needs a key", (
   });
   assert.equal(invalid.mode, "off");
   assert.equal(invalid.reason, "invalid_switch");
+
+  // The cue list defaults to the name cues and can be extended from the
+  // environment (the config file maps onto it).
+  assert.deepEqual(off.cues, ["bridget", "бриджет", "бри"]);
+  const extended = loadAddresseeConfig({
+    env: {
+      FISH_VOICE_ADDRESSEE: "shadow",
+      FISH_VOICE_ADDRESSEE_CUES: "bridget, Бри, бэтти ,",
+    },
+    zshenvText: "",
+  });
+  assert.deepEqual(extended.cues, ["bridget", "бри", "бэтти"]);
 });
 
 // ---------------------------------------------------------------------------
@@ -659,7 +684,7 @@ test("pure: the addressee switch defaults to off and the Jev arm needs a key", (
 // ---------------------------------------------------------------------------
 
 const UNADDRESSED = "Да, я сейчас туда пойду, извини";
-const ADDRESSED = "Брейд, проверь почту";
+const ADDRESSED = "Бриджет, проверь почту";
 
 test("on: unaddressed turn is silenced with the response id linked at commit, blocks every ask path, and leaves the addressed turn and the relay response alone", async () => {
   const jev = await startJevServer({
@@ -1137,11 +1162,11 @@ function ownerThenColleagueInput(file) {
 }
 
 test("manual: an owner commit keeps its speaker for the transcript row and the fallback ask after a later turn is cleared", async () => {
-  const OWNER_TEXT = "Брейд, проверь почту;";
+  const OWNER_TEXT = "Бриджет, проверь почту;";
   const h = await startHarness({
     addressee: "off",
     systemone: "off",
-    turns: [{ text: OWNER_TEXT, reply: "Спрошу у Брейда." }],
+    turns: [{ text: OWNER_TEXT, reply: "Спрошу у Бриджета." }],
     transcriptDelayMs: 3000,
     doneDelayMs: 3800,
     setup: ownerSpeakerFixture,
@@ -1229,7 +1254,7 @@ test("manual: an owner commit keeps its speaker for the transcript row and the f
 });
 
 test("manual: a model ask_braid call after a later cleared turn keeps the committed owner speaker", async () => {
-  const OWNER_TEXT = "Брейд, проверь почту;";
+  const OWNER_TEXT = "Бриджет, проверь почту;";
   const h = await startHarness({
     addressee: "off",
     systemone: "off",

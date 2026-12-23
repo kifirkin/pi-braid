@@ -78,7 +78,7 @@ function minimalScenario() {
     turns: [
       {
         speaker: "owner",
-        text: "Брейд, проверь почту",
+        text: "Бриджет, проверь почту",
         speechMs: 1500,
         rmsDb: -20,
       },
@@ -323,7 +323,7 @@ test("a caller-named voice directory keeps the people snapshot and permissions",
   });
   scenario.turns.push({
     speaker: "alice",
-    text: "Брейд, помогай",
+    text: "Бриджет, помогай",
     speechMs: 1500,
     rmsDb: -20,
   });
@@ -532,7 +532,7 @@ test("addressee jev arm: the injected stub drives suppression, and a stub error 
   };
   try {
     const selective = await runScenario(scenario, {
-      jev: ({ callerText }) => ({ addressed: callerText.includes("Брейд") }),
+      jev: ({ callerText }) => ({ addressed: callerText.includes("Бриджет") }),
     });
     assert.equal(selective.turns[2].addressee.decision, "suppress");
     assert.equal(selective.turns[2].addressee.addressed, false);
@@ -595,7 +595,7 @@ test("metric formulas over a fixture of turns", () => {
       {
         index: 0,
         speaker: "owner",
-        text: "Брейд, привет",
+        text: "Бриджет, привет",
         decision: "commit",
         reason: "speaker_permitted",
         personId: "owner",
@@ -644,7 +644,7 @@ test("metric formulas over a fixture of turns", () => {
       {
         index: 3,
         speaker: "owner",
-        text: "Брейд, помоги",
+        text: "Бриджет, помоги",
         decision: "commit",
         reason: "speaker_permitted",
         personId: "owner",
@@ -682,7 +682,7 @@ test("metric formulas over a fixture of turns", () => {
       {
         index: 5,
         speaker: "owner",
-        text: "Брейд, ещё",
+        text: "Бриджет, ещё",
         decision: "commit",
         reason: "speaker_permitted",
         personId: "owner",
@@ -748,7 +748,7 @@ test("compareRuns reports metric deltas and every turn whose decision snapshot c
       {
         index: 0,
         speaker: "owner",
-        text: "Брейд, проверь почту",
+        text: "Бриджет, проверь почту",
         decision: "commit",
         reason: "speaker_permitted",
         personId: "owner",
@@ -788,7 +788,7 @@ test("compareRuns reports metric deltas and every turn whose decision snapshot c
     {
       index: 0,
       speaker: "owner",
-      text: "Брейд, проверь почту",
+      text: "Бриджет, проверь почту",
       from: {
         decision: "commit",
         reason: "speaker_permitted",

@@ -114,11 +114,13 @@ test("config precedence: environment wins over the file, the file over the defau
       addressee: "off",
       addresseeArm: "jev",
       calibration: false,
+      addresseeCues: [],
     });
     assert.deepEqual(missing.sources, {
       addressee: "default",
       addresseeArm: "default",
       calibration: "default",
+      addresseeCues: "default",
     });
     assert.deepEqual(missing.invalid, []);
     assert.equal(missing.present, false);
@@ -129,6 +131,7 @@ test("config precedence: environment wins over the file, the file over the defau
         addressee: "shadow",
         addresseeArm: "rule",
         calibration: true,
+        addresseeCues: ["Bridget", " Бри ", "бэтти", ""],
       }),
     );
     const fromFile = loadVoiceConfig({
@@ -142,24 +145,37 @@ test("config precedence: environment wins over the file, the file over the defau
       addressee: "env",
       addresseeArm: "file",
       calibration: "file",
+      addresseeCues: "file",
     });
+    assert.deepEqual(fromFile.values.addresseeCues, [
+      "bridget",
+      "бри",
+      "бэтти",
+    ]);
     assert.equal(fromFile.env.FISH_VOICE_ADDRESSEE, "on");
     assert.equal(fromFile.env.FISH_VOICE_ADDRESSEE_ARM, "rule");
     assert.equal(fromFile.env.FISH_VOICE_CALIBRATION, "1");
+    assert.equal(fromFile.env.FISH_VOICE_ADDRESSEE_CUES, "bridget,бри,бэтти");
     const addressee = loadAddresseeConfig({
       env: fromFile.env,
       zshenvText: "",
     });
     assert.equal(addressee.mode, "on");
     assert.equal(addressee.arm, "rule");
+    assert.deepEqual(addressee.cues, ["bridget", "бри", "бэтти"]);
 
     const overridden = loadVoiceConfig({
       dir,
-      env: { FISH_VOICE_CALIBRATION: "0" },
+      env: {
+        FISH_VOICE_CALIBRATION: "0",
+        FISH_VOICE_ADDRESSEE_CUES: "betty, беатрис",
+      },
     });
     assert.equal(overridden.values.calibration, false);
     assert.equal(overridden.sources.calibration, "env");
     assert.equal(overridden.env.FISH_VOICE_CALIBRATION, "0");
+    assert.deepEqual(overridden.values.addresseeCues, ["betty", "беатрис"]);
+    assert.equal(overridden.sources.addresseeCues, "env");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -216,6 +232,7 @@ test("client with an empty directory keeps today's defaults in the voice_config 
       addressee: "default",
       addresseeArm: "default",
       calibration: "default",
+      addresseeCues: "default",
     });
     assert.equal(config.data.file, null);
     const started = records.find((row) => row.kind === "started");
@@ -260,6 +277,7 @@ test("client reads the file, an environment variable wins per key, and a malform
         addressee: "env",
         addresseeArm: "file",
         calibration: "file",
+        addresseeCues: "default",
       });
       const started = logRecords(fromFile.logFile).find(
         (row) => row.kind === "started",
@@ -291,6 +309,7 @@ test("client reads the file, an environment variable wins per key, and a malform
         addressee: "default",
         addresseeArm: "default",
         calibration: "default",
+        addresseeCues: "default",
       });
     } finally {
       await malformed.stop();
