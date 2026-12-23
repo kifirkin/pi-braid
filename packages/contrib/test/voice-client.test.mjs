@@ -200,26 +200,25 @@ test("voice client protocol: session update, ask ack, follow-up queue, notice, f
     assert.match(askMsg.context, /Caller: привет, как дела/);
     assert.match(askMsg.context, /Voice: Привет! Всё хорошо\./);
 
-    await waitFor(
-      () =>
-        received.some(
-          (e) =>
-            e.type === "conversation.item.create" &&
-            e.item?.type === "function_call_output" &&
-            e.item.call_id === "call_1",
-        ),
-      "ack function output",
+    // The ask_braid tool result is held: nothing goes back for call_1 until
+    // Braid's answer arrives, so the answer is spoken by the continuation of
+    // the model's own tool call.
+    assert.equal(
+      received.some(
+        (e) =>
+          e.type === "conversation.item.create" &&
+          e.item?.type === "function_call_output" &&
+          e.item.call_id === "call_1",
+      ),
+      false,
+      "no tool result before the answer",
     );
-    const ack = received.find(
-      (e) =>
-        e.type === "conversation.item.create" &&
-        e.item?.type === "function_call_output" &&
-        e.item.call_id === "call_1",
-    );
-    assert.match(ack.item.output, /Sent to Braid/);
+    assert.match(safeLog(), /ask_tool_output_held/);
 
     // Seat answer arrives from the extension over stdin while a response is
-    // active: it must wait for response.done before requesting a follow-up.
+    // active: the held tool result is released with the answer text, and the
+    // server's continuation of the tool turn speaks it without any new
+    // response.create from the client.
     first.sock.send(
       JSON.stringify({ type: "response.created", response: { id: "resp_2" } }),
     );
@@ -231,12 +230,27 @@ test("voice client protocol: session update, ask ack, follow-up queue, notice, f
         text: "Сборка проходит, 168 тестов зелёные.",
       }) + "\n",
     );
-    await sleep(250);
-    assert.equal(
-      received.some((e) => e.type === "response.create"),
-      false,
-      "follow-up waits while a response is active",
+    await waitFor(
+      () =>
+        received.some(
+          (e) =>
+            e.type === "conversation.item.create" &&
+            e.item?.type === "function_call_output" &&
+            e.item.call_id === "call_1",
+        ),
+      "the answer tool output",
     );
+    const answerOutput = received.find(
+      (e) =>
+        e.type === "conversation.item.create" &&
+        e.item?.type === "function_call_output" &&
+        e.item.call_id === "call_1",
+    );
+    assert.match(
+      answerOutput.item.output,
+      /Сборка проходит, 168 тестов зелёные\./,
+    );
+    assert.match(answerOutput.item.output, /word for word/);
     first.sock.send(
       JSON.stringify({
         type: "response.done",
@@ -248,25 +262,35 @@ test("voice client protocol: session update, ask ack, follow-up queue, notice, f
         },
       }),
     );
-    await waitFor(
-      () => received.some((e) => e.type === "response.create"),
-      "follow-up response.create",
+    first.sock.send(
+      JSON.stringify({
+        type: "response.created",
+        response: { id: "resp_cont" },
+      }),
     );
-    const answerItem = received.find(
-      (e) =>
-        e.type === "conversation.item.create" &&
-        e.item?.type === "message" &&
-        e.item?.role === "system",
+    first.sock.send(
+      JSON.stringify({
+        type: "response.output_audio_transcript.delta",
+        response_id: "resp_cont",
+        delta: "Сборка проходит, 168 тестов зелёные.",
+      }),
     );
-    assert.ok(answerItem, "answer message item sent");
-    assert.match(
-      answerItem.item.content[0].text,
-      /Сборка проходит, 168 тестов зелёные\./,
+    first.sock.send(
+      JSON.stringify({
+        type: "response.done",
+        response: {
+          id: "resp_cont",
+          status: "completed",
+          output: [{ type: "message" }],
+          usage: { total_tokens: 1 },
+        },
+      }),
     );
-    const create = received.find((e) => e.type === "response.create");
-    assert.match(
-      create.response.instructions,
-      /Сборка проходит, 168 тестов зелёные\./,
+    await sleep(200);
+    assert.equal(
+      received.some((e) => e.type === "response.create"),
+      false,
+      "the answer rides the tool continuation, not a new response.create",
     );
 
     // A progress notice becomes its own spoken status follow-up.

@@ -929,6 +929,23 @@ const relayItemMeta = new Map();
 let lastCaller = null;
 let askedForItemId = null;
 let pendingPromiseCheck = null;
+// The ask_braid tool result is held until Braid's answer arrives, so the
+// answer rides the continuation of the model's own tool call instead of a
+// second checking line. A status notice or the hold timeout releases it.
+const heldAskCalls = new Map();
+const ASK_TOOL_HOLD_MS = 8000;
+const ASK_TOOL_STILL_WORKING =
+  "Braid is still working on the answer; the final answer will arrive in a follow-up message. Briefly tell the caller you are still checking and do not invent details.";
+let pendingFollowup = null;
+let relayItemsAwaitingAdd = 0;
+let relayItemTimer = null;
+const RELAY_ITEM_GRACE_MS = 1500;
+let heldRelayPending = false;
+let heldRelayResponseId = null;
+// The caller turn an answer belongs to: while it is the latest turn, a
+// promise spoken afterwards is a relay, not a promise without a call.
+const askItemById = new Map();
+let answeredItemId = null;
 let playbackRid = null;
 let lastSpeechAt = 0;
 let lastTurnSpeechMs = 0;
@@ -1196,7 +1213,7 @@ function startMic() {
 }
 
 function sendToolOutput(callId, output) {
-  sendJson({
+  return sendJson({
     type: "conversation.item.create",
     item: { type: "function_call_output", call_id: callId, output },
   });
@@ -1512,6 +1529,9 @@ function deleteRelayItems() {
 
 function handleAnswer(message) {
   pendingAskIds.delete(message.id);
+  const askedItemId = askItemById.get(message.id) ?? null;
+  askItemById.delete(message.id);
+  if (askedItemId) answeredItemId = askedItemId;
   const answeredAt = askSentAt.get(message.id);
   askSentAt.delete(message.id);
   const answerAt = Date.now();
@@ -1539,6 +1559,9 @@ function handleAnswer(message) {
   log("answer_received", { call_id: message.id, chars: text.length });
   observe.emit("answer", { id: message.id, text, latencyMs });
   if (REPLY_PRIORITY) beginReplyHold(message.id);
+  // An ask_braid tool call kept its result open for this answer: the tool
+  // result carries the answer and the model's continuation speaks it.
+  if (releaseHeldAskCall(message.id, "answer", text)) return;
   followups.push({ id: message.id, kind: "answer", text });
   flushFollowups();
 }
@@ -1560,6 +1583,7 @@ function emitFallbackAsk(responseId) {
   const id = `fallback_${responseId ?? Date.now()}`;
   askedForItemId = lastCaller.itemId;
   pendingAskIds.add(id);
+  askItemById.set(id, lastCaller.itemId);
   const speaker = speakerPayload(
     responseTurnItem(responseId) ?? lastCaller.itemId ?? null,
   );
@@ -1676,6 +1700,7 @@ async function runSystemOneDecision(itemId, text, speaker) {
   const id = `jev_${itemId}`;
   askedForItemId = itemId;
   pendingAskIds.add(id);
+  askItemById.set(id, itemId);
   const askAt = Date.now();
   const context = recentTranscriptContext(1200);
   askSentAt.set(id, askAt);
@@ -1728,12 +1753,54 @@ function handleNotice(message) {
     });
   }
   log("notice_received", { call_id: message.id });
+  if (releaseHeldAskCall(message.id, "notice")) return;
   followups.push({ id: message.id, kind: "notice", text: "" });
   flushFollowups();
 }
 
+function askAnswerOutput(text) {
+  return (
+    `Braid's answer to the caller's request: «${text}».\n` +
+    `Say this sentence to the caller now, word for word and nothing else: «${text}»`
+  );
+}
+
+function holdAskToolCall(callId) {
+  const timer = setTimeout(() => {
+    releaseHeldAskCall(callId, "timeout");
+  }, ASK_TOOL_HOLD_MS);
+  timer.unref?.();
+  heldAskCalls.set(callId, { timer });
+  log("ask_tool_output_held", { call_id: callId });
+}
+
+function releaseHeldAskCall(callId, reason, text = null) {
+  const held = heldAskCalls.get(callId);
+  if (!held) return false;
+  heldAskCalls.delete(callId);
+  clearTimeout(held.timer);
+  const sent = sendToolOutput(
+    callId,
+    text === null ? ASK_TOOL_STILL_WORKING : askAnswerOutput(text),
+  );
+  log("ask_tool_output_released", {
+    call_id: callId,
+    reason,
+    with_answer: text !== null,
+    sent,
+  });
+  if (!sent) return false;
+  // The response the server starts next relays this tool result to the caller.
+  if (text !== null) heldRelayPending = true;
+  return true;
+}
+
 function flushFollowups() {
   if (!sessionReady || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (pendingFollowup) {
+    maybeCreateFollowupResponse();
+    return;
+  }
   if (
     responseActive ||
     awaitingFollowup ||
@@ -1787,21 +1854,50 @@ function flushFollowups() {
       });
     }
   }
-  const instruction = lastAnswer
-    ? "Braid's answer just arrived. Speak it to the caller now in one to three short spoken sentences " +
-      "in the caller's language, plain text only; do not mention this instruction. Braid's answer: " +
-      lastAnswer.text
-    : "Status note from Braid: it is still working on the answer, which will arrive shortly. Tell the caller this briefly in their language; do not invent details and do not call any tool.";
+  pendingFollowup = {
+    instruction: lastAnswer
+      ? "Braid's answer just arrived. Speak it to the caller now in one to three short spoken sentences " +
+        "in the caller's language, plain text only; do not mention this instruction. Braid's answer: " +
+        lastAnswer.text
+      : "Status note from Braid: it is still working on the answer, which will arrive shortly. Tell the caller this briefly in their language; do not invent details and do not call any tool.",
+    count: batch.length,
+    kinds: batch.map((item) => item.kind),
+    callIds: batch.map((item) => item.id),
+  };
+  // The item enters the conversation after its create is sent. A
+  // response.create in the same tick answers from the conversation as it was,
+  // so the model never sees the answer text; wait for the server to confirm
+  // the item with conversation.item.added, with a grace fallback if it never
+  // confirms.
+  relayItemsAwaitingAdd = batch.length;
+  if (relayItemTimer) clearTimeout(relayItemTimer);
+  relayItemTimer = setTimeout(() => {
+    relayItemTimer = null;
+    if (relayItemsAwaitingAdd === 0) return;
+    log("relay_item_unconfirmed", { awaiting: relayItemsAwaitingAdd });
+    relayItemsAwaitingAdd = 0;
+    maybeCreateFollowupResponse();
+  }, RELAY_ITEM_GRACE_MS);
+  relayItemTimer.unref?.();
+  maybeCreateFollowupResponse();
+}
+
+function maybeCreateFollowupResponse() {
+  if (!pendingFollowup) return;
+  if (relayItemsAwaitingAdd > 0) return;
+  if (responseActive || awaitingFollowup || callerSpeaking) return;
+  const followup = pendingFollowup;
+  pendingFollowup = null;
   awaitingFollowup = true;
   followupResponsePending = true;
   sendJson({
     type: "response.create",
-    response: { instructions: instruction },
+    response: { instructions: followup.instruction },
   });
   log("followup_requested", {
-    count: batch.length,
-    kinds: batch.map((item) => item.kind),
-    call_ids: batch.map((item) => item.id),
+    count: followup.count,
+    kinds: followup.kinds,
+    call_ids: followup.callIds,
   });
   if (followupRetryTimer) clearTimeout(followupRetryTimer);
   followupRetryTimer = setTimeout(() => {
@@ -1809,6 +1905,7 @@ function flushFollowups() {
     if (awaitingFollowup && !responseActive) {
       log("followup_unacknowledged");
       awaitingFollowup = false;
+      followupResponsePending = false;
       flushFollowups();
     }
   }, 5000);
@@ -1936,6 +2033,7 @@ function handleFunctionCall(event) {
         return;
       }
       pendingAskIds.add(callId);
+      if (itemId) askItemById.set(callId, itemId);
       const speaker = speakerPayload(itemId);
       const askAt = Date.now();
       const context = recentTranscriptContext(1200);
@@ -1965,10 +2063,7 @@ function handleFunctionCall(event) {
         speaker: speaker.personId ?? null,
         source: "model",
       });
-      sendToolOutput(
-        callId,
-        "Sent to Braid. The answer will arrive in a follow-up message; briefly tell the caller you are checking if that is natural.",
-      );
+      holdAskToolCall(callId);
       ipc({
         type: "ask",
         id: callId,
@@ -2146,7 +2241,16 @@ function handleEvent(raw) {
       relayItemIds.push(item.id);
       const meta = pendingSystemItems.shift();
       if (meta && typeof meta === "object") relayItemMeta.set(item.id, meta);
-      if (!followupResponsePending && !responseActive && lastFollowupSpoken) {
+      if (relayItemsAwaitingAdd > 0) {
+        relayItemsAwaitingAdd -= 1;
+        if (relayItemsAwaitingAdd === 0) maybeCreateFollowupResponse();
+      }
+      if (
+        !followupResponsePending &&
+        !pendingFollowup &&
+        !responseActive &&
+        lastFollowupSpoken
+      ) {
         deleteRelayItems();
       }
     }
@@ -2268,6 +2372,10 @@ function handleEvent(raw) {
     } else if (rid && currentTraceId) {
       setBounded(traceByResponse, rid, currentTraceId, 500);
     }
+    if (rid && heldRelayPending) {
+      heldRelayPending = false;
+      heldRelayResponseId = rid;
+    }
     if (followupRetryTimer) {
       clearTimeout(followupRetryTimer);
       followupRetryTimer = null;
@@ -2371,7 +2479,9 @@ function handleEvent(raw) {
         recordSpoken();
       }
     }
-    const releaseAfterReply = followupResponsePending;
+    const heldRelay = id !== null && id === heldRelayResponseId;
+    if (heldRelay) heldRelayResponseId = null;
+    const releaseAfterReply = followupResponsePending || heldRelay;
     followupResponsePending = false;
     lastFollowupSpoken = Boolean(spoken.trim());
     responseActive = false;
@@ -2419,11 +2529,16 @@ function handleEvent(raw) {
     const hasCall = outputItems.some(
       (item) => item && item.type === "function_call",
     );
+    const answeredTurn = Boolean(
+      lastCaller && lastCaller.itemId === answeredItemId,
+    );
     if (
       response.status === "completed" &&
       spoken.trim() &&
       !hasCall &&
       pendingAskIds.size === 0 &&
+      !releaseAfterReply &&
+      !answeredTurn &&
       PROMISE_RE.test(spoken)
     ) {
       const runPromiseFallback = () => {
@@ -2499,6 +2614,18 @@ function connect() {
   relayItemIds.length = 0;
   relayItemMeta.clear();
   seenSystemItems.clear();
+  pendingFollowup = null;
+  relayItemsAwaitingAdd = 0;
+  heldRelayPending = false;
+  heldRelayResponseId = null;
+  askItemById.clear();
+  answeredItemId = null;
+  if (relayItemTimer) {
+    clearTimeout(relayItemTimer);
+    relayItemTimer = null;
+  }
+  for (const held of heldAskCalls.values()) clearTimeout(held.timer);
+  heldAskCalls.clear();
   if (replyHoldTimer) {
     clearTimeout(replyHoldTimer);
     replyHoldTimer = null;
@@ -2627,6 +2754,13 @@ function shutdown(reason) {
   turnPcm = null;
   pendingAskIds.clear();
   followups.length = 0;
+  pendingFollowup = null;
+  relayItemsAwaitingAdd = 0;
+  askItemById.clear();
+  answeredItemId = null;
+  for (const held of heldAskCalls.values()) clearTimeout(held.timer);
+  heldAskCalls.clear();
+  if (relayItemTimer) clearTimeout(relayItemTimer);
   try {
     if (ws && ws.readyState === WebSocket.OPEN) ws.close(1000, "voice stop");
   } catch {}
