@@ -115,12 +115,14 @@ test("config precedence: environment wins over the file, the file over the defau
       addresseeArm: "jev",
       calibration: false,
       addresseeCues: [],
+      language: "auto",
     });
     assert.deepEqual(missing.sources, {
       addressee: "default",
       addresseeArm: "default",
       calibration: "default",
       addresseeCues: "default",
+      language: "default",
     });
     assert.deepEqual(missing.invalid, []);
     assert.equal(missing.present, false);
@@ -132,6 +134,7 @@ test("config precedence: environment wins over the file, the file over the defau
         addresseeArm: "rule",
         calibration: true,
         addresseeCues: ["Bridget", " Бри ", "бэтти", ""],
+        language: "RU",
       }),
     );
     const fromFile = loadVoiceConfig({
@@ -146,6 +149,7 @@ test("config precedence: environment wins over the file, the file over the defau
       addresseeArm: "file",
       calibration: "file",
       addresseeCues: "file",
+      language: "file",
     });
     assert.deepEqual(fromFile.values.addresseeCues, [
       "bridget",
@@ -156,6 +160,8 @@ test("config precedence: environment wins over the file, the file over the defau
     assert.equal(fromFile.env.FISH_VOICE_ADDRESSEE_ARM, "rule");
     assert.equal(fromFile.env.FISH_VOICE_CALIBRATION, "1");
     assert.equal(fromFile.env.FISH_VOICE_ADDRESSEE_CUES, "bridget,бри,бэтти");
+    assert.equal(fromFile.values.language, "ru");
+    assert.equal(fromFile.env.FISH_VOICE_LANGUAGE, "ru");
     const addressee = loadAddresseeConfig({
       env: fromFile.env,
       zshenvText: "",
@@ -176,6 +182,13 @@ test("config precedence: environment wins over the file, the file over the defau
     assert.equal(overridden.env.FISH_VOICE_CALIBRATION, "0");
     assert.deepEqual(overridden.values.addresseeCues, ["betty", "беатрис"]);
     assert.equal(overridden.sources.addresseeCues, "env");
+
+    writeFileSync(join(dir, "config.json"), JSON.stringify({ language: "klingon" }));
+    const badLanguage = loadVoiceConfig({ dir, env: {} });
+    assert.deepEqual(badLanguage.invalid, [
+      { reason: "invalid_value", key: "language" },
+    ]);
+    assert.equal(badLanguage.values.language, "auto");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -233,6 +246,7 @@ test("client with an empty directory keeps today's defaults in the voice_config 
       addresseeArm: "default",
       calibration: "default",
       addresseeCues: "default",
+      language: "default",
     });
     assert.equal(config.data.file, null);
     const started = records.find((row) => row.kind === "started");
@@ -278,6 +292,7 @@ test("client reads the file, an environment variable wins per key, and a malform
         addresseeArm: "file",
         calibration: "file",
         addresseeCues: "default",
+        language: "default",
       });
       const started = logRecords(fromFile.logFile).find(
         (row) => row.kind === "started",
@@ -310,6 +325,7 @@ test("client reads the file, an environment variable wins per key, and a malform
         addresseeArm: "default",
         calibration: "default",
         addresseeCues: "default",
+        language: "default",
       });
     } finally {
       await malformed.stop();

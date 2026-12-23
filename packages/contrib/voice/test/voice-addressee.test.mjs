@@ -1301,3 +1301,20 @@ test("manual: a model ask_braid call after a later cleared turn keeps the commit
     await h.close();
   }
 });
+
+test("the session carries the configured language into speech and caller transcripts", async () => {
+  const h = await startHarness({
+    extraEnv: { FISH_VOICE_LANGUAGE: "ru" },
+    turns: [{ text: "Бриджет, привет", reply: "Привет." }],
+  });
+  try {
+    const update = h.serverSeen.find((event) => event.type === "session.update");
+    assert.ok(update, "a session.update reached the server");
+    assert.deepEqual(update.session.audio.input.transcription, {
+      language: "ru",
+    });
+    assert.equal(update.session.fish.language, "ru");
+  } finally {
+    await h.close();
+  }
+});

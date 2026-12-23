@@ -70,6 +70,7 @@ const EXIT_AFTER_TURN = process.env.FISH_VOICE_EXIT_AFTER_TURN === "1";
 const SPK_OVERRIDE = process.env.FISH_VOICE_SPK_OVERRIDE || null;
 const VOICE_CONFIG = loadVoiceConfig({ dir: VOICE_DIR });
 const CALIBRATION = VOICE_CONFIG.values.calibration === true;
+const LANGUAGE = VOICE_CONFIG.values.language;
 const VAD = {
   dbfs: envNumber("FISH_VOICE_VAD_DBFS", DEFAULT_VAD.dbfs),
   silenceMs: envNumber("FISH_VOICE_VAD_SILENCE_MS", DEFAULT_VAD.silenceMs),
@@ -96,31 +97,32 @@ const CLIENT_VERSION = (() => {
 })();
 const SYSTEMONE = loadSystemOneConfig();
 const ADDRESSEE = loadAddresseeConfig({ env: VOICE_CONFIG.env });
-// The cue list is live: config.json addresseeCues may change while the client
-// runs, and the next turn picks up the new list from the file's mtime.
-let cueState = { mtimeMs: null, cues: ADDRESSEE.cues };
-function currentAddressCues() {
+// config.json is re-read when its mtime changes, so the addressee switch, arm
+// and cue list change on the next turn; the language applies at the next
+// connection because it rides on session.update.
+let configMtimeMs = null;
+function currentAddresseeConfig() {
   try {
     const mtimeMs = statSync(VOICE_CONFIG.path).mtimeMs;
-    if (mtimeMs !== cueState.mtimeMs) {
+    if (mtimeMs !== configMtimeMs) {
+      configMtimeMs = mtimeMs;
       const next = loadVoiceConfig({ dir: VOICE_DIR });
-      cueState = {
-        mtimeMs,
-        cues: loadAddresseeConfig({ env: next.env }).cues,
-      };
-      log("addressee_cues", {
-        count: cueState.cues.length,
-        source: next.sources.addresseeCues,
+      Object.assign(ADDRESSEE, loadAddresseeConfig({ env: next.env }));
+      log("voice_config_reloaded", {
+        addressee: ADDRESSEE.mode,
+        arm: ADDRESSEE.arm,
+        cues: ADDRESSEE.cues.length,
+        language: next.values.language,
       });
     }
   } catch (err) {
     if (err?.code !== "ENOENT") {
-      log("addressee_cues_error", {
+      log("voice_config_reload_error", {
         error: String(err?.message ?? err).slice(0, 200),
       });
     }
   }
-  return cueState.cues;
+  return ADDRESSEE;
 }
 const traces = createTraceRecorder({
   dir: join(VOICE_DIR, "traces"),
@@ -395,11 +397,12 @@ function addresseeDecisionMeta(decision) {
  *  so the turn behaves as today. */
 async function computeAddresseeDecision({ callerText, priorTurn, speaker }) {
   try {
+    currentAddresseeConfig();
     if (ADDRESSEE.arm === "rule") {
       const outcome = decideRule({
         callerText,
         priorTurn,
-        cues: currentAddressCues(),
+        cues: ADDRESSEE.cues,
       });
       return {
         arm: "rule",
@@ -1862,12 +1865,13 @@ function sendSessionUpdate() {
                 create_response: true,
                 interrupt_response: true,
               },
-          transcription: {},
+          transcription:
+            LANGUAGE === "auto" ? {} : { language: LANGUAGE },
         },
         output: { format: { type: "audio/pcm", rate: RATE } },
       },
       fish: {
-        language: "auto",
+        language: LANGUAGE,
         clock: "wall",
         thinking: true,
         include_reasoning: false,
@@ -2795,6 +2799,7 @@ log("voice_config", {
   addressee: ADDRESSEE.mode,
   addresseeArm: ADDRESSEE.arm,
   calibration: CALIBRATION,
+  language: LANGUAGE,
   source: VOICE_CONFIG.sources,
   file: VOICE_CONFIG.present ? VOICE_CONFIG.path : null,
 });
@@ -2834,6 +2839,7 @@ if (existingCandidates.length > 0) {
 }
 connect();
 setInterval(() => {
+  currentAddresseeConfig();
   log("heartbeat", {
     ws: ws ? ws.readyState : null,
     session_ready: sessionReady,

@@ -10,6 +10,7 @@ export const CONFIG_DEFAULTS = Object.freeze({
   addresseeArm: "jev",
   calibration: false,
   addresseeCues: Object.freeze([]),
+  language: "auto",
 });
 
 export const CONFIG_ENV_NAMES = Object.freeze({
@@ -17,15 +18,19 @@ export const CONFIG_ENV_NAMES = Object.freeze({
   addresseeArm: "FISH_VOICE_ADDRESSEE_ARM",
   calibration: "FISH_VOICE_CALIBRATION",
   addresseeCues: "FISH_VOICE_ADDRESSEE_CUES",
+  language: "FISH_VOICE_LANGUAGE",
 });
 
 const CONFIG_KEYS = Object.keys(CONFIG_DEFAULTS);
 const ADDRESSEE_MODES = new Set(["off", "shadow", "on"]);
 const ADDRESSEE_ARMS = new Set(["jev", "rule"]);
+// An ISO 639 code (ru, en, ru-RU) or auto, the Fish language value.
+const LANGUAGE_PATTERN = /^(?:auto|[a-z]{2,3}(?:-[a-z0-9]{2,4})?)$/;
 
 // addresseeCues is a list; the mapped environment carries it comma-separated.
 function fromEnv(key, raw) {
   if (key === "calibration") return raw === "1";
+  if (key === "language") return String(raw).trim().toLowerCase();
   if (key === "addresseeCues") {
     return String(raw)
       .split(",")
@@ -88,6 +93,17 @@ function validateFile(raw) {
         .filter(Boolean);
     } else {
       invalid.push({ reason: "invalid_value", key: "addresseeCues" });
+    }
+  }
+  if (Object.hasOwn(raw, "language")) {
+    const language =
+      typeof raw.language === "string"
+        ? raw.language.trim().toLowerCase()
+        : "";
+    if (LANGUAGE_PATTERN.test(language)) {
+      values.language = language;
+    } else {
+      invalid.push({ reason: "invalid_value", key: "language" });
     }
   }
   return invalid.length ? { invalid, values: null } : { invalid: [], values };
