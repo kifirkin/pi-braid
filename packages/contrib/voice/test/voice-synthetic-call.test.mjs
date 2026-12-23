@@ -9,9 +9,11 @@ import { test } from "node:test";
 import {
   ANSWER_DELAY_MS,
   BYTES_PER_SAMPLE,
+  DEFAULT_FOLLOWUP_WAIT_SEC,
   DEFAULT_LEAD_SEC,
   DEFAULT_TAIL_SEC,
   RATE,
+  STOP_GRACE_MS,
   buildChildEnv,
   buildInputPcm,
   normalizeTokens,
@@ -46,6 +48,49 @@ const ASK_LOG = [
   `2026-12-23T12:31:08.700Z answer_received {"call_id":"call_2","chars":24}`,
   `2026-12-23T12:31:09.100Z response_done {"response_id":"resp_3","status":"completed","reason":null,"output":["message"]}`,
   `2026-12-23T12:31:09.500Z shutdown {"reason":"probe_done"}`,
+].join("\n");
+
+// An ask_braid turn carried through to the spoken answer: the tool response
+// ends first, the answer arrives, and a second response speaks it.
+const FOLLOWUP_LOG = [
+  `2026-12-23T12:35:00.000Z turn_start {"mode":"manual"}`,
+  `2026-12-23T12:35:02.000Z turn_commit {"speech_ms":3100,"reason":"gate_open","person_id":null,"confidence":null,"margin":null}`,
+  `2026-12-23T12:35:02.700Z caller_transcript {"chars":38,"text":"Бри, напомни, что мы делали вчера.","speaker_person_id":null}`,
+  `2026-12-23T12:35:03.600Z function_call {"name":"ask_braid","call_id":"call_3","args":{"request":"Напомни, что мы делали вчера."}}`,
+  `2026-12-23T12:35:03.620Z assistant_transcript {"chars":17,"text":"Сейчас проверю."}`,
+  `2026-12-23T12:35:03.650Z ask_sent {"call_id":"call_3","chars":30}`,
+  `2026-12-23T12:35:03.700Z response_done {"response_id":"resp_b1","status":"completed","reason":null,"output":["function_call:ask_braid"]}`,
+  `2026-12-23T12:35:04.500Z answer_received {"call_id":"call_3","chars":24}`,
+  `2026-12-23T12:35:05.300Z followup_requested {"count":1,"kinds":["answer"],"call_ids":["call_3"]}`,
+  `2026-12-23T12:35:06.200Z assistant_transcript {"chars":51,"text":"Вчера мы разбирали очередь задач и починили голосовой мост."}`,
+  `2026-12-23T12:35:06.210Z response_done {"response_id":"resp_b2","status":"completed","reason":null,"output":["message"]}`,
+  `2026-12-23T12:35:06.300Z shutdown {"reason":"parent_stop"}`,
+].join("\n");
+
+// The answer arrives before the tool response finishes: the interim line and
+// the tool response_done land after answer_received and must not count as the
+// follow-up response.
+const LATE_TOOL_RESPONSE_LOG = [
+  `2026-12-23T12:37:00.000Z turn_start {"mode":"manual"}`,
+  `2026-12-23T12:37:01.600Z function_call {"name":"ask_braid","call_id":"call_5","args":{"request":"Напомни, что мы делали вчера."}}`,
+  `2026-12-23T12:37:01.620Z ask_sent {"call_id":"call_5","chars":30}`,
+  `2026-12-23T12:37:02.400Z answer_received {"call_id":"call_5","chars":25}`,
+  `2026-12-23T12:37:02.500Z assistant_transcript {"chars":17,"text":"Проверяю с Braid."}`,
+  `2026-12-23T12:37:02.501Z response_done {"response_id":"resp_d1","status":"completed","reason":null,"output":["message","function_call:ask_braid"]}`,
+  `2026-12-23T12:37:02.510Z followup_requested {"count":1,"kinds":["answer"],"call_ids":["call_5"]}`,
+  `2026-12-23T12:37:05.900Z assistant_transcript {"chars":24,"text":"Проверила, всё в порядке."}`,
+  `2026-12-23T12:37:05.910Z response_done {"response_id":"resp_d2","status":"completed","reason":null,"output":["message"]}`,
+  `2026-12-23T12:37:06.000Z shutdown {"reason":"parent_stop"}`,
+].join("\n");
+
+// The same ask answered, but no second response ever logged.
+const ANSWER_ONLY_LOG = [
+  `2026-12-23T12:36:00.000Z turn_start {"mode":"manual"}`,
+  `2026-12-23T12:36:01.600Z function_call {"name":"ask_braid","call_id":"call_4","args":{"request":"Проверь журнал."}}`,
+  `2026-12-23T12:36:01.610Z ask_sent {"call_id":"call_4","chars":13}`,
+  `2026-12-23T12:36:01.700Z response_done {"response_id":"resp_c1","status":"completed","reason":null,"output":["function_call:ask_braid"]}`,
+  `2026-12-23T12:36:02.500Z answer_received {"call_id":"call_4","chars":24}`,
+  `2026-12-23T12:36:22.600Z shutdown {"reason":"parent_stop"}`,
 ].join("\n");
 
 // A turn whose transmit lost the first phrase: the transcript starts after it.
@@ -138,6 +183,10 @@ test("the clock run yields every summary field from its log", () => {
     reason: "address_cue",
   });
   assert.equal(summary.function_response_done, "completed");
+  assert.equal(summary.followup_seen, null);
+  assert.equal(summary.answer_line, null);
+  assert.equal(summary.answer_to_followup_ms, null);
+  assert.equal(summary.stopped_by, null);
   assert.deepEqual(summary.errors, []);
   assert.deepEqual(Object.keys(summary), [
     "tag",
@@ -152,8 +201,114 @@ test("the clock run yields every summary field from its log", () => {
     "turn_commit_to_function_ms",
     "addressee",
     "function_response_done",
+    "followup_seen",
+    "answer_line",
+    "answer_to_followup_ms",
+    "stopped_by",
     "errors",
   ]);
+});
+
+test("a follow-up run reports the spoken answer and its delay", () => {
+  const summary = summarizeRun({
+    logText: FOLLOWUP_LOG,
+    phrase: "Бри, напомни, что мы делали вчера.",
+    tag: "followup-a",
+    exitCode: 0,
+    followUp: true,
+    stoppedBy: "followup",
+  });
+  assert.equal(summary.followup_seen, true);
+  assert.equal(
+    summary.answer_line,
+    "Вчера мы разбирали очередь задач и починили голосовой мост.",
+  );
+  assert.equal(summary.answer_to_followup_ms, 1700);
+  assert.equal(summary.stopped_by, "followup");
+  assert.equal(summary.ask_request, "Напомни, что мы делали вчера.");
+  assert.equal(summary.function_response_done, "completed");
+  // The interim line before the answer is still part of assistant_lines.
+  assert.deepEqual(summary.assistant_lines, [
+    "Сейчас проверю.",
+    "Вчера мы разбирали очередь задач и починили голосовой мост.",
+  ]);
+});
+
+test("a tool response ending after the answer is not the follow-up", () => {
+  const summary = summarizeRun({
+    logText: LATE_TOOL_RESPONSE_LOG,
+    phrase: "Бри, напомни, что мы делали вчера.",
+    tag: "late-tool-response",
+    exitCode: 0,
+    followUp: true,
+    stoppedBy: "followup",
+  });
+  assert.equal(summary.followup_seen, true);
+  assert.equal(summary.answer_line, "Проверила, всё в порядке.");
+  assert.equal(summary.answer_to_followup_ms, 3500);
+});
+
+test("follow-up fields stay null when the flag is off", () => {
+  const summary = summarizeRun({
+    logText: FOLLOWUP_LOG,
+    phrase: "Бри, напомни, что мы делали вчера.",
+    tag: "no-followup-flag",
+    exitCode: 0,
+  });
+  assert.equal(summary.followup_seen, null);
+  assert.equal(summary.answer_line, null);
+  assert.equal(summary.answer_to_followup_ms, null);
+  assert.equal(summary.stopped_by, null);
+});
+
+test("an answered ask with no follow-up reports followup_seen false", () => {
+  const summary = summarizeRun({
+    logText: ANSWER_ONLY_LOG,
+    phrase: "Бри, проверь журнал.",
+    tag: "followup-timeout",
+    exitCode: 0,
+    followUp: true,
+    stoppedBy: "timeout",
+  });
+  assert.equal(summary.followup_seen, false);
+  assert.equal(summary.answer_line, null);
+  assert.equal(summary.answer_to_followup_ms, null);
+  assert.equal(summary.stopped_by, "timeout");
+  assert.equal(summary.ask_request, "Проверь журнал.");
+});
+
+test("a follow-up run with no ask reports followup_seen null", () => {
+  const summary = summarizeRun({
+    logText: CLOCK_LOG,
+    phrase: "Бри, привет. Который час?",
+    tag: "clock-followup",
+    exitCode: 0,
+    followUp: true,
+    stoppedBy: "exit",
+  });
+  assert.equal(summary.followup_seen, null);
+  assert.equal(summary.answer_line, null);
+  assert.equal(summary.answer_to_followup_ms, null);
+  assert.equal(summary.stopped_by, "exit");
+});
+
+test("stopped_by derives from the log when not passed in", () => {
+  const seen = summarizeRun({
+    logText: FOLLOWUP_LOG,
+    phrase: "Бри, напомни, что мы делали вчера.",
+    tag: "derived",
+    exitCode: 0,
+    followUp: true,
+  });
+  assert.equal(seen.stopped_by, "followup");
+  const missed = summarizeRun({
+    logText: ANSWER_ONLY_LOG,
+    phrase: "Бри, проверь журнал.",
+    tag: "derived-timeout",
+    exitCode: 0,
+    followUp: true,
+  });
+  assert.equal(missed.stopped_by, "timeout");
 });
 
 test("an ask_braid run reports the request from the function call args", () => {
@@ -279,8 +434,45 @@ test("the totals line aggregates overlap, functions and latency", () => {
   assert.equal(totals.overlap_exact, 1);
   assert.deepEqual(totals.function_calls, { get_time: 1, ask_braid: 1 });
   assert.equal(totals.max_turn_commit_to_function_ms, 1600);
+  assert.equal(totals.followups_seen, 0);
+  assert.equal(totals.answer_to_followup_ms_max, null);
   assert.equal(totals.timed_out, 0);
   assert.equal(totals.errors, 0);
+});
+
+test("totals report follow-ups seen and their maximum delay", () => {
+  const followup = summarizeRun({
+    logText: FOLLOWUP_LOG,
+    phrase: "Бри, напомни, что мы делали вчера.",
+    tag: "followup-a",
+    exitCode: 0,
+    followUp: true,
+    stoppedBy: "followup",
+  });
+  const clock = summarizeRun({
+    logText: CLOCK_LOG,
+    phrase: "Бри, привет. Который час?",
+    tag: "clock-followup",
+    exitCode: 0,
+    followUp: true,
+    stoppedBy: "exit",
+  });
+  const missed = summarizeRun({
+    logText: ANSWER_ONLY_LOG,
+    phrase: "Бри, проверь журнал.",
+    tag: "followup-timeout",
+    exitCode: 0,
+    followUp: true,
+    stoppedBy: "timeout",
+  });
+  const totals = summarizeTotals([followup, clock, missed]);
+  assert.equal(totals.followups_seen, 1);
+  assert.equal(totals.answer_to_followup_ms_max, 1700);
+  const none = summarizeTotals([clock]);
+  assert.equal(none.followups_seen, 0);
+  assert.equal(none.answer_to_followup_ms_max, null);
+  assert.equal(DEFAULT_FOLLOWUP_WAIT_SEC, 20);
+  assert.equal(STOP_GRACE_MS, 3000);
 });
 
 test("the child env drops ambient FISH_VOICE_* names and sets its own", () => {
@@ -315,4 +507,24 @@ test("the child env drops ambient FISH_VOICE_* names and sets its own", () => {
   assert.equal(env.PATH, "/usr/bin");
   assert.equal(env.HOME, "/tmp/synthetic-home");
   assert.equal(ANSWER_DELAY_MS, 800);
+
+  const followUpEnv = buildChildEnv({
+    voiceDir: "/tmp/x/voice",
+    logFile: "/tmp/x/voice/fish-voice.log",
+    transcriptFile: "/tmp/x/voice/transcript.jsonl",
+    inputFile: "/tmp/x/caller.pcm",
+    followUp: true,
+    base: {
+      PATH: "/usr/bin",
+      FISH_API_KEY: "key-not-printed",
+      FISH_VOICE_ADDRESSEE: "on",
+      FISH_VOICE_ADDRESSEE_ARM: "jev",
+      FISH_VOICE_EXIT_AFTER_TURN: "0",
+      HOME: "/tmp/synthetic-home",
+    },
+  });
+  assert.equal(followUpEnv.FISH_VOICE_EXIT_AFTER_TURN, undefined);
+  assert.equal("FISH_VOICE_EXIT_AFTER_TURN" in followUpEnv, false);
+  const { FISH_VOICE_EXIT_AFTER_TURN: _dropped, ...defaultRest } = env;
+  assert.deepEqual(followUpEnv, defaultRest);
 });

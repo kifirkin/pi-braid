@@ -21,6 +21,11 @@ export const DEFAULT_TAIL_SEC = 2.5;
 export const DEFAULT_ANSWER = "Проверила, всё в порядке.";
 export const DEFAULT_TIMEOUT_MS = 90_000;
 export const ANSWER_DELAY_MS = 800;
+export const DEFAULT_FOLLOWUP_WAIT_SEC = 20;
+export const STOP_GRACE_MS = 3000;
+const LOG_POLL_MS = 100;
+
+const ASK_KINDS = new Set(["ask_sent", "fallback_ask", "jev_ask"]);
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLIENT_PATH = join(HERE, "..", "fish-realtime-voice.mjs");
@@ -144,6 +149,107 @@ function errorDetail(line) {
 }
 
 /**
+ * The follow-up state read from the child's log: whether an ask went out, the
+ * last assistant line spoken after the answer arrived, and the delay from
+ * answer_received to the first later assistant_transcript or non-tool
+ * response_done. A run with no ask yields followup_seen null.
+ */
+function summarizeFollowup(lines) {
+  const ofKind = (kind) => lines.filter((line) => line.kind === kind);
+  const answers = ofKind("answer_received");
+  const askCalls = lines.filter(
+    (line) => line.kind === "function_call" && line.data?.name === "ask_braid",
+  );
+  const askEvents = lines.filter((line) => ASK_KINDS.has(line.kind));
+  const hadAsk =
+    answers.length > 0 || askCalls.length > 0 || askEvents.length > 0;
+  if (!hadAsk) {
+    return {
+      hadAsk: false,
+      followupSeen: null,
+      answerLine: null,
+      answerToFollowupMs: null,
+    };
+  }
+  const anchor = answers[0] ?? null;
+  if (!anchor) {
+    return {
+      hadAsk: true,
+      followupSeen: false,
+      answerLine: null,
+      answerToFollowupMs: null,
+    };
+  }
+  const anchorIndex = lines.indexOf(anchor);
+  // The tool response is the one carrying ask_braid; its response_done and
+  // assistant_transcript can land after answer_received when the answer
+  // outruns the first response, so exclude everything up to that response's
+  // end from the follow-up evidence.
+  let toolDoneLines = ofKind("response_done").filter((line) => {
+    const output = Array.isArray(line.data?.output) ? line.data.output : [];
+    return output.some(
+      (item) =>
+        typeof item === "string" && item.startsWith("function_call:ask_braid"),
+    );
+  });
+  if (toolDoneLines.length === 0) {
+    const beforeAnchor = lines.slice(0, anchorIndex);
+    const lastDone = [...beforeAnchor]
+      .reverse()
+      .find((line) => line.kind === "response_done");
+    if (lastDone) toolDoneLines = [lastDone];
+  }
+  const toolResponseIds = new Set(
+    toolDoneLines.map((line) => line.data?.response_id).filter(Boolean),
+  );
+  const toolDoneIndex = toolDoneLines.reduce(
+    (max, line) => Math.max(max, lines.indexOf(line)),
+    -1,
+  );
+  const after = lines.slice(Math.max(anchorIndex, toolDoneIndex) + 1);
+  const assistantAfter = after.filter(
+    (line) => line.kind === "assistant_transcript",
+  );
+  const lastAssistant = assistantAfter[assistantAfter.length - 1] ?? null;
+  const answerLine = lastAssistant
+    ? String(lastAssistant.data?.text ?? "")
+    : null;
+  const isSecondResponse = (line) =>
+    line.kind === "response_done" &&
+    Boolean(line.data?.response_id) &&
+    !toolResponseIds.has(line.data.response_id);
+  const secondResponses = after.filter(isSecondResponse);
+  const followupSeen = Boolean(
+    answerLine !== null || secondResponses.length > 0,
+  );
+  let answerToFollowupMs = null;
+  if (anchor.at !== null) {
+    for (const line of after) {
+      if (line.kind !== "assistant_transcript" && !isSecondResponse(line))
+        continue;
+      if (line.at === null) continue;
+      const delta = Math.max(0, line.at - anchor.at);
+      if (answerToFollowupMs === null || delta < answerToFollowupMs)
+        answerToFollowupMs = delta;
+    }
+  }
+  return { hadAsk, followupSeen, answerLine, answerToFollowupMs };
+}
+
+function deriveStoppedBy(lines, follow) {
+  if (!follow.hadAsk) {
+    return lines.some((line) => line.kind === "response_done") ? "exit" : null;
+  }
+  const shutdown = [...lines]
+    .reverse()
+    .find((line) => line.kind === "shutdown");
+  const reason = shutdown?.data?.reason;
+  if (reason === "parent_stop")
+    return follow.followupSeen ? "followup" : "timeout";
+  return reason ? "exit" : null;
+}
+
+/**
  * One turn's fields, read from the child's log and its exit state. Every
  * count comes from the log; a missing line yields null rather than a guess.
  */
@@ -154,6 +260,8 @@ export function summarizeRun({
   tag = null,
   exitCode = null,
   timedOut = false,
+  followUp = false,
+  stoppedBy = null,
 }) {
   const lines = parseLogLines(logText);
   const ofKind = (kind) => lines.filter((line) => line.kind === kind);
@@ -207,6 +315,8 @@ export function summarizeRun({
     if (text) errors.push(`stderr: ${text.slice(0, 200)}`);
   }
 
+  const follow = followUp ? summarizeFollowup(lines) : null;
+
   return {
     tag,
     phrase,
@@ -220,6 +330,10 @@ export function summarizeRun({
     turn_commit_to_function_ms: turnCommitToFunctionMs,
     addressee,
     function_response_done: functionResponseDone,
+    followup_seen: follow ? follow.followupSeen : null,
+    answer_line: follow ? follow.answerLine : null,
+    answer_to_followup_ms: follow ? follow.answerToFollowupMs : null,
+    stopped_by: follow ? (stoppedBy ?? deriveStoppedBy(lines, follow)) : null,
     errors,
   };
 }
@@ -240,6 +354,9 @@ export function summarizeTotals(results) {
   const latencies = results
     .map((r) => r.turn_commit_to_function_ms)
     .filter((value) => typeof value === "number");
+  const followupLatencies = results
+    .map((r) => r.answer_to_followup_ms)
+    .filter((value) => typeof value === "number");
   return {
     totals: true,
     runs,
@@ -248,6 +365,10 @@ export function summarizeTotals(results) {
     function_calls: calls,
     max_turn_commit_to_function_ms: latencies.length
       ? Math.max(...latencies)
+      : null,
+    followups_seen: results.filter((r) => r.followup_seen === true).length,
+    answer_to_followup_ms_max: followupLatencies.length
+      ? Math.max(...followupLatencies)
       : null,
     timed_out: results.filter((r) => r.timed_out).length,
     errors: results.reduce((sum, r) => sum + (r.errors?.length ?? 0), 0),
@@ -317,6 +438,7 @@ export function buildChildEnv({
   logFile,
   transcriptFile,
   inputFile,
+  followUp = false,
   base = process.env,
 }) {
   const env = {};
@@ -324,7 +446,7 @@ export function buildChildEnv({
     if (name.startsWith("FISH_VOICE_")) continue;
     env[name] = value;
   }
-  return {
+  const childEnv = {
     ...env,
     FISH_VOICE_DIR: voiceDir,
     FISH_VOICE_LOG: logFile,
@@ -338,8 +460,9 @@ export function buildChildEnv({
     FISH_VOICE_TURN_MODE: "manual",
     FISH_VOICE_VAD_MIN_SPEECH_MS: "300",
     FISH_VOICE_VAD_SILENCE_MS: "900",
-    FISH_VOICE_EXIT_AFTER_TURN: "1",
   };
+  if (!followUp) childEnv.FISH_VOICE_EXIT_AFTER_TURN = "1";
+  return childEnv;
 }
 
 async function runTurn({
@@ -351,6 +474,8 @@ async function runTurn({
   answer = DEFAULT_ANSWER,
   answerDelayMs = ANSWER_DELAY_MS,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  followUp = false,
+  followupWaitMs = DEFAULT_FOLLOWUP_WAIT_SEC * 1000,
 }) {
   const workDir = mkdtempSync(join(tmpdir(), "voice-synthetic-call-"));
   const voiceDir = join(workDir, "voice");
@@ -377,7 +502,13 @@ async function runTurn({
   );
 
   const child = spawn(process.execPath, [CLIENT_PATH], {
-    env: buildChildEnv({ voiceDir, logFile, transcriptFile, inputFile }),
+    env: buildChildEnv({
+      voiceDir,
+      logFile,
+      transcriptFile,
+      inputFile,
+      followUp,
+    }),
     stdio: ["pipe", "pipe", "pipe"],
   });
 
@@ -385,6 +516,49 @@ async function runTurn({
   let stderr = "";
   let timedOut = false;
   const replyTimers = [];
+  let answerWaitTimer = null;
+  let stopKillTimer = null;
+  let pollTimer = null;
+  let stoppedBy = null;
+  let stopSent = false;
+
+  const readLog = () => {
+    try {
+      return readFileSync(logFile, "utf8");
+    } catch {
+      return "";
+    }
+  };
+
+  const requestStop = (reason) => {
+    if (stopSent) return;
+    stopSent = true;
+    stoppedBy = reason;
+    try {
+      child.stdin.write(JSON.stringify({ type: "stop" }) + "\n");
+    } catch {}
+    stopKillTimer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+    }, STOP_GRACE_MS);
+    stopKillTimer.unref?.();
+  };
+
+  const inspectFollowupLog = () => {
+    if (!followUp || stopSent) return;
+    const lines = parseLogLines(readLog());
+    const follow = summarizeFollowup(lines);
+    if (follow.hadAsk) {
+      if (follow.followupSeen === true) requestStop("followup");
+      return;
+    }
+    // No ask went out: the first response_done completes the turn, so there
+    // is no follow-up to wait for and the child would otherwise idle.
+    if (lines.some((line) => line.kind === "response_done")) {
+      requestStop("exit");
+    }
+  };
 
   child.stderr.on("data", (chunk) => {
     stderr += chunk.toString();
@@ -404,19 +578,33 @@ async function runTurn({
       if (!message || message.type !== "ask") continue;
       const timer = setTimeout(() => {
         if (child.exitCode !== null || child.signalCode !== null) return;
+        if (followUp && stopSent) return;
         try {
           child.stdin.write(
             JSON.stringify({ type: "answer", id: message.id, text: answer }) +
               "\n",
           );
+          if (followUp && !stopSent) {
+            if (answerWaitTimer) clearTimeout(answerWaitTimer);
+            answerWaitTimer = setTimeout(
+              () => requestStop("timeout"),
+              followupWaitMs,
+            );
+          }
         } catch {}
       }, answerDelayMs);
       replyTimers.push(timer);
     }
   });
 
+  if (followUp) {
+    pollTimer = setInterval(inspectFollowupLog, LOG_POLL_MS);
+    pollTimer.unref?.();
+  }
+
   const killTimer = setTimeout(() => {
     timedOut = true;
+    if (followUp && stoppedBy === null) stoppedBy = "timeout";
     try {
       child.kill("SIGTERM");
     } catch {}
@@ -433,6 +621,10 @@ async function runTurn({
   });
   clearTimeout(killTimer);
   for (const timer of replyTimers) clearTimeout(timer);
+  if (answerWaitTimer) clearTimeout(answerWaitTimer);
+  if (stopKillTimer) clearTimeout(stopKillTimer);
+  if (pollTimer) clearInterval(pollTimer);
+  if (followUp && stoppedBy === null) stoppedBy = "exit";
 
   let logText = "";
   try {
@@ -446,6 +638,8 @@ async function runTurn({
     tag,
     exitCode,
     timedOut,
+    followUp,
+    stoppedBy: followUp ? stoppedBy : null,
   });
   return { result, logFile };
 }
@@ -455,7 +649,7 @@ async function runTurn({
 // ---------------------------------------------------------------------------
 
 const USAGE =
-  "usage: synthetic-call.mjs --phrase <text> [--tag <name>] [--voice <name>] [--lead <s>] [--tail <s>] [--answer <text>] [--timeout <s>] | --batch <file.jsonl>";
+  "usage: synthetic-call.mjs --phrase <text> [--tag <name>] [--voice <name>] [--lead <s>] [--tail <s>] [--answer <text>] [--timeout <s>] [--follow-up] [--followup-wait <s>] | --batch <file.jsonl>";
 
 function parseArgs(argv) {
   const opts = {
@@ -466,6 +660,8 @@ function parseArgs(argv) {
     tailSec: DEFAULT_TAIL_SEC,
     answer: DEFAULT_ANSWER,
     timeoutMs: DEFAULT_TIMEOUT_MS,
+    followUp: false,
+    followupWaitMs: DEFAULT_FOLLOWUP_WAIT_SEC * 1000,
     batch: null,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -481,6 +677,9 @@ function parseArgs(argv) {
     else if (flag === "--tail") opts.tailSec = Number(next());
     else if (flag === "--answer") opts.answer = next();
     else if (flag === "--timeout") opts.timeoutMs = Number(next()) * 1000;
+    else if (flag === "--follow-up") opts.followUp = true;
+    else if (flag === "--followup-wait")
+      opts.followupWaitMs = Number(next()) * 1000;
     else if (flag === "--batch") opts.batch = next();
     else throw new Error(`unknown flag: ${flag}`);
   }
@@ -488,6 +687,7 @@ function parseArgs(argv) {
     ["--lead", opts.leadSec],
     ["--tail", opts.tailSec],
     ["--timeout", opts.timeoutMs],
+    ["--followup-wait", opts.followupWaitMs],
   ]) {
     if (!Number.isFinite(value) || value <= 0)
       throw new Error(`${name} must be a positive number`);
