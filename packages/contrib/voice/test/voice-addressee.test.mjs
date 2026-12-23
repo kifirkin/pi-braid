@@ -1309,7 +1309,9 @@ test("the session carries the configured language into speech and caller transcr
     turns: [{ text: "Бриджет, привет", reply: "Привет." }],
   });
   try {
-    const update = h.serverSeen.find((event) => event.type === "session.update");
+    const update = h.serverSeen.find(
+      (event) => event.type === "session.update",
+    );
     assert.ok(update, "a session.update reached the server");
     assert.deepEqual(update.session.audio.input.transcription, {
       language: "ru",

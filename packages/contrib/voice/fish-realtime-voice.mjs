@@ -1865,8 +1865,7 @@ function sendSessionUpdate() {
                 create_response: true,
                 interrupt_response: true,
               },
-          transcription:
-            LANGUAGE === "auto" ? {} : { language: LANGUAGE },
+          transcription: LANGUAGE === "auto" ? {} : { language: LANGUAGE },
         },
         output: { format: { type: "audio/pcm", rate: RATE } },
       },

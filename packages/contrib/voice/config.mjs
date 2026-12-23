@@ -97,9 +97,7 @@ function validateFile(raw) {
   }
   if (Object.hasOwn(raw, "language")) {
     const language =
-      typeof raw.language === "string"
-        ? raw.language.trim().toLowerCase()
-        : "";
+      typeof raw.language === "string" ? raw.language.trim().toLowerCase() : "";
     if (LANGUAGE_PATTERN.test(language)) {
       values.language = language;
     } else {

@@ -183,7 +183,10 @@ test("config precedence: environment wins over the file, the file over the defau
     assert.deepEqual(overridden.values.addresseeCues, ["betty", "беатрис"]);
     assert.equal(overridden.sources.addresseeCues, "env");
 
-    writeFileSync(join(dir, "config.json"), JSON.stringify({ language: "klingon" }));
+    writeFileSync(
+      join(dir, "config.json"),
+      JSON.stringify({ language: "klingon" }),
+    );
     const badLanguage = loadVoiceConfig({ dir, env: {} });
     assert.deepEqual(badLanguage.invalid, [
       { reason: "invalid_value", key: "language" },
