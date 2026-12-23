@@ -1072,11 +1072,20 @@ function emitAudio(chunk) {
   });
 }
 
+/** Input audio is accepted only once the handshake has completed. The input-file
+ *  feeder paces on the same condition: pacing from process start spends the
+ *  file's leading silence and first phrase on the handshake and the caller's
+ *  first words are skipped. */
+function sessionAcceptsInput() {
+  return Boolean(
+    sessionReady && !shuttingDown && ws && ws.readyState === WebSocket.OPEN,
+  );
+}
+
 function onMicChunk(chunk) {
   trackMic(chunk);
   emitAudio(chunk);
-  const ready =
-    sessionReady && !shuttingDown && ws && ws.readyState === WebSocket.OPEN;
+  const ready = sessionAcceptsInput();
   const gated = (ECHO_GATE && Date.now() < playbackMuteUntil) || replyHold;
   if (MANUAL_TURNS) {
     if (!ready || replyHold) turnTracker.drop();
@@ -1100,13 +1109,27 @@ function onMicChunk(chunk) {
 
 function startInputFile() {
   const pcm = readFileSync(INPUT_FILE);
-  const started = Date.now();
+  const launched = Date.now();
+  let started = null;
+  let pausedAt = null;
   let offset = 0;
   const tick = () => {
     if (shuttingDown) return;
-    const due = Math.floor(
-      ((Date.now() - started) / 1000) * RATE * 2 * INPUT_SPEED,
-    );
+    if (!sessionAcceptsInput()) {
+      // Hold the clock, not the bytes: a not-ready gap must not spend the file.
+      if (started !== null && pausedAt === null) pausedAt = Date.now();
+      return;
+    }
+    const now = Date.now();
+    if (started === null) {
+      started = now;
+      log("input_file_pacing", { waited_ms: now - launched });
+    } else if (pausedAt !== null) {
+      // Resume from the same byte at 1x with no burst across the gap.
+      started += now - pausedAt;
+      pausedAt = null;
+    }
+    const due = Math.floor(((now - started) / 1000) * RATE * 2 * INPUT_SPEED);
     while (offset < due) {
       const piece =
         offset < pcm.length
