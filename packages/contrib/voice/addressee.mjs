@@ -38,6 +38,7 @@ export function failOpenDecision(arm = DEFAULT_ARM, error = null) {
 export const DEFAULT_NAME_CUES = Object.freeze([
   "bridget",
   "бриджет",
+  "бриджит",
   "бри",
 ]);
 

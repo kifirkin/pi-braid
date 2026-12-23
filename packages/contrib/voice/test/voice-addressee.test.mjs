@@ -403,6 +403,7 @@ test("pure: the rule arm treats explicit address cues and direct replies as addr
   for (const text of [
     "Бриджет, проверь почту",
     "Так, ну что, погнали проверять, как дела у Бриджет.",
+    "Бриджит, проверь, какие задачи у нас в журнале на сегодня.",
     "Бри, ты тут?",
     "Bridget, check the mail please",
   ]) {
@@ -668,7 +669,7 @@ test("pure: the addressee switch defaults to off and the Jev arm needs a key", (
 
   // The cue list defaults to the name cues and can be extended from the
   // environment (the config file maps onto it).
-  assert.deepEqual(off.cues, ["bridget", "бриджет", "бри"]);
+  assert.deepEqual(off.cues, ["bridget", "бриджет", "бриджит", "бри"]);
   const extended = loadAddresseeConfig({
     env: {
       FISH_VOICE_ADDRESSEE: "shadow",
