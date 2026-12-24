@@ -206,27 +206,52 @@ function summarizeFollowup(lines) {
     (max, line) => Math.max(max, lines.indexOf(line)),
     -1,
   );
-  const after = lines.slice(Math.max(anchorIndex, toolDoneIndex) + 1);
-  const assistantAfter = after.filter(
-    (line) => line.kind === "assistant_transcript",
-  );
+  const afterStart = Math.max(anchorIndex, toolDoneIndex) + 1;
+  // A response created before the answer arrived (the server's own filler while
+  // the tool result is held) can finish after it. Its transcript and
+  // response_done are not the follow-up; only a response created after the
+  // answer is. A response without a response_created line in the log keeps the
+  // old treatment.
+  const createdIndex = new Map();
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    const rid =
+      line.kind === "response_created" ? line.data?.response_id : null;
+    if (rid && !createdIndex.has(rid)) createdIndex.set(rid, index);
+  }
+  const createdAfterAnswer = (rid) => {
+    const index = createdIndex.get(rid);
+    return index === undefined || index > anchorIndex;
+  };
+  const assistantAfter = [];
+  for (let index = afterStart; index < lines.length; index++) {
+    const line = lines[index];
+    if (line.kind !== "assistant_transcript") continue;
+    // The client logs the transcript just before its own response_done.
+    let done = index + 1;
+    while (done < lines.length && lines[done].kind !== "response_done") done++;
+    const rid = done < lines.length ? lines[done].data?.response_id : null;
+    if (rid && !createdAfterAnswer(rid)) continue;
+    assistantAfter.push(line);
+  }
   const lastAssistant = assistantAfter[assistantAfter.length - 1] ?? null;
   const answerLine = lastAssistant
     ? String(lastAssistant.data?.text ?? "")
     : null;
-  const isSecondResponse = (line) =>
-    line.kind === "response_done" &&
-    Boolean(line.data?.response_id) &&
-    !toolResponseIds.has(line.data.response_id);
-  const secondResponses = after.filter(isSecondResponse);
+  const secondResponses = [];
+  for (let index = afterStart; index < lines.length; index++) {
+    const line = lines[index];
+    if (line.kind !== "response_done") continue;
+    const rid = line.data?.response_id;
+    if (!rid || toolResponseIds.has(rid) || !createdAfterAnswer(rid)) continue;
+    secondResponses.push(line);
+  }
   const followupSeen = Boolean(
     answerLine !== null || secondResponses.length > 0,
   );
   let answerToFollowupMs = null;
   if (anchor.at !== null) {
-    for (const line of after) {
-      if (line.kind !== "assistant_transcript" && !isSecondResponse(line))
-        continue;
+    for (const line of [...assistantAfter, ...secondResponses]) {
       if (line.at === null) continue;
       const delta = Math.max(0, line.at - anchor.at);
       if (answerToFollowupMs === null || delta < answerToFollowupMs)

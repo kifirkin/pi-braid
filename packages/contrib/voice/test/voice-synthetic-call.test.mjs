@@ -93,6 +93,47 @@ const ANSWER_ONLY_LOG = [
   `2026-12-23T12:36:22.600Z shutdown {"reason":"parent_stop"}`,
 ].join("\n");
 
+// The stitched lines upstream of an answer received: the tool response ends
+// before the answer, and a server filler response created while the tool
+// result was held finishes after the answer. The answer is spoken by a
+// response created after the answer arrived.
+const HELD_WITH_FILLER_LOG = [
+  `2026-12-23T12:40:00.000Z turn_start {"mode":"manual"}`,
+  `2026-12-23T12:40:02.000Z turn_commit {"speech_ms":3100,"reason":"gate_open"}`,
+  `2026-12-23T12:40:02.700Z caller_transcript {"chars":38,"text":"Бри, напомни, что мы делали вчера."}`,
+  `2026-12-23T12:40:03.600Z function_call {"name":"ask_braid","call_id":"call_6","args":{"request":"Напомни, что мы делали вчера."}}`,
+  `2026-12-23T12:40:03.620Z assistant_transcript {"chars":17,"text":"Проверяю у Braid."}`,
+  `2026-12-23T12:40:03.650Z ask_sent {"call_id":"call_6","chars":30}`,
+  `2026-12-23T12:40:03.660Z ask_tool_output_held {"call_id":"call_6"}`,
+  `2026-12-23T12:40:03.700Z response_done {"response_id":"resp_tool","status":"completed","reason":null,"output":["message","function_call:ask_braid"]}`,
+  `2026-12-23T12:40:03.800Z response_created {"response_id":"resp_fill"}`,
+  `2026-12-23T12:40:05.100Z answer_received {"call_id":"call_6","chars":25}`,
+  `2026-12-23T12:40:05.101Z ask_tool_output_released {"call_id":"call_6","reason":"answer","with_answer":true,"sent":true}`,
+  `2026-12-23T12:40:05.900Z assistant_transcript {"chars":24,"text":"Сейчас обрабатываю запрос."}`,
+  `2026-12-23T12:40:05.901Z response_done {"response_id":"resp_fill","status":"completed","reason":null,"output":["message"],"usage":{"total_tokens":0}}`,
+  `2026-12-23T12:40:06.000Z response_created {"response_id":"resp_answer"}`,
+  `2026-12-23T12:40:07.200Z assistant_transcript {"chars":24,"text":"Проверила, всё в порядке."}`,
+  `2026-12-23T12:40:07.210Z response_done {"response_id":"resp_answer","status":"completed","reason":null,"output":["message"],"usage":{"total_tokens":1200}}`,
+  `2026-12-23T12:40:07.300Z shutdown {"reason":"parent_stop"}`,
+].join("\n");
+
+// The same run stopped while only the pre-answer filler response had finished:
+// no follow-up response was logged, so the follow-up was not seen.
+const FILLER_ONLY_LOG = [
+  `2026-12-23T12:40:00.000Z turn_start {"mode":"manual"}`,
+  `2026-12-23T12:40:02.000Z turn_commit {"speech_ms":3100,"reason":"gate_open"}`,
+  `2026-12-23T12:40:02.700Z caller_transcript {"chars":38,"text":"Бри, напомни, что мы делали вчера."}`,
+  `2026-12-23T12:40:03.600Z function_call {"name":"ask_braid","call_id":"call_6","args":{"request":"Напомни, что мы делали вчера."}}`,
+  `2026-12-23T12:40:03.650Z ask_sent {"call_id":"call_6","chars":30}`,
+  `2026-12-23T12:40:03.700Z response_done {"response_id":"resp_tool","status":"completed","reason":null,"output":["function_call:ask_braid"]}`,
+  `2026-12-23T12:40:03.800Z response_created {"response_id":"resp_fill"}`,
+  `2026-12-23T12:40:05.100Z answer_received {"call_id":"call_6","chars":25}`,
+  `2026-12-23T12:40:05.101Z ask_tool_output_released {"call_id":"call_6","reason":"answer","with_answer":true,"sent":true}`,
+  `2026-12-23T12:40:05.900Z assistant_transcript {"chars":24,"text":"Сейчас обрабатываю запрос."}`,
+  `2026-12-23T12:40:05.901Z response_done {"response_id":"resp_fill","status":"completed","reason":null,"output":["message"],"usage":{"total_tokens":0}}`,
+  `2026-12-23T12:40:06.300Z shutdown {"reason":"parent_stop"}`,
+].join("\n");
+
 // A turn whose transmit lost the first phrase: the transcript starts after it.
 const DROPPED_LEAD_LOG = [
   `2026-12-23T12:32:04.000Z turn_start {"mode":"manual"}`,
@@ -246,6 +287,34 @@ test("a tool response ending after the answer is not the follow-up", () => {
   assert.equal(summary.followup_seen, true);
   assert.equal(summary.answer_line, "Проверила, всё в порядке.");
   assert.equal(summary.answer_to_followup_ms, 3500);
+});
+
+test("a filler response created before the answer is not the follow-up", () => {
+  const summary = summarizeRun({
+    logText: HELD_WITH_FILLER_LOG,
+    phrase: "Бри, напомни, что мы делали вчера.",
+    tag: "held-filler",
+    exitCode: 0,
+    followUp: true,
+    stoppedBy: "followup",
+  });
+  assert.equal(summary.followup_seen, true);
+  assert.equal(summary.answer_line, "Проверила, всё в порядке.");
+  assert.equal(summary.answer_to_followup_ms, 2100);
+});
+
+test("a pre-answer filler finishing alone does not count as a follow-up", () => {
+  const summary = summarizeRun({
+    logText: FILLER_ONLY_LOG,
+    phrase: "Бри, напомни, что мы делали вчера.",
+    tag: "filler-only",
+    exitCode: 0,
+    followUp: true,
+    stoppedBy: "timeout",
+  });
+  assert.equal(summary.followup_seen, false);
+  assert.equal(summary.answer_line, null);
+  assert.equal(summary.answer_to_followup_ms, null);
 });
 
 test("follow-up fields stay null when the flag is off", () => {

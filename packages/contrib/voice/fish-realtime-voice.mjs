@@ -70,7 +70,7 @@ const EXIT_AFTER_TURN = process.env.FISH_VOICE_EXIT_AFTER_TURN === "1";
 const SPK_OVERRIDE = process.env.FISH_VOICE_SPK_OVERRIDE || null;
 const VOICE_CONFIG = loadVoiceConfig({ dir: VOICE_DIR });
 const CALIBRATION = VOICE_CONFIG.values.calibration === true;
-const LANGUAGE = VOICE_CONFIG.values.language;
+let LANGUAGE = VOICE_CONFIG.values.language;
 const VAD = {
   dbfs: envNumber("FISH_VOICE_VAD_DBFS", DEFAULT_VAD.dbfs),
   silenceMs: envNumber("FISH_VOICE_VAD_SILENCE_MS", DEFAULT_VAD.silenceMs),
@@ -108,11 +108,12 @@ function currentAddresseeConfig() {
       configMtimeMs = mtimeMs;
       const next = loadVoiceConfig({ dir: VOICE_DIR });
       Object.assign(ADDRESSEE, loadAddresseeConfig({ env: next.env }));
+      LANGUAGE = next.values.language;
       log("voice_config_reloaded", {
         addressee: ADDRESSEE.mode,
         arm: ADDRESSEE.arm,
         cues: ADDRESSEE.cues.length,
-        language: next.values.language,
+        language: LANGUAGE,
       });
     }
   } catch (err) {
@@ -2255,6 +2256,9 @@ function handleEvent(raw) {
       }
     }
   } else if (type === "conversation.item.input_audio_transcription.completed") {
+    // A switch or cue change in config.json takes effect on this turn, even
+    // when the gate was off for the previous one.
+    currentAddresseeConfig();
     const text = String(event.transcript ?? "").trim();
     if (text) {
       const previousItem = lastCaller?.itemId ?? null;
@@ -2659,6 +2663,9 @@ function connect() {
     log("ws_open");
     connectionState = "open";
     emitState();
+    // session.update carries the language, so re-read config.json before it is
+    // sent: a change made while disconnected applies to this connection.
+    currentAddresseeConfig();
     sendSessionUpdate();
   });
   sock.on("pong", () => {

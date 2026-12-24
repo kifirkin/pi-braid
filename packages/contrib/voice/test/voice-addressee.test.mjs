@@ -12,6 +12,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -137,6 +138,7 @@ async function startHarness({
   jevUrl = "http://127.0.0.1:1/v1/decisions",
   turns = [{ text: "Бриджет, проверь почту", reply: "Проверяю." }],
   extraEnv = {},
+  dropEnv = [],
   transcriptDelayMs = 40,
   doneDelayMs = 300,
   setup = null,
@@ -270,32 +272,34 @@ async function startHarness({
 
   const logFile = join(tmp, "fish-voice.log");
   const transcriptFile = join(tmp, "transcript.jsonl");
+  const childEnv = {
+    ...process.env,
+    HOME: tmp,
+    FISH_VOICE_DIR: tmp,
+    FISH_VOICE_URL: `ws://127.0.0.1:${port}/v1/realtime?model=realtime-1-mini`,
+    FISH_API_KEY: "test-key",
+    FISH_VOICE_LOG: logFile,
+    FISH_VOICE_TRANSCRIPT: transcriptFile,
+    FISH_VOICE_NO_AUDIO: "1",
+    FISH_VOICE_UI: "off",
+    FISH_VOICE_TURN_MODE: "manual",
+    FISH_VOICE_INPUT_FILE: inputFile,
+    FISH_VOICE_INPUT_SPEED: "1.5",
+    FISH_VOICE_SPK: "0",
+    FISH_VOICE_SPK_OVERRIDE: "owner",
+    FISH_VOICE_VAD_MIN_SPEECH_MS: "300",
+    FISH_VOICE_VAD_SILENCE_MS: "700",
+    FISH_VOICE_SYSTEMONE: systemone,
+    FISH_VOICE_SYSTEMONE_URL: jevUrl,
+    FISH_VOICE_SYSTEMONE_MODEL: "jev-latest",
+    FISH_VOICE_ADDRESSEE: addressee,
+    AGENT_ZERO_API_KEY_P0: JEV_KEY,
+    TYPESAFE_API_KEY: "",
+    ...extraEnv,
+  };
+  for (const name of dropEnv) delete childEnv[name];
   const child = spawn(process.execPath, [CLIENT], {
-    env: {
-      ...process.env,
-      HOME: tmp,
-      FISH_VOICE_DIR: tmp,
-      FISH_VOICE_URL: `ws://127.0.0.1:${port}/v1/realtime?model=realtime-1-mini`,
-      FISH_API_KEY: "test-key",
-      FISH_VOICE_LOG: logFile,
-      FISH_VOICE_TRANSCRIPT: transcriptFile,
-      FISH_VOICE_NO_AUDIO: "1",
-      FISH_VOICE_UI: "off",
-      FISH_VOICE_TURN_MODE: "manual",
-      FISH_VOICE_INPUT_FILE: inputFile,
-      FISH_VOICE_INPUT_SPEED: "1.5",
-      FISH_VOICE_SPK: "0",
-      FISH_VOICE_SPK_OVERRIDE: "owner",
-      FISH_VOICE_VAD_MIN_SPEECH_MS: "300",
-      FISH_VOICE_VAD_SILENCE_MS: "700",
-      FISH_VOICE_SYSTEMONE: systemone,
-      FISH_VOICE_SYSTEMONE_URL: jevUrl,
-      FISH_VOICE_SYSTEMONE_MODEL: "jev-latest",
-      FISH_VOICE_ADDRESSEE: addressee,
-      AGENT_ZERO_API_KEY_P0: JEV_KEY,
-      TYPESAFE_API_KEY: "",
-      ...extraEnv,
-    },
+    env: childEnv,
     stdio: ["pipe", "pipe", "pipe"],
   });
   let stderr = "";
@@ -362,6 +366,9 @@ async function startHarness({
     stderr: () => stderr,
     waitFor,
     send,
+    drop: () => {
+      if (sock) sock.terminate();
+    },
     modelAsk: (callId, request) =>
       send({
         type: "response.function_call_arguments.done",
@@ -1319,6 +1326,118 @@ test("the session carries the configured language into speech and caller transcr
       language: "ru",
     });
     assert.equal(update.session.fish.language, "ru");
+  } finally {
+    await h.close();
+  }
+});
+
+/** Rewrite config.json with a strictly later mtime so the client's mtime
+ *  check cannot miss the change on a coarse filesystem clock. */
+function rewriteConfig(tmp, value) {
+  const path = join(tmp, "config.json");
+  writeFileSync(path, JSON.stringify(value) + "\n");
+  utimesSync(path, new Date(), new Date(Date.now() + 1000));
+}
+
+test("a language change in config.json applies at the next connection", async () => {
+  const h = await startHarness({
+    dropEnv: ["FISH_VOICE_LANGUAGE"],
+    setup: (tmp) =>
+      writeFileSync(
+        join(tmp, "config.json"),
+        JSON.stringify({ language: "en" }) + "\n",
+      ),
+    turns: [{ text: "Бриджет, привет", reply: "Привет." }],
+  });
+  try {
+    const updates = () =>
+      h.serverSeen.filter((event) => event.type === "session.update");
+    await h.waitFor(() => updates().length >= 1, "the first session.update");
+    assert.equal(updates()[0].session.fish.language, "en");
+    assert.deepEqual(updates()[0].session.audio.input.transcription, {
+      language: "en",
+    });
+
+    rewriteConfig(h.tmp, { language: "de" });
+    h.drop();
+    await h.waitFor(
+      () => updates().length >= 2,
+      "the session.update of the next connection",
+    );
+    const next = updates()[1];
+    assert.equal(next.session.fish.language, "de");
+    assert.deepEqual(next.session.audio.input.transcription, {
+      language: "de",
+    });
+  } finally {
+    await h.close();
+  }
+});
+
+test("the addressee switch in config.json applies on the next turn", async () => {
+  // The harness environment sets the addressee switch by default; drop it so
+  // the file is the only source, then enable the gate while the client runs.
+  const h = await startHarness({
+    dropEnv: [
+      "FISH_VOICE_ADDRESSEE",
+      "FISH_VOICE_ADDRESSEE_ARM",
+      "FISH_VOICE_ADDRESSEE_CUES",
+    ],
+    setup: (tmp) =>
+      writeFileSync(
+        join(tmp, "config.json"),
+        JSON.stringify({ addressee: "off", addresseeArm: "rule" }) + "\n",
+      ),
+    turns: [
+      { text: "Бриджет, привет", reply: "Привет." },
+      { text: "Бри, ещё раз", reply: "Ещё." },
+    ],
+    inputBuilder: (file) => {
+      const rate = 24000;
+      const silence = (s) => Buffer.alloc(Math.round(rate * 2 * s));
+      const tone = (s) => {
+        const buf = Buffer.alloc(Math.round(rate * 2 * s));
+        for (let i = 0; i < buf.length / 2; i++) buf.writeInt16LE(4000, i * 2);
+        return buf;
+      };
+      writeFileSync(
+        file,
+        Buffer.concat([
+          silence(0.2),
+          tone(0.45),
+          silence(0.9),
+          silence(1.5),
+          tone(0.45),
+          silence(0.9),
+        ]),
+      );
+    },
+  });
+  try {
+    await h.waitFor(
+      () => / response_done /.test(h.readLog()),
+      "the first turn to complete with the gate off",
+    );
+    assert.equal(
+      h.logLine(/ addressee_decision /),
+      undefined,
+      "no addressee decision while the switch is off",
+    );
+    rewriteConfig(h.tmp, { addressee: "shadow", addresseeArm: "rule" });
+    await h.waitFor(
+      () => / addressee_decision .*"mode":"shadow"/.test(h.readLog()),
+      "the addressee decision on the turn after the switch",
+    );
+    assert.match(
+      h.logLine(/ addressee_decision .*"mode":"shadow"/),
+      /"addressed":true/,
+      "the rule arm sees the Бри address cue",
+    );
+    assert.match(
+      h.readLog(),
+      /voice_config_reloaded[^\n]*"addressee":"shadow"/,
+      "the config reload was logged with the switch",
+    );
   } finally {
     await h.close();
   }
