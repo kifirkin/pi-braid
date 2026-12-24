@@ -258,6 +258,7 @@ module root mirrors the defaults.
 | `ocr`                          | `languages ["ru-RU", "en-US"]`, `mode "accurate"`                                                                                                           | mode is `accurate` or `fast`                                |
 | `harness.stageDefaults`        | `stateBuildMs 8`, `decisionMs 80`, `actionMs 6`                                                                                                             | replay defaults when a trace meta lacks them                |
 | `assets`                       | `minShortSide 320`, `maxBytes 2097152`                                                                                                                      | image asset guards                                          |
+| `executor`                     | `enabled true`, `confirmationTtlMs 120000`, `auditDir "controller/runs"`, `auditTypedText false`, `refusalCodes [...]`, `dryRunSender true`                 | auditDir resolves under the braid home when relative; dryRunSender is the only sender class shipped |
 
 `loadConfig()` returns `{ config, warnings, path, exists }`. Unknown keys warn and are
 ignored; a wrong type or out-of-range value throws with the full key path (for example
@@ -338,6 +339,105 @@ The harness's `createMockExecutor` implements this floor over fixture states: fo
 labels (`send`, `delete`, `trash`, `pay`, `purchase`, `install`, `password`,
 `permission`), forbidden text patterns, unknown actions, and `dangerous: true` targets
 are refused before any effect is computed. It never touches a real desktop.
+
+### Executor module (implemented)
+
+`executor.mjs` is the action-taking half: `createExecutor({ sender, safety, clock,
+confirmations, ledger, goal, confirmationTtlMs, audit, auditTypedText })` returns
+`execute({ decision, frame, confirmed? })`, `confirm(id)`,
+`verifyEffect(record, prevState, nextState)`, `plan(decision)`, and its ledger and
+confirmations. `plan(decision)` is a dry-run preview with no ledger and no sender;
+unknown action names come back as a refusal shape rather than a guess. An injected
+`sender(intent)` (sync or async) is the only place an OS event can leave the process;
+no live sender ships in this module, so `createExecutor()` with no sender refuses
+`no_sender_configured`.
+
+Every normalized decision becomes an action intent with a deterministic id over
+`(goal, frameSeq, action, target, text)`, the bound `frameSeq` and `stateHash`, its
+kind and params:
+
+| kind            | params                                | intent id seed fields     |
+| --------------- | ------------------------------------- | ------------------------- |
+| `click_element` | `{ target, label?, bbox? }`           | action, target            |
+| `click_point`   | `{ x, y }`                            | action                    |
+| `type_text`     | `{ text, target?, label? }`           | action, target, text      |
+| `key`           | `{ chord }`                           | action                    |
+| `scroll`        | `{ dx, dy }`                          | action                    |
+| `open_app`      | `{ name }`                            | action                    |
+| `focus_window`  | `{ title }`                           | action, target, text      |
+| `read_screen`   | `{}`                                  | action                    |
+| `ask`           | `{ question }`                        | action, text              |
+| `stop`          | `{}`                                  | action                    |
+
+The final safety floor runs in the executor before any sender call, independent of the
+controller's own gate, in this order (a refusal returns `{ ok: false, refused: true,
+reason, intentId }` and never throws):
+
+1. normalize the action: `unknown_action`, `invalid_action_params`;
+2. outcome gate: only `outcome === "act"` passes; a `confirm` outcome needs a one-shot
+   confirmation (`confirmation_required`, `confirmation_expired`); any other outcome
+   refuses `outcome_not_act`; an `ask` action refuses `ask_not_executable` because
+   asking the owner is not a desktop event;
+3. stale frame: `stale_frame` when the intent's `frameSeq` does not equal the frame
+   passed to `execute`, `stale_state` when a decision's `stateHash` disagrees with the
+   current frame's state;
+4. duplicate ledger: an id that already executed or failed refuses `duplicate`; a
+   refused attempt is recorded for audit but does not consume the id;
+5. target resolution against the current element table: `target_missing`;
+6. dangerous target (`safety_floor_dangerous_target`) and forbidden label
+   (`safety_floor_forbidden_label`), from config words including the Cyrillic set;
+7. forbidden text on `type_text` (`safety_floor_forbidden_text`) and forbidden key
+   chord or app name (`safety_floor_forbidden_name`);
+8. sender presence (`no_sender_configured`), then the sender call.
+
+Confirmation lifecycle: `confirm(id)` stores a one-shot confirmation for `id` (the
+intent id or a decision id) with `expiresAt = now + confirmationTtlMs` (default 120000 on
+the injected clock). `execute` with a `confirm` outcome consumes the stored confirmation
+on use, or accepts an inline `confirmed: true` for that call; an expired confirmation is
+deleted and refuses `confirmation_expired`. A confirmation bypasses only the outcome
+gate: the dangerous, forbidden, stale and duplicate checks still run.
+
+The ledger records every execute attempt: `{ id, kind, params (redacted), frameSeq,
+stateHash, status: "executed"|"refused"|"failed", reason, at }`. A sender exception or
+`{ ok: false }` records `failed` with `reason: "sender_error"` or the sender's reason;
+the executor never retries it. The duplicate check is a settled-id set, so the hot path
+stays a map lookup.
+
+Effect verification (`verifyEffect(actionRecord, prevState, nextState, { prevScreenshotSha,
+nextScreenshotSha })`) is deterministic and returns `{ verified, reason }`:
+
+| kind                     | expectation                                                                            |
+| ------------------------ | -------------------------------------------------------------------------------------- |
+| `click_element` checkbox/switch | `checked` flips, or the target's `value` changes (`checked_flipped`, `value_changed`) |
+| `click_element` other    | text state changed (`state_changed`)                                                   |
+| `type_text`              | typed text (or a non-trivial prefix) in the next focused/field value or element label/text (`text_present`, `text_prefix_present`) |
+| `key`, `scroll`, `click_point` | text state changed (`state_changed`), or `expectedEffect: "no-change"` accepts a no-op (`no_change_allowed`) |
+| `open_app`               | next `app` equals the requested name, case-insensitive (`app_matches`)                 |
+| `focus_window`           | next `window_title` contains the requested title (`window_title_matches`)               |
+| `ask`, `stop`, `read_screen` | no OS effect, verified true immediately (`no_os_effect`)                               |
+| anything else            | `{ verified: false, reason: "unverifiable_effect" }`                                  |
+
+A screenshot sha change with identical text state counts as a visual change
+(`visual_change`) only when the decision carries `expectedEffect: "visual"`. A
+non-executed record returns `not_executed`. The replay harness calls `verifyEffect` on
+the following frame; an executed action on the last frame with no next frame is
+`{ verified: false, reason: "no_next_frame" }` unless it is one of the no-effect kinds.
+
+Audit (`audit.mjs`, `createAuditLog({ dir, runId, redact, auditTypedText, maxBytes,
+clock })`) appends JSONL entries `{ at, type: "decision"|"execute"|"refused"|"confirm"|"verify", ... }`
+to `<dir>/<runId>.jsonl`. The directory is created mode 0700 and the file 0600. Typed
+text is redacted by default to `[text:<len>]` unless `auditTypedText: true`; a target
+whose label matches `/password|пароль|pin|secret/i` always records `[redacted]`,
+regardless of the flag. `redact` is an optional `(entry) => entry` hook. A write that
+would exceed `maxBytes` (default 4 MiB) renames the existing file to `.1` first. No
+provider key, raw answer or environment value is written. The audit trail is opt-in: the
+replay harness passes none unless a caller injects one.
+
+A live sender adapter (later increment, after the owner grants Accessibility) will
+implement one function `sender(intent)`: read `intent.kind` and `intent.params`, fire
+the matching OS event, and return `{ ok: true, effect }` or `{ ok: false, reason }`. It
+must not retry, must not read or write the safety floor, and every OS event it can
+produce must correspond to an intent kind in the table above.
 
 ## Voice seat
 
@@ -673,8 +773,9 @@ order and the budget, not a latency guarantee.
 2. Persistent OCR helper (one warm process with batch/stdio mode) to amortize the
    ~1.5 s one-shot Vision cost before promising a per-frame OCR fallback, then
    re-measure p50/p95.
-3. Executor behind the safety floor, driving synthetic events first and a single
-   reversible app gesture second; confirmation turn through the voice seat.
+3. Live sender adapter behind the executor's safety floor, driving synthetic events
+   first and a single reversible app gesture second; confirmation turn through the
+   voice seat.
 4. Desk console app over the module CLI and config.
 5. Vision arm live measurements: hosted `qwen3-vl-235b-a22b` and
    `qwen4-35b-a3b-noreason` (needs a NeuralDeep key), a local d1-3B/LAYA head on a GPU

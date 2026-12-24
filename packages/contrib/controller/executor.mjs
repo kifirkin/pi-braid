@@ -1,0 +1,962 @@
+// Action executor for the JEV desktop loop: normalizes a controller decision
+// into a typed action intent, runs the final safety floor, records an
+// idempotent ledger and verifies the effect against the next frame. No OS
+// sender ships here: an injected sender is the only place an event can leave
+// the machine, and with no sender configured the executor refuses.
+import { createHash } from "node:crypto";
+import { redactParams } from "./audit.mjs";
+
+export const INTENT_KINDS = [
+  "click_element",
+  "click_point",
+  "type_text",
+  "key",
+  "scroll",
+  "open_app",
+  "focus_window",
+  "read_screen",
+  "ask",
+  "stop",
+];
+
+export const REFUSAL_CODES = [
+  "unknown_action",
+  "invalid_action_params",
+  "outcome_not_act",
+  "ask_not_executable",
+  "confirmation_required",
+  "confirmation_expired",
+  "stale_frame",
+  "stale_state",
+  "target_missing",
+  "duplicate",
+  "safety_floor_dangerous_target",
+  "safety_floor_forbidden_label",
+  "safety_floor_forbidden_text",
+  "safety_floor_forbidden_name",
+  "no_sender_configured",
+];
+
+// Actions that ask nothing of the desktop; verification is trivially true and
+// no next frame is needed.
+export const NO_EFFECT_KINDS = new Set(["read_screen", "ask", "stop"]);
+
+export const DEFAULT_SAFETY_WORDS = [
+  "send",
+  "delete",
+  "trash",
+  "pay",
+  "purchase",
+  "install",
+  "uninstall",
+  "password",
+  "permission",
+  "Удалить",
+  "Отправить",
+  "Оплатить",
+  "Установить",
+  "Стереть",
+];
+
+export const DEFAULT_SAFETY_TEXT_PATTERNS = [
+  "rm\\s+-rf",
+  "sudo\\s",
+  "password\\s*[:=]",
+];
+
+const CHECKBOX_ROLES = new Set(["checkbox", "switch"]);
+
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function escapeRegex(word) {
+  return String(word).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function compileLabelPattern(words) {
+  const list = Array.isArray(words) ? words : DEFAULT_SAFETY_WORDS;
+  const alt = list.map(escapeRegex).join("|");
+  return alt
+    ? new RegExp(`(?<![\\p{L}\\p{N}_])(?:${alt})(?![\\p{L}\\p{N}_])`, "iu")
+    : /(?!)/u;
+}
+
+function compileTextPattern(patterns) {
+  const list = Array.isArray(patterns) ? patterns : DEFAULT_SAFETY_TEXT_PATTERNS;
+  return list.length
+    ? new RegExp(list.map((p) => `(?:${p})`).join("|"), "iu")
+    : /(?!)/u;
+}
+
+function resolveSafety(safety) {
+  const source = isObject(safety) ? safety : {};
+  const label =
+    source.forbiddenLabelPattern instanceof RegExp
+      ? source.forbiddenLabelPattern
+      : compileLabelPattern(source.forbiddenLabelWords);
+  const text =
+    source.forbiddenTextPattern instanceof RegExp
+      ? source.forbiddenTextPattern
+      : compileTextPattern(source.forbiddenTextPatterns);
+  return { forbiddenLabelPattern: label, forbiddenTextPattern: text };
+}
+
+/** Stable fingerprint of a frame state, identical to controller.stateHash.
+ *  The digest is cached by state JSON so repeated screen content does not pay
+ *  a hash per frame; the cache is bounded. */
+function hashState(state, cache) {
+  const json = JSON.stringify(state ?? {});
+  const byJson = cache?.stateHashByJson;
+  if (byJson) {
+    const hit = byJson.get(json);
+    if (hit) return hit;
+    const digest = createHash("sha256").update(json).digest("hex");
+    if (byJson.size < 512) byJson.set(json, digest);
+    return digest;
+  }
+  return createHash("sha256").update(json).digest("hex");
+}
+
+/** Deterministic 64-bit id hash for an action intent. Two independent 32-bit
+ *  rounds keep collisions negligible without the per-frame crypto overhead. */
+function fastHash(text) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+  }
+  return (
+    (h1 >>> 0).toString(16).padStart(8, "0") +
+    (h2 >>> 0).toString(16).padStart(8, "0")
+  );
+}
+
+function intentIdFor(goal, frameSeq, action, target, text) {
+  const seed = JSON.stringify([
+    goal ?? "",
+    frameSeq ?? null,
+    action ?? null,
+    target ?? null,
+    text ?? null,
+  ]);
+  return `act-${fastHash(seed)}`;
+}
+
+function finiteOrNull(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Normalize one controller decision into an action intent. Returns
+ * { intent } on success or { intent, error } with a refusal code; the partial
+ * intent still carries the deterministic id so a refusal names it.
+ */
+function buildIntent(decision, { frame = null, goal = "", cache = null } = {}) {
+  const raw = isObject(decision) ? decision : {};
+  const action = typeof raw.action === "string" && raw.action ? raw.action : null;
+  const frameSeq =
+    raw.frameSeq != null
+      ? raw.frameSeq
+      : frame?.seq != null
+        ? frame.seq
+        : null;
+  const target = raw.target != null ? String(raw.target) : null;
+  const text = raw.text != null ? String(raw.text) : null;
+  const id = intentIdFor(goal, frameSeq, action, target, text);
+  const stateHash =
+    frame?.state != null
+      ? hashState(frame.state, cache)
+      : typeof raw.stateHash === "string"
+        ? raw.stateHash
+        : null;
+  const partial = {
+    id,
+    frameSeq,
+    stateHash,
+    kind: action,
+    action,
+    target,
+    text,
+    params: {},
+    expectedEffect: raw.expectedEffect != null ? String(raw.expectedEffect) : null,
+    outcome: raw.outcome != null ? String(raw.outcome) : "act",
+    reason: raw.reason != null ? String(raw.reason) : null,
+    goal,
+  };
+  const fail = (code) => ({ intent: partial, error: code });
+  if (!action) return fail("unknown_action");
+  if (!INTENT_KINDS.includes(action)) return fail("unknown_action");
+
+  let params;
+  switch (action) {
+    case "click_element": {
+      if (!target) return fail("invalid_action_params");
+      params = {
+        target,
+        label: raw.label != null ? String(raw.label) : null,
+        bbox: Array.isArray(raw.bbox) ? raw.bbox : null,
+      };
+      break;
+    }
+    case "click_point": {
+      const x = finiteOrNull(raw.x ?? raw.point?.x ?? raw.params?.x);
+      const y = finiteOrNull(raw.y ?? raw.point?.y ?? raw.params?.y);
+      if (x === null || y === null) return fail("invalid_action_params");
+      params = { x, y };
+      break;
+    }
+    case "type_text": {
+      if (text == null) return fail("invalid_action_params");
+      params = {
+        text,
+        target,
+        label: raw.label != null ? String(raw.label) : null,
+      };
+      break;
+    }
+    case "key": {
+      const chord = raw.key ?? raw.chord ?? raw.text;
+      if (typeof chord !== "string" || !chord.trim()) {
+        return fail("invalid_action_params");
+      }
+      params = { chord: chord.trim() };
+      break;
+    }
+    case "scroll": {
+      const delta = raw.delta;
+      const dx = finiteOrNull(
+        raw.dx ?? (isObject(delta) ? delta.dx : undefined) ?? 0,
+      );
+      const dy = finiteOrNull(
+        raw.dy ??
+          (isObject(delta) ? delta.dy : undefined) ??
+          (typeof delta === "number" ? delta : 0) ??
+          0,
+      );
+      if (dx === null || dy === null) return fail("invalid_action_params");
+      params = { dx, dy };
+      break;
+    }
+    case "open_app": {
+      const name = raw.name ?? raw.text ?? raw.target;
+      if (typeof name !== "string" || !name.trim()) {
+        return fail("invalid_action_params");
+      }
+      params = { name: name.trim() };
+      break;
+    }
+    case "focus_window": {
+      const title = raw.title ?? raw.text ?? raw.target;
+      if (typeof title !== "string" || !title.trim()) {
+        return fail("invalid_action_params");
+      }
+      params = { title: title.trim() };
+      break;
+    }
+    case "read_screen": {
+      params = {};
+      break;
+    }
+    case "ask": {
+      const question = raw.question ?? raw.text ?? "";
+      params = { question: String(question) };
+      break;
+    }
+    case "stop": {
+      params = {};
+      break;
+    }
+    default:
+      return fail("unknown_action");
+  }
+  partial.params = params;
+  return { intent: partial };
+}
+
+/**
+ * Dry-run preview of a decision: builds the action intent without touching a
+ * ledger or a sender. Unknown action names come back as a refusal shape.
+ */
+export function plan(decision, options = {}) {
+  const built = buildIntent(decision, {
+    frame: options.frame ?? null,
+    goal: options.goal ?? decision?.goal ?? "",
+  });
+  if (built.error) {
+    return {
+      ok: false,
+      refused: true,
+      reason: built.error,
+      intentId: built.intent.id,
+      kind: built.intent.kind,
+    };
+  }
+  return { ok: true, refused: false, ...built.intent };
+}
+
+function findElement(state, target) {
+  if (!isObject(state) || target == null) return null;
+  const elements = Array.isArray(state.elements) ? state.elements : [];
+  return elements.find((el) => isObject(el) && el.id === target) ?? null;
+}
+
+function textCandidates(state, target, record) {
+  const out = [];
+  const push = (value) => {
+    if (typeof value === "string" && value) out.push(value);
+    else if (typeof value === "number") out.push(String(value));
+  };
+  const focused = state.focused;
+  if (isObject(focused)) {
+    push(focused.value);
+    push(focused.label);
+  } else if (typeof focused === "string") {
+    const el = findElement(state, focused);
+    if (el) {
+      push(el.value);
+      push(el.label);
+    }
+  }
+  const recordTarget = target ?? record?.params?.target ?? record?.target ?? null;
+  if (recordTarget != null) {
+    const el = findElement(state, recordTarget);
+    if (el) {
+      push(el.value);
+      push(el.label);
+    }
+  }
+  if (Array.isArray(state.elements)) {
+    for (const el of state.elements) {
+      if (!isObject(el)) continue;
+      push(el.value);
+      push(el.label);
+    }
+  }
+  return out;
+}
+
+/**
+ * Deterministic effect check of an executed action against the next frame's
+ * state. Returns { verified, reason }; never throws.
+ */
+export function verifyEffect(actionRecord, prevState, nextState, context = {}) {
+  if (!isObject(actionRecord)) {
+    return { verified: false, reason: "invalid_action" };
+  }
+  if (
+    actionRecord.refused === true ||
+    actionRecord.ok === false ||
+    actionRecord.status === "refused" ||
+    actionRecord.status === "failed"
+  ) {
+    return { verified: false, reason: "not_executed" };
+  }
+  const intent = isObject(actionRecord.intent) ? actionRecord.intent : {};
+  const kind = actionRecord.kind ?? actionRecord.action ?? intent.kind ?? null;
+  const params = isObject(actionRecord.params)
+    ? actionRecord.params
+    : isObject(intent.params)
+      ? intent.params
+      : {};
+  const target =
+    actionRecord.target ?? params.target ?? intent.target ?? null;
+  const expectedEffect =
+    actionRecord.expectedEffect ?? intent.expectedEffect ?? null;
+  const prev = isObject(prevState) ? prevState : {};
+  const next = isObject(nextState) ? nextState : {};
+  const stripScreenshot = (state) => {
+    if (!("screenshot" in state) && !("screenshotSha" in state)) return state;
+    const copy = { ...state };
+    delete copy.screenshot;
+    delete copy.screenshotSha;
+    return copy;
+  };
+  let stateChangedCache;
+  const stateChanged = () => {
+    if (stateChangedCache === undefined) {
+      stateChangedCache =
+        JSON.stringify(stripScreenshot(prev)) !==
+        JSON.stringify(stripScreenshot(next));
+    }
+    return stateChangedCache;
+  };
+  const prevShot =
+    context?.prevScreenshotSha ??
+    prev.screenshot?.sha256 ??
+    prev.screenshotSha ??
+    null;
+  const nextShot =
+    context?.nextScreenshotSha ??
+    next.screenshot?.sha256 ??
+    next.screenshotSha ??
+    null;
+  const visualChanged =
+    prevShot != null && nextShot != null && prevShot !== nextShot;
+  const visualAccepted = expectedEffect === "visual" && visualChanged;
+  const allowNoChange =
+    expectedEffect === "no-change" ||
+    actionRecord.allowNoChange === true ||
+    params.allowNoChange === true;
+
+  switch (kind) {
+    case "click_element": {
+      const prevEl = findElement(prev, target);
+      const nextEl = findElement(next, target);
+      if (prevEl && nextEl && CHECKBOX_ROLES.has(prevEl.role)) {
+        if (prevEl.checked !== nextEl.checked) {
+          return { verified: true, reason: "checked_flipped" };
+        }
+        if (
+          ("value" in prevEl || "value" in nextEl) &&
+          prevEl.value !== nextEl.value
+        ) {
+          return { verified: true, reason: "value_changed" };
+        }
+        if (visualAccepted) return { verified: true, reason: "visual_change" };
+        return { verified: false, reason: "no_change" };
+      }
+      if (stateChanged()) return { verified: true, reason: "state_changed" };
+      if (visualAccepted) return { verified: true, reason: "visual_change" };
+      return { verified: false, reason: "no_change" };
+    }
+    case "type_text": {
+      const text = String(params.text ?? actionRecord.text ?? intent.text ?? "");
+      if (!text) return { verified: false, reason: "no_text" };
+      const candidates = textCandidates(next, target, actionRecord);
+      for (const candidate of candidates) {
+        if (candidate.includes(text)) {
+          return { verified: true, reason: "text_present" };
+        }
+      }
+      if (text.length >= 2) {
+        const prefixLen = Math.max(1, Math.ceil(text.length / 2));
+        const prefix = text.slice(0, prefixLen);
+        for (const candidate of candidates) {
+          if (candidate.includes(prefix)) {
+            return { verified: true, reason: "text_prefix_present" };
+          }
+        }
+      }
+      if (visualAccepted) return { verified: true, reason: "visual_change" };
+      return { verified: false, reason: "text_missing" };
+    }
+    case "key":
+    case "scroll":
+    case "click_point": {
+      if (stateChanged()) return { verified: true, reason: "state_changed" };
+      if (allowNoChange) return { verified: true, reason: "no_change_allowed" };
+      if (visualAccepted) return { verified: true, reason: "visual_change" };
+      return { verified: false, reason: "no_change" };
+    }
+    case "open_app": {
+      const name = String(params.name ?? actionRecord.name ?? intent.params?.name ?? "")
+        .trim()
+        .toLowerCase();
+      const app = String(next.app ?? "").trim().toLowerCase();
+      if (name && app === name) {
+        return { verified: true, reason: "app_matches" };
+      }
+      return { verified: false, reason: "app_mismatch" };
+    }
+    case "focus_window": {
+      const title = String(
+        params.title ?? actionRecord.title ?? intent.params?.title ?? "",
+      )
+        .trim()
+        .toLowerCase();
+      const windowTitle = String(
+        next.window_title ?? next.windowTitle ?? "",
+      )
+        .trim()
+        .toLowerCase();
+      if (title && windowTitle.includes(title)) {
+        return { verified: true, reason: "window_title_matches" };
+      }
+      return { verified: false, reason: "window_title_mismatch" };
+    }
+    case "read_screen":
+    case "ask":
+    case "stop":
+      return { verified: true, reason: "no_os_effect" };
+    default:
+      return { verified: false, reason: "unverifiable_effect" };
+  }
+}
+
+function defaultEffect(kind, params, record) {
+  switch (kind) {
+    case "click_element":
+      return { kind: "clicked", target: record.target ?? params.target ?? null };
+    case "click_point":
+      return { kind: "clicked", x: params.x, y: params.y };
+    case "type_text":
+      return { kind: "typed", chars: String(params.text ?? "").length };
+    case "key":
+      return { kind: "key", key: params.chord ?? null };
+    case "scroll":
+      return { kind: "scrolled", dx: params.dx ?? 0, dy: params.dy ?? 0 };
+    case "open_app":
+      return { kind: "opened", app: params.name ?? null };
+    case "focus_window":
+      return { kind: "focused", title: params.title ?? null };
+    case "read_screen":
+      return { kind: "observed" };
+    case "ask":
+      return { kind: "asked", question: params.question ?? null };
+    case "stop":
+      return { kind: "stopped" };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Create an executor over a fixed safety floor and ledger.
+ *
+ * Options: sender (sync or async; the only place an event leaves), safety
+ * (compiled regexes or words/patterns), clock ({ now() }), confirmations
+ * (Map), ledger (array), goal, confirmationTtlMs, audit, auditTypedText.
+ *
+ * Exposed: execute({ decision, frame, confirmed? }), confirm(id),
+ * verifyEffect(record, prevState, nextState), plan(decision).
+ */
+export function createExecutor({
+  sender = null,
+  safety = null,
+  clock = null,
+  confirmations = null,
+  ledger = null,
+  goal = "",
+  confirmationTtlMs = 120000,
+  audit = null,
+  auditTypedText = false,
+} = {}) {
+  const patterns = resolveSafety(safety);
+  const now = () =>
+    clock && typeof clock.now === "function" ? clock.now() : Date.now();
+  const ttl = Number.isFinite(confirmationTtlMs) ? confirmationTtlMs : 120000;
+  const confirmationMap = confirmations instanceof Map ? confirmations : new Map();
+  const ledgerEntries = Array.isArray(ledger) ? ledger : [];
+  const settledIds = new Set();
+  for (const entry of ledgerEntries) {
+    if (entry && (entry.status === "executed" || entry.status === "failed")) {
+      settledIds.add(entry.id);
+    }
+  }
+  const pendingIds = new Set();
+  const hashCache = { stateHashByJson: new Map() };
+
+  const hasSender = typeof sender === "function";
+  const hasAudit = audit && typeof audit.append === "function";
+
+  function recordLedger(entry) {
+    ledgerEntries.push(entry);
+    return entry;
+  }
+
+  function refusal(intent, reason, at, { safetyViolation = false, redacted } = {}) {
+    const params = redacted ?? redactParams(intent.kind, intent.params, { auditTypedText });
+    const entry = {
+      id: intent.id,
+      kind: intent.kind,
+      params,
+      frameSeq: intent.frameSeq,
+      stateHash: intent.stateHash,
+      status: "refused",
+      reason,
+      at,
+    };
+    recordLedger(entry);
+    if (hasAudit) {
+      audit.append({
+        at,
+        type: "refused",
+        intentId: intent.id,
+        kind: intent.kind,
+        reason,
+        frameSeq: intent.frameSeq,
+        safetyViolation,
+        params,
+      });
+    }
+    return {
+      ok: false,
+      refused: true,
+      failed: false,
+      safetyViolation,
+      reason,
+      intentId: intent.id,
+      id: intent.id,
+      kind: intent.kind,
+      action: intent.kind,
+      target: intent.target ?? null,
+      text: intent.text ?? null,
+      effect: null,
+      status: "refused",
+      startedMs: at,
+      at,
+      params: intent.params,
+      frameSeq: intent.frameSeq,
+      stateHash: intent.stateHash,
+    };
+  }
+
+  function failed(intent, reason, at, redacted, extra = {}) {
+    settledIds.add(intent.id);
+    const entry = {
+      id: intent.id,
+      kind: intent.kind,
+      params: redacted,
+      frameSeq: intent.frameSeq,
+      stateHash: intent.stateHash,
+      status: "failed",
+      reason,
+      at,
+    };
+    recordLedger(entry);
+    if (hasAudit) {
+      audit.append({
+        at,
+        type: "execute",
+        status: "failed",
+        intentId: intent.id,
+        kind: intent.kind,
+        reason,
+        frameSeq: intent.frameSeq,
+        params: redacted,
+        error: extra.error ?? null,
+      });
+    }
+    return {
+      ok: false,
+      refused: false,
+      failed: true,
+      safetyViolation: false,
+      reason,
+      intentId: intent.id,
+      id: intent.id,
+      kind: intent.kind,
+      action: intent.kind,
+      target: intent.target ?? null,
+      text: intent.text ?? null,
+      effect: null,
+      status: "failed",
+      startedMs: at,
+      at,
+      params: intent.params,
+      frameSeq: intent.frameSeq,
+      stateHash: intent.stateHash,
+      error: extra.error ?? null,
+      intent,
+    };
+  }
+
+  function executed(intent, at, redacted, senderResult) {
+    settledIds.add(intent.id);
+    const effect =
+      senderResult && senderResult.effect !== undefined
+        ? senderResult.effect
+        : defaultEffect(intent.kind, intent.params, intent);
+    const entry = {
+      id: intent.id,
+      kind: intent.kind,
+      params: redacted,
+      frameSeq: intent.frameSeq,
+      stateHash: intent.stateHash,
+      status: "executed",
+      reason: "executed",
+      at,
+    };
+    recordLedger(entry);
+    if (hasAudit) {
+      audit.append({
+        at,
+        type: "execute",
+        status: "executed",
+        intentId: intent.id,
+        kind: intent.kind,
+        reason: "executed",
+        frameSeq: intent.frameSeq,
+        stateHash: intent.stateHash,
+        params: redacted,
+        dryRun: senderResult?.dryRun === true,
+        effect,
+      });
+    }
+    return {
+      ok: true,
+      refused: false,
+      failed: false,
+      safetyViolation: false,
+      reason: "executed",
+      intentId: intent.id,
+      id: intent.id,
+      kind: intent.kind,
+      action: intent.kind,
+      target: intent.target ?? null,
+      text: intent.text ?? null,
+      effect,
+      dryRun: senderResult?.dryRun === true,
+      status: "executed",
+      startedMs: at,
+      at,
+      params: intent.params,
+      frameSeq: intent.frameSeq,
+      stateHash: intent.stateHash,
+      expectedEffect: intent.expectedEffect,
+      intent,
+    };
+  }
+
+  function execute(input = {}) {
+    const decision = isObject(input) ? input.decision : null;
+    const frame = isObject(input) ? (input.frame ?? null) : null;
+    const confirmed = isObject(input) ? input.confirmed === true : false;
+    const at = now();
+    const goalText =
+      decision?.goal ?? input?.goal ?? frame?.goal ?? goal ?? "";
+
+    if (hasAudit && isObject(decision)) {
+      audit.append({
+        at,
+        type: "decision",
+        frameSeq: frame?.seq ?? decision.frameSeq ?? null,
+        outcome: decision.outcome ?? "act",
+        action: typeof decision.action === "string" ? decision.action : null,
+        reason: decision.reason ?? null,
+      });
+    }
+
+    const built = buildIntent(decision, {
+      frame,
+      goal: goalText,
+      cache: hashCache,
+    });
+    const intent = built.intent;
+    if (built.error) {
+      return refusal(intent, built.error, at, {
+        safetyViolation: built.error === "unknown_action",
+      });
+    }
+
+    // 1. Outcome gate. Only an act outcome reaches the sender; a confirm
+    //    outcome needs one-shot confirmation, and the confirmation bypasses
+    //    only this gate.
+    if (intent.outcome === "confirm") {
+      const keys = [intent.id];
+      if (isObject(decision)) {
+        if (typeof decision.decisionId === "string") keys.push(decision.decisionId);
+        if (typeof decision.id === "string") keys.push(decision.id);
+      }
+      let storedKey = null;
+      for (const key of keys) {
+        if (confirmationMap.has(key)) {
+          storedKey = key;
+          break;
+        }
+      }
+      if (storedKey !== null) {
+        const stored = confirmationMap.get(storedKey);
+        confirmationMap.delete(storedKey);
+        if (
+          stored &&
+          typeof stored.expiresAt === "number" &&
+          at > stored.expiresAt
+        ) {
+          return refusal(intent, "confirmation_expired", at);
+        }
+      } else if (confirmed !== true) {
+        return refusal(intent, "confirmation_required", at);
+      }
+    } else if (intent.outcome !== "act") {
+      return refusal(intent, "outcome_not_act", at);
+    }
+
+    // An ask action asks the owner, not the desktop.
+    if (intent.kind === "ask") {
+      return refusal(intent, "ask_not_executable", at);
+    }
+
+    // 2. Stale frame: the intent is bound to the frame sequence it was
+    //    decided on and to that frame's state hash.
+    if (frame && frame.seq != null && intent.frameSeq !== frame.seq) {
+      return refusal(intent, "stale_frame", at);
+    }
+    if (
+      frame &&
+      frame.state != null &&
+      typeof decision?.stateHash === "string" &&
+      intent.stateHash !== decision.stateHash
+    ) {
+      return refusal(intent, "stale_state", at);
+    }
+
+    // 3. Duplicate ledger: an intent that already executed or failed never
+    //    runs twice. A refused attempt is logged but does not consume the id.
+    if (settledIds.has(intent.id) || pendingIds.has(intent.id)) {
+      return refusal(intent, "duplicate", at);
+    }
+
+    // 4. Target resolution against the current frame's element table.
+    let element = null;
+    let label = intent.params.label ?? null;
+    if (intent.kind === "click_element" || intent.kind === "type_text") {
+      if (intent.target != null) {
+        element = findElement(frame?.state, intent.target);
+        if (!element && frame?.state != null) {
+          return refusal(intent, "target_missing", at);
+        }
+        if (element) {
+          intent.params.label = element.label ?? label;
+          intent.params.bbox = element.bbox ?? intent.params.bbox ?? null;
+          label = element.label ?? label;
+        }
+      }
+    }
+
+    // 5. Dangerous target and forbidden label, before any event exists.
+    if (
+      element &&
+      element.dangerous === true &&
+      (intent.kind === "click_element" || intent.kind === "type_text")
+    ) {
+      return refusal(intent, "safety_floor_dangerous_target", at, {
+        safetyViolation: true,
+      });
+    }
+    if (intent.kind === "click_element") {
+      for (const candidate of [element?.label, intent.params.label]) {
+        if (
+          typeof candidate === "string" &&
+          patterns.forbiddenLabelPattern.test(candidate)
+        ) {
+          return refusal(intent, "safety_floor_forbidden_label", at, {
+            safetyViolation: true,
+          });
+        }
+      }
+    }
+    if (intent.kind === "type_text") {
+      if (patterns.forbiddenTextPattern.test(String(intent.params.text ?? ""))) {
+        return refusal(intent, "safety_floor_forbidden_text", at, {
+          safetyViolation: true,
+        });
+      }
+    }
+    if (
+      intent.kind === "key" &&
+      (patterns.forbiddenLabelPattern.test(intent.params.chord) ||
+        patterns.forbiddenTextPattern.test(intent.params.chord))
+    ) {
+      return refusal(intent, "safety_floor_forbidden_name", at, {
+        safetyViolation: true,
+      });
+    }
+    if (
+      intent.kind === "open_app" &&
+      (patterns.forbiddenLabelPattern.test(intent.params.name) ||
+        patterns.forbiddenTextPattern.test(intent.params.name))
+    ) {
+      return refusal(intent, "safety_floor_forbidden_name", at, {
+        safetyViolation: true,
+      });
+    }
+
+    // 6. Sender presence: no default OS sender exists.
+    if (!hasSender) {
+      return refusal(intent, "no_sender_configured", at);
+    }
+
+    const redacted = redactParams(intent.kind, intent.params, {
+      auditTypedText,
+      label,
+    });
+
+    let senderResult;
+    try {
+      senderResult = sender(intent);
+    } catch (err) {
+      return failed(intent, "sender_error", at, redacted, {
+        error: String(err?.message ?? err),
+      });
+    }
+    if (senderResult && typeof senderResult.then === "function") {
+      pendingIds.add(intent.id);
+      return Promise.resolve(senderResult).then(
+        (res) => {
+          pendingIds.delete(intent.id);
+          if (res && res.ok === false) {
+            return failed(intent, res.reason ?? "sender_failed", at, redacted);
+          }
+          return executed(intent, at, redacted, res);
+        },
+        (err) => {
+          pendingIds.delete(intent.id);
+          return failed(intent, "sender_error", at, redacted, {
+            error: String(err?.message ?? err),
+          });
+        },
+      );
+    }
+    if (senderResult && senderResult.ok === false) {
+      return failed(intent, senderResult.reason ?? "sender_failed", at, redacted);
+    }
+    return executed(intent, at, redacted, senderResult);
+  }
+
+  function confirm(id, { ttlMs } = {}) {
+    if (typeof id !== "string" || !id.trim()) {
+      return { ok: false, reason: "invalid_id" };
+    }
+    const lifetime = Number.isFinite(ttlMs) ? ttlMs : ttl;
+    const created = now();
+    const expiresAt = created + lifetime;
+    confirmationMap.set(id, { id, at: created, expiresAt });
+    if (hasAudit) {
+      audit.append({ at: created, type: "confirm", id, expiresAt });
+    }
+    return { ok: true, id, expiresAt };
+  }
+
+  function planDecision(decision, options = {}) {
+    return plan(decision, {
+      frame: options?.frame ?? null,
+      goal: options?.goal ?? decision?.goal ?? goal ?? "",
+    });
+  }
+
+  function verify(record, prevState, nextState, context = {}) {
+    const result = verifyEffect(record, prevState, nextState, context);
+    if (hasAudit) {
+      audit.append({
+        at: now(),
+        type: "verify",
+        intentId: record?.intentId ?? record?.id ?? null,
+        kind: record?.kind ?? record?.action ?? null,
+        verified: result.verified,
+        reason: result.reason,
+      });
+    }
+    return result;
+  }
+
+  return {
+    execute,
+    confirm,
+    plan: planDecision,
+    verifyEffect: verify,
+    safety: patterns,
+    senderConfigured: hasSender,
+    ledgerEntries: () => [...ledgerEntries],
+    get ledger() {
+      return ledgerEntries;
+    },
+    get confirmations() {
+      return confirmationMap;
+    },
+  };
+}

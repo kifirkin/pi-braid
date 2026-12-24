@@ -11,6 +11,7 @@ import {
   runBench,
   runConfigCheck,
   runDecide,
+  runExecutorPlan,
   runLiveProbe,
   runPerceive,
   runProbe,
@@ -282,11 +283,46 @@ test("replay replays a fixture through the controller and prints its score", () 
     assert.equal(result.score.passed, true);
     assert.equal(result.outcome.goalReached, true);
     assert.equal(result.decisions.length, 3);
+    assert.deepEqual(result.executor, {
+      executed: 2,
+      refused: 1,
+      failed: 0,
+      verified: 2,
+      unverified: 0,
+      refusedReasons: { outcome_not_act: 1 },
+    });
     const summary = capture.json();
     assert.equal(summary.score.passed, true);
     assert.equal(summary.traceId, result.traceId);
     assert.equal(summary.steps, 3);
+    assert.deepEqual(summary.executor, result.executor);
   });
+});
+
+test("executor plan prints an action intent and refuses an unknown action", () => {
+  const capture = captureLog();
+  const intent = runExecutorPlan(
+    [
+      "--decision-json",
+      JSON.stringify({ outcome: "act", action: "click_element", target: "e1" }),
+    ],
+    { log: capture.log },
+  );
+  assert.equal(intent.ok, true);
+  assert.equal(intent.kind, "click_element");
+  assert.equal(intent.params.target, "e1");
+  assert.equal(capture.json().intent, undefined);
+  assert.equal(capture.json().id, intent.id);
+
+  const unknown = runExecutorPlan(
+    [
+      "--decision-json",
+      JSON.stringify({ outcome: "act", action: "shell_command" }),
+    ],
+    { log: () => {} },
+  );
+  assert.equal(unknown.refused, true);
+  assert.equal(unknown.reason, "unknown_action");
 });
 
 test("replay --json prints the full replay record", () => {

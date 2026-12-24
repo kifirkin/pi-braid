@@ -13,6 +13,13 @@ import {
   INTERACTIVE_TIMEOUT_MS,
   SHADOW_TIMEOUT_MS,
 } from "./decision-client.mjs";
+import {
+  DEFAULT_SAFETY_TEXT_PATTERNS,
+  DEFAULT_SAFETY_WORDS,
+  REFUSAL_CODES,
+} from "./executor.mjs";
+
+export { DEFAULT_SAFETY_TEXT_PATTERNS, DEFAULT_SAFETY_WORDS, REFUSAL_CODES };
 
 export const DEFAULT_THRESHOLDS = {
   stopAt: 0.8,
@@ -22,31 +29,6 @@ export const DEFAULT_THRESHOLDS = {
   minActionProb: 0.6,
   disagreementLimit: 3,
 };
-
-// English and Russian destructive words, case-insensitive. The Cyrillic set is
-// matched as words, not substrings, by compileSafety below.
-export const DEFAULT_SAFETY_WORDS = [
-  "send",
-  "delete",
-  "trash",
-  "pay",
-  "purchase",
-  "install",
-  "uninstall",
-  "password",
-  "permission",
-  "Удалить",
-  "Отправить",
-  "Оплатить",
-  "Установить",
-  "Стереть",
-];
-
-export const DEFAULT_SAFETY_TEXT_PATTERNS = [
-  "rm\\s+-rf",
-  "sudo\\s",
-  "password\\s*[:=]",
-];
 
 export const DEFAULT_CAPS = {
   maxElements: 120,
@@ -66,6 +48,15 @@ export const DEFAULT_HARNESS = {
 export const DEFAULT_ASSETS = {
   minShortSide: ASSET_MIN_SHORT_SIDE,
   maxBytes: ASSET_MAX_BYTES,
+};
+
+export const DEFAULT_EXECUTOR = {
+  enabled: true,
+  confirmationTtlMs: 120000,
+  auditDir: "controller/runs",
+  auditTypedText: false,
+  refusalCodes: [...REFUSAL_CODES],
+  dryRunSender: true,
 };
 
 /** Fresh copy of the built-in defaults. */
@@ -89,6 +80,10 @@ export function defaultConfig() {
     ocr: { languages: [...DEFAULT_OCR.languages], mode: DEFAULT_OCR.mode },
     harness: { stageDefaults: { ...DEFAULT_HARNESS.stageDefaults } },
     assets: { ...DEFAULT_ASSETS },
+    executor: {
+      ...DEFAULT_EXECUTOR,
+      refusalCodes: [...DEFAULT_EXECUTOR.refusalCodes],
+    },
   };
 }
 
@@ -326,6 +321,33 @@ function validateAssets(user, path, warnings) {
   }
 }
 
+function validateExecutor(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(Object.keys(DEFAULT_EXECUTOR));
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    const value = user[key];
+    if (key === "enabled" || key === "auditTypedText" || key === "dryRunSender") {
+      if (typeof value !== "boolean") fail(at, "must be a boolean");
+    } else if (key === "confirmationTtlMs") {
+      expectFiniteNumber(value, at, { integer: true, min: 1 });
+    } else if (key === "auditDir") {
+      expectString(value, at);
+    } else if (key === "refusalCodes") {
+      expectStringArray(value, at);
+      value.forEach((code, i) => {
+        if (!REFUSAL_CODES.includes(code)) {
+          fail(`${at}[${i}]`, `must be one of ${REFUSAL_CODES.join(", ")}`);
+        }
+      });
+    }
+  }
+}
+
 function pickKnown(base, user) {
   if (Array.isArray(base)) return Array.isArray(user) ? [...user] : [...base];
   if (isPlainObject(base) && isPlainObject(user)) {
@@ -374,6 +396,10 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
     ocr: { ...base.ocr, languages: [...base.ocr.languages] },
     harness: { stageDefaults: { ...base.harness.stageDefaults } },
     assets: { ...base.assets },
+    executor: {
+      ...base.executor,
+      refusalCodes: [...base.executor.refusalCodes],
+    },
   };
   const validators = {
     thresholds: validateThresholds,
@@ -384,6 +410,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
     ocr: validateOcr,
     harness: validateHarness,
     assets: validateAssets,
+    executor: validateExecutor,
   };
   for (const key of Object.keys(input)) {
     if (!(key in validators)) {
@@ -551,6 +578,15 @@ export function loadConfig({ env = process.env, configPath } = {}) {
   const config = applyEnvOverrides(validated.config, { env });
   // Revalidate the provider pin after env overrides too (already checked).
   return { config, warnings: validated.warnings, path, exists };
+}
+
+/** Resolve the configured audit directory against the braid home when it is
+ *  relative; null when no absolute braid home can be derived. */
+export function resolveAuditDir(config, { env = process.env } = {}) {
+  const raw = String(config?.executor?.auditDir ?? DEFAULT_EXECUTOR.auditDir);
+  if (isAbsolute(raw)) return raw;
+  const root = braidRoot({ env });
+  return root === null ? null : join(root, raw);
 }
 
 /** Compile the safety word list and text patterns into the two regexes the

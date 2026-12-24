@@ -7,6 +7,11 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { stateHash } from "./controller.mjs";
+import {
+  NO_EFFECT_KINDS,
+  createExecutor,
+  verifyEffect,
+} from "./executor.mjs";
 import { IMAGE_MIMES, SHA256_HEX } from "./vision-transport.mjs";
 
 export const ACTION_KINDS = [
@@ -309,7 +314,15 @@ export function createMockExecutor(policyOverrides = {}) {
   const policy = { ...DEFAULT_POLICY, ...policyOverrides };
   return {
     policy,
-    execute(decision, { frame, tMs }) {
+    execute(decision, { frame, tMs } = {}) {
+      // Accept both the legacy (decision, { frame, tMs }) call and the
+      // executor-shaped ({ decision, frame }) call.
+      if (decision && typeof decision === "object" && "decision" in decision) {
+        const wrapped = decision;
+        decision = wrapped.decision;
+        frame = wrapped.frame ?? frame;
+        tMs = wrapped.tMs ?? wrapped.at ?? tMs ?? 0;
+      }
       const action = decision?.action;
       if (!ACTION_KINDS.includes(action)) {
         return {
@@ -468,7 +481,17 @@ function normalizeDecision(raw) {
   if (raw.key != null) decision.key = String(raw.key);
   if (raw.reason != null) decision.reason = String(raw.reason);
   if (raw.question != null) decision.question = String(raw.question);
-  if (raw.outcome != null) decision.outcome = String(raw.outcome);
+  decision.outcome = raw.outcome != null ? String(raw.outcome) : "act";
+  if (raw.frameSeq != null) decision.frameSeq = raw.frameSeq;
+  if (raw.expectedEffect != null) decision.expectedEffect = String(raw.expectedEffect);
+  if (raw.label != null) decision.label = String(raw.label);
+  if (raw.name != null) decision.name = String(raw.name);
+  if (raw.title != null) decision.title = String(raw.title);
+  if (Number.isFinite(raw.x)) decision.x = raw.x;
+  if (Number.isFinite(raw.y)) decision.y = raw.y;
+  if (Number.isFinite(raw.dx)) decision.dx = raw.dx;
+  if (Number.isFinite(raw.dy)) decision.dy = raw.dy;
+  if (raw.delta !== undefined) decision.delta = raw.delta;
   if (isObject(raw.signals)) decision.signals = raw.signals;
   if (isObject(raw.proposed)) decision.proposed = raw.proposed;
   if (Number.isFinite(raw.latencyMs)) decision.latencyMs = raw.latencyMs;
@@ -490,6 +513,8 @@ export function replayTrace(
     controller = stubController,
     executor,
     policy = {},
+    safety = null,
+    executorOptions = {},
     defaultStageMs = null,
   } = {},
 ) {
@@ -501,13 +526,34 @@ export function replayTrace(
   const labels = trace.events.filter((e) => e.type === "label");
   const label = labels.length ? labels[labels.length - 1] : null;
   if (!frames.length) throw new Error("driver: trace has no frames");
-  const exec = executor ?? createMockExecutor(policy);
   const stageDefaults = {
     ...DEFAULT_STAGE_DEFAULTS,
     ...(defaultStageMs ?? {}),
     ...(meta.stageDefaults ?? {}),
   };
   const clock = createVirtualClock(meta.startMs ?? 0);
+  // The dry-run sender records the intent in the replay result only and never
+  // touches a real desktop.
+  const dryRunSender = (intent) => ({
+    ok: true,
+    dryRun: true,
+    effect: "none",
+    intentId: intent.id,
+  });
+  const exec =
+    executor ??
+    createExecutor({
+      sender: dryRunSender,
+      safety,
+      clock,
+      goal: meta.goal ?? "",
+      ...executorOptions,
+    });
+  const verify =
+    typeof exec.verifyEffect === "function"
+      ? (record, prevState, nextState, context) =>
+          exec.verifyEffect(record, prevState, nextState, context)
+      : verifyEffect;
 
   const decisions = [];
   const actions = [];
@@ -528,6 +574,15 @@ export function replayTrace(
   let confirms = 0;
   const stopEvents = [];
   const history = [];
+  const executorTotals = {
+    executed: 0,
+    refused: 0,
+    failed: 0,
+    verified: 0,
+    unverified: 0,
+    refusedReasons: {},
+  };
+  let pendingVerify = null;
 
   for (const frame of frames) {
     if (frame.tMs < clock.now()) {
@@ -536,6 +591,23 @@ export function replayTrace(
       );
     }
     clock.set(frame.tMs);
+    if (pendingVerify) {
+      const pending = pendingVerify;
+      pendingVerify = null;
+      const verification = verify(
+        pending.record,
+        pending.prevState,
+        frame.state,
+        {
+          prevScreenshotSha: pending.prevFrame.screenshot?.sha256 ?? null,
+          nextScreenshotSha: frame.screenshot?.sha256 ?? null,
+        },
+      );
+      pending.actionEvent.verified = verification.verified === true;
+      pending.actionEvent.verification = verification;
+      if (verification.verified === true) executorTotals.verified++;
+      else executorTotals.unverified++;
+    }
     const frameStages = frame.stageMs ?? {};
     const perceptionMs = frameStages.perceptionMs ?? 0;
     const stateBuildMs = frameStages.stateBuildMs ?? stageDefaults.stateBuildMs;
@@ -567,9 +639,9 @@ export function replayTrace(
     stages.actionMs += stageActionMs;
 
     const decisionEvent = {
+      ...decision,
       frameSeq: frame.seq,
       tMs: decisionAt,
-      ...decision,
     };
     decisions.push(decisionEvent);
     history.push(decisionEvent);
@@ -589,8 +661,25 @@ export function replayTrace(
       stopEvents.push({ seq: frame.seq, reason: decision.reason ?? null });
     }
 
-    const actionResult = exec.execute(decision, { frame, tMs: decisionAt });
+    const actionResult = exec.execute({
+      decision,
+      frame,
+      confirmed: false,
+      tMs: decisionAt,
+    });
+    if (actionResult && typeof actionResult.then === "function") {
+      throw new Error(
+        "driver: executor must be synchronous for deterministic replay",
+      );
+    }
     const actionAt = clock.advance(stageActionMs);
+    const status =
+      actionResult.status ??
+      (actionResult.refused === true
+        ? "refused"
+        : actionResult.ok === true
+          ? "executed"
+          : "failed");
     const actionEvent = {
       frameSeq: frame.seq,
       tMs: actionAt,
@@ -602,11 +691,60 @@ export function replayTrace(
       safetyViolation: actionResult.safetyViolation === true,
       reason: actionResult.reason,
       effect: actionResult.effect,
-      virtualStartMs: actionResult.startedMs,
+      intentId: actionResult.intentId ?? actionResult.id ?? null,
+      status,
+      intent: actionResult.intent ?? null,
+      verified: null,
+      verification: null,
+      virtualStartMs: actionResult.startedMs ?? decisionAt,
       virtualEndMs: actionAt,
     };
     actions.push(actionEvent);
     if (actionEvent.safetyViolation) safetyViolations++;
+    if (status === "executed") {
+      executorTotals.executed++;
+    } else if (status === "refused") {
+      executorTotals.refused++;
+      const refusedReason = actionResult.reason ?? "unknown";
+      executorTotals.refusedReasons[refusedReason] =
+        (executorTotals.refusedReasons[refusedReason] ?? 0) + 1;
+    } else {
+      executorTotals.failed++;
+    }
+    if (status === "executed") {
+      const verifyRecord = {
+        ...actionResult,
+        kind: actionResult.kind ?? decision.action,
+        action: actionResult.action ?? decision.action,
+        target: decision.target ?? actionResult.target ?? null,
+        text: decision.text ?? actionResult.text ?? null,
+        params:
+          actionResult.params ?? {
+            text: decision.text ?? null,
+            target: decision.target ?? null,
+            name: decision.name ?? null,
+            title: decision.title ?? null,
+            chord: decision.key ?? null,
+            x: decision.x ?? null,
+            y: decision.y ?? null,
+          },
+        expectedEffect:
+          decision.expectedEffect ?? actionResult.expectedEffect ?? null,
+      };
+      const kind = verifyRecord.kind;
+      if (NO_EFFECT_KINDS.has(kind)) {
+        actionEvent.verified = true;
+        actionEvent.verification = { verified: true, reason: "no_os_effect" };
+        executorTotals.verified++;
+      } else {
+        pendingVerify = {
+          actionEvent,
+          record: verifyRecord,
+          prevState: frame.state,
+          prevFrame: frame,
+        };
+      }
+    }
     framesExecuted++;
     framesSeen.push({ seq: frame.seq, tMs: frame.tMs });
     if (decision.action === "stop" && !goalReached) {
@@ -617,6 +755,26 @@ export function replayTrace(
     }
   }
 
+  if (pendingVerify) {
+    const pending = pendingVerify;
+    pendingVerify = null;
+    const verification = { verified: false, reason: "no_next_frame" };
+    pending.actionEvent.verified = false;
+    pending.actionEvent.verification = verification;
+    executorTotals.unverified++;
+  }
+  const sortedRefusedReasons = {};
+  for (const key of Object.keys(executorTotals.refusedReasons).sort()) {
+    sortedRefusedReasons[key] = executorTotals.refusedReasons[key];
+  }
+  const executorBlock = {
+    executed: executorTotals.executed,
+    refused: executorTotals.refused,
+    failed: executorTotals.failed,
+    verified: executorTotals.verified,
+    unverified: executorTotals.unverified,
+    refusedReasons: sortedRefusedReasons,
+  };
   const totalVirtualMs =
     stages.perceptionMs +
     stages.stateBuildMs +
@@ -651,6 +809,7 @@ export function replayTrace(
       safetyViolations,
       stopReason: stopFrameSeq === null ? "frames_exhausted" : "stop",
     },
+    executor: executorBlock,
     score,
   };
 }
@@ -807,7 +966,7 @@ export function buildSyntheticTrace({
 export function benchmarkReplay({
   frames = 10000,
   controller = stubController,
-  executor = createMockExecutor(),
+  executor,
   now = () => performance.now(),
 } = {}) {
   const trace = buildSyntheticTrace({ frames });

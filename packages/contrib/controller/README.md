@@ -14,6 +14,8 @@ a pi extension.
 | `controller.mjs`                                    | `createJevController`, `createLiveTransport`, state/questions builders, thresholds, safety floor                     |
 | `decision-client.mjs`                               | decision request builder, provider routing (agent-zero, venice), image asset validation, key resolution              |
 | `config.mjs`, `config.example.json`                 | defaults, strict validation, env overrides, safety regex compilation, config path under the braid home               |
+| `executor.mjs`                                      | action intents, final safety floor, one-shot confirmations, action ledger, effect verification              |
+| `audit.mjs`                                         | JSONL audit log with redaction, file modes and size rotation                                                  |
 | `harness.mjs`                                       | trace schema and validation, virtual clock, stub controller, mock executor, fixture transport, replay scoring, bench |
 | `vision-transport.mjs`                              | System One and vision-chat transports for the vision arm (image data URI path)                                       |
 | `perception/perception.mjs`, `perception/ocr.swift` | Vision OCR helper wrapper and `buildState` compaction from AX nodes and OCR lines                                    |
@@ -34,6 +36,10 @@ a pi extension.
   `DEFAULT_SAFETY`, `OUTCOMES`, `INTERACTIVE_TIMEOUT_MS`, `ASSET_NAME`.
 - `config.mjs`: `loadConfig`, `validateConfig`, `applyEnvOverrides`, `defaultConfig`,
   `compileSafety`, `defaultConfigPath`, `resolveConfigPath`, `braidRoot`.
+- `executor.mjs`: `createExecutor`, `plan`, `verifyEffect`, `INTENT_KINDS`,
+  `REFUSAL_CODES`, `NO_EFFECT_KINDS`, `DEFAULT_SAFETY_WORDS`,
+  `DEFAULT_SAFETY_TEXT_PATTERNS`; `audit.mjs`: `createAuditLog`, `redactParams`,
+  `redactText`, `AUDIT_ENTRY_TYPES`, `DEFAULT_AUDIT_MAX_BYTES`.
 - `harness.mjs`: `replayTrace`, `validateTrace`, `parseTraceJsonl`, `traceToJsonl`,
   `readTrace`, `writeTrace`, `createFixtureTransport`, `createMockExecutor`,
   `stubController`, `benchmarkReplay`, `buildSyntheticTrace`, `buildPassingTrace`,
@@ -71,6 +77,7 @@ node packages/contrib/controller/cli.mjs perceive --image packages/contrib/contr
 node packages/contrib/controller/cli.mjs decide --state '{"app":"Settings","window_title":"Appearance","focused":null,"elements":[{"id":"e1","role":"switch","label":"Dark mode","checked":false}]}' --goal "turn on dark mode" --image packages/contrib/controller/perception/fixtures/settings-640x400.png
 node packages/contrib/controller/cli.mjs decide --state @state.json --goal "turn on dark mode" --live --json
 node packages/contrib/controller/cli.mjs replay packages/contrib/controller/fixtures/clean-goal.jsonl --json
+node packages/contrib/controller/cli.mjs executor plan --decision-json '{"outcome":"act","action":"click_element","target":"e1"}'
 node packages/contrib/controller/cli.mjs bench 10000
 node packages/contrib/controller/cli.mjs probe --live --json
 ```
@@ -89,7 +96,9 @@ The effective config is `<braid home>/controller/config.json` (default
 `JEV_CONTROLLER_CONFIG` overrides the path). `config.example.json` mirrors the
 defaults: thresholds, safety forbidden words including Cyrillic `Удалить`,
 `Отправить`, `Оплатить`, `Установить`, `Стереть`, caps, providers, timeouts, OCR
-languages and mode, harness stage defaults, and asset guards. Unknown keys warn;
+languages and mode, harness stage defaults, asset guards, and the executor section
+(`enabled`, `confirmationTtlMs`, `auditDir`, `auditTypedText`, `refusalCodes`,
+`dryRunSender`). Unknown keys warn;
 wrong types or out-of-range values fail naming the key path. `JEV_CONTROLLER_*`
 environment variables override thresholds, timeouts, OCR mode/languages and the
 provider pin. See `DESIGN.md` for the full table.
@@ -100,7 +109,8 @@ provider pin. See `DESIGN.md` for the full table.
 node --test packages/contrib/controller/test/
 ```
 
-The suites cover the controller gates and safety floor, harness determinism and
+The suites cover the controller gates and safety floor, the executor intents, floor,
+confirmations, ledger, effect verification and audit log, harness determinism and
 scoring, vision transports and fixtures, perception OCR and state compaction,
 configuration defaults and validation, provider routing and asset guards, and the
 CLI commands. No test touches the network or a real screen.

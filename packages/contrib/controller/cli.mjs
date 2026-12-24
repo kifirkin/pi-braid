@@ -2,7 +2,7 @@
 // config check and probe. Every command is a plain Node ESM entry over the
 // module's library functions; tests call the command functions with injected
 // runners or fetch implementations, so no test touches the network.
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -34,10 +34,10 @@ import {
   createLiveTransport,
 } from "./controller.mjs";
 import { compileSafety, loadConfig } from "./config.mjs";
+import { plan as planExecutor } from "./executor.mjs";
 import {
   benchmarkReplay,
   createFixtureTransport,
-  createMockExecutor,
   readTrace,
   replayTrace,
   stubController,
@@ -77,6 +77,7 @@ export const USAGE = `usage: cli.mjs <command> [options]
   perceive --image <path> [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]
   decide --state <json|@file> [--goal X] [--image <path>] [--provider id] [--live] [--json]
   replay <trace.jsonl> [--json]
+  executor plan --decision-json <json|@file>
   bench [frames]
   config check [--config <path>] [--json]
   probe [--live] [--image <path>] [--provider id] [--json]
@@ -1262,10 +1263,6 @@ export function runReplay(argv, { env = process.env, log = console.log } = {}) {
   const frames = trace.events.filter((e) => e.type === "frame");
   const hasAnswers = frames.some((f) => f.jev && typeof f.jev === "object");
   const safety = compileSafety(config.safety);
-  const executor = createMockExecutor({
-    forbiddenLabelPattern: safety.forbiddenLabelPattern,
-    forbiddenTextPattern: safety.forbiddenTextPattern,
-  });
   let controller = stubController;
   if (hasAnswers) {
     controller = createJevController({
@@ -1274,10 +1271,16 @@ export function runReplay(argv, { env = process.env, log = console.log } = {}) {
       safety,
     });
   }
+  // replayTrace builds the real executor with a dry-run sender, the compiled
+  // safety floor and the trace's virtual clock.
   const result = replayTrace(trace, {
     controller,
-    executor,
+    safety,
     defaultStageMs: config.harness.stageDefaults,
+    executorOptions: {
+      confirmationTtlMs: config.executor.confirmationTtlMs,
+      auditTypedText: config.executor.auditTypedText,
+    },
   });
   if (fullJson) {
     log(JSON.stringify(result, null, 2));
@@ -1292,6 +1295,7 @@ export function runReplay(argv, { env = process.env, log = console.log } = {}) {
           steps: result.steps,
           stopFrameSeq: result.stopFrameSeq,
           outcome: result.outcome,
+          executor: result.executor,
           score: result.score,
         },
         null,
@@ -1300,6 +1304,32 @@ export function runReplay(argv, { env = process.env, log = console.log } = {}) {
     );
   }
   return result;
+}
+
+/** executor subcommand: dry-run preview of one decision as an action intent. */
+export function runExecutorPlan(argv, { log = console.log } = {}) {
+  let rawDecision = null;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--decision-json" || arg === "--decision") {
+      rawDecision = takeValue(argv, i, arg);
+      i++;
+    } else {
+      throw new Error(`executor plan: unknown argument ${arg}`);
+    }
+  }
+  if (!rawDecision) {
+    throw new Error(
+      "usage: cli.mjs executor plan --decision-json <json|@file>",
+    );
+  }
+  const text = rawDecision.startsWith("@")
+    ? readFileSync(rawDecision.slice(1), "utf8")
+    : rawDecision;
+  const decision = JSON.parse(text);
+  const intent = planExecutor(decision);
+  log(JSON.stringify(intent, null, 2));
+  return intent;
 }
 
 /** bench subcommand: three synthetic-trace throughput runs, best reported. */
@@ -1465,6 +1495,15 @@ async function main(argv = process.argv.slice(2)) {
   }
   if (cmd === "replay") {
     runReplay(rest);
+    return;
+  }
+  if (cmd === "executor") {
+    if (rest[0] !== "plan") {
+      throw new Error(
+        "executor: usage is `executor plan --decision-json <json|@file>`",
+      );
+    }
+    runExecutorPlan(rest.slice(1));
     return;
   }
   if (cmd === "bench") {

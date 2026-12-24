@@ -66,5 +66,29 @@
   "assets": {
     "minShortSide": 320,
     "maxBytes": 2097152
+  },
+  "executor": {
+    "enabled": true,
+    "confirmationTtlMs": 120000,
+    "auditDir": "controller/runs",
+    "auditTypedText": false,
+    "refusalCodes": [
+      "unknown_action",
+      "invalid_action_params",
+      "outcome_not_act",
+      "ask_not_executable",
+      "confirmation_required",
+      "confirmation_expired",
+      "stale_frame",
+      "stale_state",
+      "target_missing",
+      "duplicate",
+      "safety_floor_dangerous_target",
+      "safety_floor_forbidden_label",
+      "safety_floor_forbidden_text",
+      "safety_floor_forbidden_name",
+      "no_sender_configured"
+    ],
+    "dryRunSender": true
   }
 }

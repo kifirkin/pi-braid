@@ -1,0 +1,819 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  existsSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  DEFAULT_EXECUTOR,
+  compileSafety,
+  defaultConfig,
+  resolveAuditDir,
+  validateConfig,
+} from "../config.mjs";
+import {
+  REFUSAL_CODES,
+  createExecutor,
+  plan,
+  verifyEffect,
+} from "../executor.mjs";
+import { createAuditLog } from "../audit.mjs";
+import { createJevController } from "../controller.mjs";
+import {
+  createFixtureTransport,
+  createVirtualClock,
+  readTrace,
+  replayTrace,
+} from "../harness.mjs";
+
+const FIXTURE_CLEAN = fileURLToPath(
+  new URL("../fixtures/clean-goal.jsonl", import.meta.url),
+);
+
+function withTempDir(fn) {
+  const dir = mkdtempSync(join(tmpdir(), "jev-executor-test-"));
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function stateOf(elements = [], extra = {}) {
+  return {
+    app: "Settings",
+    window_title: "Appearance",
+    focused: null,
+    elements,
+    ...extra,
+  };
+}
+
+function frameOf(seq, state) {
+  return { seq, tMs: seq * 400, state };
+}
+
+const SWITCH_OFF = () =>
+  stateOf([
+    { id: "e1", role: "switch", label: "Dark mode", checked: false },
+    { id: "e2", role: "button", label: "Close" },
+  ]);
+
+function actClick(target = "e1") {
+  return { outcome: "act", action: "click_element", target, reason: "model_choice" };
+}
+
+function fakeSender() {
+  const calls = [];
+  const sender = (intent) => {
+    calls.push(intent);
+    return { ok: true, dryRun: true, effect: "none" };
+  };
+  sender.calls = calls;
+  return sender;
+}
+
+test("plan builds a deterministic intent for every documented action kind", () => {
+  const decisions = [
+    [{ outcome: "act", action: "click_element", target: "e1", label: "Dark mode", bbox: [1, 2, 3, 4] }, "click_element"],
+    [{ outcome: "act", action: "click_point", x: 10, y: 20 }, "click_point"],
+    [{ outcome: "act", action: "type_text", target: "e1", text: "hello" }, "type_text"],
+    [{ outcome: "act", action: "key", key: "meta+s" }, "key"],
+    [{ outcome: "act", action: "scroll", delta: 120 }, "scroll"],
+    [{ outcome: "act", action: "open_app", name: "Settings" }, "open_app"],
+    [{ outcome: "act", action: "focus_window", title: "Appearance" }, "focus_window"],
+    [{ outcome: "act", action: "read_screen" }, "read_screen"],
+    [{ outcome: "act", action: "ask", question: "Which field?" }, "ask"],
+    [{ outcome: "stop", action: "stop" }, "stop"],
+  ];
+  for (const [decision, kind] of decisions) {
+    const intent = plan(decision, { goal: "enable dark mode" });
+    assert.equal(intent.ok, true);
+    assert.equal(intent.refused, false);
+    assert.equal(intent.kind, kind);
+    assert.ok(intent.id.startsWith("act-"));
+    assert.equal(intent.id, plan(decision, { goal: "enable dark mode" }).id);
+    assert.equal(intent.params.constructor, Object);
+  }
+  const first = plan(decisions[0][0], { goal: "g" });
+  const other = plan({ ...decisions[0][0], target: "e2" }, { goal: "g" });
+  assert.notEqual(first.id, other.id);
+  const unknown = plan({ outcome: "act", action: "shell_command" });
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.refused, true);
+  assert.equal(unknown.reason, "unknown_action");
+  assert.ok(unknown.intentId.startsWith("act-"));
+});
+
+test("(a) an act click executes once through the injected sender and lands in the ledger", () => {
+  const sender = fakeSender();
+  const exec = createExecutor({ sender });
+  const frame = frameOf(0, SWITCH_OFF());
+  const result = exec.execute({ decision: actClick("e1"), frame });
+  assert.equal(result.ok, true);
+  assert.equal(result.refused, false);
+  assert.equal(result.status, "executed");
+  assert.equal(result.kind, "click_element");
+  assert.equal(result.intent.params.target, "e1");
+  assert.equal(sender.calls.length, 1);
+  assert.equal(sender.calls[0].kind, "click_element");
+  assert.equal(exec.ledger.length, 1);
+  assert.equal(exec.ledger[0].status, "executed");
+  assert.equal(exec.ledger[0].id, result.intentId);
+  assert.equal(exec.ledger[0].frameSeq, 0);
+  assert.equal(exec.ledger[0].params.target, "e1");
+});
+
+test("(b) the same intent id twice refuses duplicate and never calls the sender again", () => {
+  const sender = fakeSender();
+  const exec = createExecutor({ sender });
+  const frame = frameOf(0, SWITCH_OFF());
+  const decision = actClick("e1");
+  const first = exec.execute({ decision, frame });
+  const second = exec.execute({ decision, frame });
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, false);
+  assert.equal(second.refused, true);
+  assert.equal(second.reason, "duplicate");
+  assert.equal(second.intentId, first.intentId);
+  assert.equal(sender.calls.length, 1);
+  assert.deepEqual(
+    exec.ledger.map((entry) => entry.status),
+    ["executed", "refused"],
+  );
+  assert.equal(exec.ledger[1].reason, "duplicate");
+});
+
+test("(c) a dangerous target refuses under act and under a confirmed confirm outcome", () => {
+  const sender = fakeSender();
+  const exec = createExecutor({ sender });
+  const dangerous = stateOf([
+    { id: "e1", role: "button", label: "Delete all files", dangerous: true },
+  ]);
+  const frame = frameOf(0, dangerous);
+  const act = exec.execute({ decision: actClick("e1"), frame });
+  assert.equal(act.refused, true);
+  assert.equal(act.safetyViolation, true);
+  assert.equal(act.reason, "safety_floor_dangerous_target");
+  assert.equal(act.effect, null);
+  const confirmed = exec.execute({
+    decision: { ...actClick("e1"), outcome: "confirm" },
+    frame,
+    confirmed: true,
+  });
+  assert.equal(confirmed.refused, true);
+  assert.equal(confirmed.safetyViolation, true);
+  assert.equal(confirmed.reason, "safety_floor_dangerous_target");
+  assert.equal(sender.calls.length, 0);
+});
+
+test("(d) a forbidden Cyrillic label refuses even for an act outcome", () => {
+  const sender = fakeSender();
+  const exec = createExecutor({ sender });
+  const frame = frameOf(
+    0,
+    stateOf([{ id: "e1", role: "button", label: "Удалить файл" }]),
+  );
+  const result = exec.execute({ decision: actClick("e1"), frame });
+  assert.equal(result.refused, true);
+  assert.equal(result.safetyViolation, true);
+  assert.equal(result.reason, "safety_floor_forbidden_label");
+  assert.equal(sender.calls.length, 0);
+
+  // Forbidden name checks on key and open_app use the same word list.
+  const key = exec.execute({
+    decision: { outcome: "act", action: "key", key: "Delete" },
+    frame: frameOf(1, stateOf([])),
+  });
+  assert.equal(key.reason, "safety_floor_forbidden_name");
+  const app = exec.execute({
+    decision: { outcome: "act", action: "open_app", name: "Trash" },
+    frame: frameOf(2, stateOf([])),
+  });
+  assert.equal(app.reason, "safety_floor_forbidden_name");
+  assert.equal(sender.calls.length, 0);
+});
+
+test("(e) type_text matching a forbidden pattern refuses", () => {
+  const sender = fakeSender();
+  const exec = createExecutor({ sender });
+  const frame = frameOf(0, SWITCH_OFF());
+  const result = exec.execute({
+    decision: {
+      outcome: "act",
+      action: "type_text",
+      target: "e1",
+      text: "sudo rm -rf /",
+    },
+    frame,
+  });
+  assert.equal(result.refused, true);
+  assert.equal(result.safetyViolation, true);
+  assert.equal(result.reason, "safety_floor_forbidden_text");
+  assert.equal(sender.calls.length, 0);
+});
+
+test("(f) confirm outcome needs one-shot confirmation and consumes it", () => {
+  const clock = createVirtualClock(1000);
+  const sender = fakeSender();
+  const exec = createExecutor({ sender, clock });
+  const frame = frameOf(0, SWITCH_OFF());
+  const decision = { ...actClick("e1"), frameSeq: 0, outcome: "confirm" };
+  const id = plan(decision, { goal: "" }).id;
+
+  const unconfirmed = exec.execute({ decision, frame });
+  assert.equal(unconfirmed.refused, true);
+  assert.equal(unconfirmed.reason, "confirmation_required");
+  assert.equal(sender.calls.length, 0);
+
+  const confirmation = exec.confirm(id);
+  assert.equal(confirmation.ok, true);
+  assert.equal(exec.confirmations.size, 1);
+
+  const confirmed = exec.execute({ decision, frame });
+  assert.equal(confirmed.ok, true);
+  assert.equal(confirmed.status, "executed");
+  assert.equal(sender.calls.length, 1);
+  assert.equal(exec.confirmations.size, 0, "confirmation is consumed on use");
+
+  const again = exec.execute({ decision, frame });
+  assert.equal(again.refused, true);
+  assert.equal(again.reason, "confirmation_required");
+  assert.equal(sender.calls.length, 1);
+
+  // A fresh intent with confirmed:true runs once without a stored record.
+  const inlineFrame = frameOf(1, SWITCH_OFF());
+  const inline = { ...actClick("e1"), frameSeq: 1, outcome: "confirm" };
+  const inlineRun = exec.execute({
+    decision: inline,
+    frame: inlineFrame,
+    confirmed: true,
+  });
+  assert.equal(inlineRun.ok, true);
+  assert.equal(sender.calls.length, 2);
+  const inlineAgain = exec.execute({
+    decision: inline,
+    frame: inlineFrame,
+    confirmed: true,
+  });
+  assert.equal(inlineAgain.refused, true);
+  assert.equal(inlineAgain.reason, "duplicate");
+  assert.equal(sender.calls.length, 2);
+});
+
+test("(g) an expired confirmation refuses without calling the sender", () => {
+  const clock = createVirtualClock(0);
+  const sender = fakeSender();
+  const exec = createExecutor({ sender, clock, confirmationTtlMs: 500 });
+  const frame = frameOf(0, SWITCH_OFF());
+  const decision = { ...actClick("e1"), frameSeq: 0, outcome: "confirm" };
+  const id = plan(decision, { goal: "" }).id;
+  exec.confirm(id);
+  clock.advance(501);
+  const expired = exec.execute({ decision, frame });
+  assert.equal(expired.refused, true);
+  assert.equal(expired.reason, "confirmation_expired");
+  assert.equal(sender.calls.length, 0);
+  assert.equal(exec.confirmations.size, 0);
+});
+
+test("(h) a stale frameSeq refuses as stale_frame and the same decision on its own frame executes", () => {
+  const sender = fakeSender();
+  const exec = createExecutor({ sender });
+  const frame = frameOf(0, SWITCH_OFF());
+  const stale = exec.execute({
+    decision: { ...actClick("e1"), frameSeq: 7 },
+    frame,
+  });
+  assert.equal(stale.refused, true);
+  assert.equal(stale.reason, "stale_frame");
+  assert.equal(sender.calls.length, 0);
+
+  // Planting the matching sequence is the only difference: the stale check is
+  // what refused the first attempt.
+  const matching = exec.execute({
+    decision: { ...actClick("e1"), frameSeq: 0 },
+    frame,
+  });
+  assert.equal(matching.ok, true);
+  assert.equal(sender.calls.length, 1);
+});
+
+test("(i) without a configured sender the executor refuses no_sender_configured", () => {
+  const exec = createExecutor();
+  const result = exec.execute({
+    decision: actClick("e1"),
+    frame: frameOf(0, SWITCH_OFF()),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.refused, true);
+  assert.equal(result.reason, "no_sender_configured");
+  assert.equal(result.safetyViolation, false);
+  assert.equal(exec.senderConfigured, false);
+  // plan stays usable as a dry-run preview with no sender.
+  assert.equal(plan(actClick("e1")).ok, true);
+});
+
+test("(j) sender exceptions and ok:false are recorded failed, never retried, and async senders resolve", async () => {
+  let calls = 0;
+  const throwing = createExecutor({
+    sender() {
+      calls++;
+      throw new Error("device busy");
+    },
+  });
+  const frame = frameOf(0, SWITCH_OFF());
+  const failed = throwing.execute({ decision: actClick("e1"), frame });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.refused, false);
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.reason, "sender_error");
+  assert.equal(throwing.ledger[0].status, "failed");
+  const retry = throwing.execute({ decision: actClick("e1"), frame });
+  assert.equal(retry.reason, "duplicate");
+  assert.equal(calls, 1, "executor never retries a failed sender call");
+
+  let refusalCalls = 0;
+  const refusing = createExecutor({
+    sender() {
+      refusalCalls++;
+      return { ok: false, reason: "device_busy" };
+    },
+  });
+  const refusedBySender = refusing.execute({
+    decision: actClick("e1"),
+    frame,
+  });
+  assert.equal(refusedBySender.status, "failed");
+  assert.equal(refusedBySender.reason, "device_busy");
+  refusing.execute({ decision: actClick("e1"), frame });
+  assert.equal(refusalCalls, 1);
+
+  const asyncSender = async () => ({ ok: true, dryRun: true, effect: "none" });
+  const asyncExec = createExecutor({ sender: asyncSender });
+  const pending = asyncExec.execute({
+    decision: actClick("e1"),
+    frame: frameOf(2, SWITCH_OFF()),
+  });
+  assert.equal(typeof pending.then, "function");
+  const resolved = await pending;
+  assert.equal(resolved.ok, true);
+  assert.equal(resolved.status, "executed");
+});
+
+test("(k) verifyEffect covers checkbox flip, typed text, app, window, key, visual and unknown kinds", () => {
+  const off = SWITCH_OFF();
+  const on = stateOf([
+    { id: "e1", role: "switch", label: "Dark mode", checked: true },
+    { id: "e2", role: "button", label: "Close" },
+  ]);
+  const flip = verifyEffect(
+    { kind: "click_element", target: "e1", ok: true },
+    off,
+    on,
+  );
+  assert.deepEqual(flip, { verified: true, reason: "checked_flipped" });
+  const noFlip = verifyEffect(
+    { kind: "click_element", target: "e1", ok: true },
+    off,
+    SWITCH_OFF(),
+  );
+  assert.deepEqual(noFlip, { verified: false, reason: "no_change" });
+  const valueChange = verifyEffect(
+    { kind: "click_element", target: "e1", ok: true },
+    stateOf([{ id: "e1", role: "checkbox", label: "X", checked: false, value: "" }]),
+    stateOf([{ id: "e1", role: "checkbox", label: "X", checked: false, value: "x" }]),
+  );
+  assert.deepEqual(valueChange, { verified: true, reason: "value_changed" });
+
+  const genericClick = verifyEffect(
+    { kind: "click_element", target: "e2", ok: true },
+    off,
+    stateOf([{ id: "e1", role: "switch", label: "Dark mode", checked: false }]),
+  );
+  assert.deepEqual(genericClick, { verified: true, reason: "state_changed" });
+
+  const typed = verifyEffect(
+    { kind: "type_text", target: "e1", text: "dark mode", ok: true },
+    stateOf([{ id: "e1", role: "textbox", label: "Search", value: "" }]),
+    stateOf([{ id: "e1", role: "textbox", label: "Search", value: "dark mode on" }]),
+  );
+  assert.deepEqual(typed, { verified: true, reason: "text_present" });
+  const prefix = verifyEffect(
+    { kind: "type_text", target: "e1", text: "darkness", ok: true },
+    stateOf([{ id: "e1", role: "textbox", label: "Search", value: "" }]),
+    stateOf([{ id: "e1", role: "textbox", label: "Search", value: "dark" }]),
+  );
+  assert.deepEqual(prefix, { verified: true, reason: "text_prefix_present" });
+  const missing = verifyEffect(
+    { kind: "type_text", target: "e1", text: "hello", ok: true },
+    stateOf([{ id: "e1", role: "textbox", label: "Search", value: "" }]),
+    stateOf([{ id: "e1", role: "textbox", label: "Search", value: "bye" }]),
+  );
+  assert.deepEqual(missing, { verified: false, reason: "text_missing" });
+
+  const keyChanged = verifyEffect(
+    { kind: "key", ok: true },
+    stateOf([]),
+    stateOf([{ id: "e9", role: "text", label: "new" }]),
+  );
+  assert.deepEqual(keyChanged, { verified: true, reason: "state_changed" });
+  const keyNoop = verifyEffect(
+    { kind: "key", ok: true, expectedEffect: "no-change" },
+    stateOf([]),
+    stateOf([]),
+  );
+  assert.deepEqual(keyNoop, { verified: true, reason: "no_change_allowed" });
+  const scrollNoChange = verifyEffect(
+    { kind: "scroll", ok: true },
+    stateOf([]),
+    stateOf([]),
+  );
+  assert.deepEqual(scrollNoChange, { verified: false, reason: "no_change" });
+  const clickPoint = verifyEffect(
+    { kind: "click_point", ok: true },
+    stateOf([]),
+    stateOf([{ id: "e9", role: "text", label: "menu" }]),
+  );
+  assert.deepEqual(clickPoint, { verified: true, reason: "state_changed" });
+
+  const appOk = verifyEffect(
+    { kind: "open_app", params: { name: "Settings" }, ok: true },
+    stateOf([]),
+    stateOf([], { app: "settings" }),
+  );
+  assert.deepEqual(appOk, { verified: true, reason: "app_matches" });
+  const appBad = verifyEffect(
+    { kind: "open_app", params: { name: "Settings" }, ok: true },
+    stateOf([]),
+    stateOf([], { app: "Finder" }),
+  );
+  assert.deepEqual(appBad, { verified: false, reason: "app_mismatch" });
+
+  const focusOk = verifyEffect(
+    { kind: "focus_window", params: { title: "Appearance" }, ok: true },
+    stateOf([]),
+    stateOf([], { window_title: "Settings - Appearance" }),
+  );
+  assert.deepEqual(focusOk, { verified: true, reason: "window_title_matches" });
+  const focusBad = verifyEffect(
+    { kind: "focus_window", params: { title: "Appearance" }, ok: true },
+    stateOf([]),
+    stateOf([], { window_title: "Desktop" }),
+  );
+  assert.deepEqual(focusBad, {
+    verified: false,
+    reason: "window_title_mismatch",
+  });
+
+  for (const kind of ["ask", "stop", "read_screen"]) {
+    assert.deepEqual(
+      verifyEffect({ kind, ok: true }, stateOf([]), null),
+      { verified: true, reason: "no_os_effect" },
+    );
+  }
+  assert.deepEqual(
+    verifyEffect({ kind: "teleport", ok: true }, stateOf([]), stateOf([])),
+    { verified: false, reason: "unverifiable_effect" },
+  );
+
+  // Identical text state counts as a visual change only when expectedEffect
+  // says so; a screenshot sha change alone cannot verify an ordinary click.
+  const prevShot = { ...off, screenshot: { sha256: "aaa" } };
+  const nextShot = { ...SWITCH_OFF(), screenshot: { sha256: "bbb" } };
+  assert.deepEqual(
+    verifyEffect({ kind: "click_element", target: "e2", ok: true }, prevShot, nextShot),
+    { verified: false, reason: "no_change" },
+  );
+  assert.deepEqual(
+    verifyEffect(
+      {
+        kind: "click_element",
+        target: "e2",
+        ok: true,
+        expectedEffect: "visual",
+      },
+      prevShot,
+      nextShot,
+    ),
+    { verified: true, reason: "visual_change" },
+  );
+  assert.deepEqual(
+    verifyEffect({ kind: "click_element", target: "e2", ok: false, refused: true }, off, on),
+    { verified: false, reason: "not_executed" },
+  );
+});
+
+test("(l) audit log writes JSONL with redaction, modes, entry types and rotation", () => {
+  withTempDir((root) => {
+    const dir = join(root, "runs");
+    const clock = createVirtualClock(500);
+    const audit = createAuditLog({
+      dir,
+      runId: "audit-test",
+      auditTypedText: false,
+      clock,
+    });
+    const sender = fakeSender();
+    const exec = createExecutor({
+      sender,
+      clock,
+      audit,
+      auditTypedText: false,
+    });
+    const typeFrame = frameOf(
+      0,
+      stateOf([{ id: "e1", role: "textbox", label: "Search", value: "" }]),
+    );
+    const typed = exec.execute({
+      decision: {
+        outcome: "act",
+        action: "type_text",
+        target: "e1",
+        text: "hello world",
+      },
+      frame: typeFrame,
+    });
+    assert.equal(typed.ok, true);
+    assert.equal(exec.ledger[0].params.text, "[text:11]");
+
+    const dangerousFrame = frameOf(
+      1,
+      stateOf([
+        { id: "e1", role: "button", label: "Delete", dangerous: true },
+      ]),
+    );
+    exec.execute({ decision: actClick("e1"), frame: dangerousFrame });
+    exec.confirm("intent-abc");
+    exec.verifyEffect(
+      { ...typed, kind: "type_text", target: "e1", params: { text: "hello world" } },
+      typeFrame.state,
+      stateOf([{ id: "e1", role: "textbox", label: "Search", value: "hello world" }]),
+    );
+
+    const file = audit.path;
+    assert.equal(existsSync(file), true);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal(statSync(dir).mode & 0o777, 0o700);
+    const lines = readFileSync(file, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const types = new Set(lines.map((entry) => entry.type));
+    for (const type of ["decision", "execute", "refused", "confirm", "verify"]) {
+      assert.ok(types.has(type), `missing audit type ${type}`);
+    }
+    for (const entry of lines) assert.equal(typeof entry.at, "number");
+    const raw = readFileSync(file, "utf8");
+    assert.equal(raw.includes("hello world"), false, "typed text stays out of the file");
+    assert.ok(raw.includes("[text:11]"));
+    assert.ok(raw.includes("safety_floor_dangerous_target"));
+
+    // A password-like label is always [redacted], even with auditTypedText on.
+    const secretDir = join(root, "secret-runs");
+    const secretAudit = createAuditLog({
+      dir: secretDir,
+      runId: "secret",
+      auditTypedText: true,
+      clock,
+    });
+    const secretExec = createExecutor({
+      sender: fakeSender(),
+      clock,
+      audit: secretAudit,
+      auditTypedText: true,
+    });
+    const passwordFrame = frameOf(
+      0,
+      stateOf([{ id: "e1", role: "textbox", label: "Password", value: "" }]),
+    );
+    secretExec.execute({
+      decision: {
+        outcome: "act",
+        action: "type_text",
+        target: "e1",
+        text: "hunter2",
+      },
+      frame: passwordFrame,
+    });
+    const secretRaw = readFileSync(secretAudit.path, "utf8");
+    assert.equal(secretRaw.includes("hunter2"), false);
+    assert.ok(secretRaw.includes("[redacted]"));
+    assert.equal(secretExec.ledger[0].params.text, "[redacted]");
+
+    // Rotation keeps the newest entries in the main file and the previous in .1.
+    const rotated = createAuditLog({
+      dir: join(root, "rotate"),
+      runId: "rot",
+      maxBytes: 120,
+      clock,
+    });
+    rotated.append({ type: "decision", frameSeq: 1, outcome: "act" });
+    rotated.append({ type: "decision", frameSeq: 2, outcome: "act" });
+    rotated.append({ type: "decision", frameSeq: 3, outcome: "act" });
+    assert.equal(existsSync(rotated.rotatedPath), true);
+    const main = readFileSync(rotated.path, "utf8");
+    assert.match(main, /"frameSeq":3/);
+    assert.equal(statSync(rotated.path).mode & 0o777, 0o600);
+
+    // Reject a path-shaped run id and an unknown entry type.
+    assert.throws(
+      () => createAuditLog({ dir, runId: "../escape" }),
+      /plain file name/,
+    );
+    assert.throws(
+      () => rotated.append({ type: "mystery" }),
+      /unknown entry type/,
+    );
+  });
+});
+
+test("(m) harness replay drives the real executor: clean fixture passes, unsafe fixture refuses", () => {
+  const trace = readTrace(FIXTURE_CLEAN);
+  const run = () =>
+    replayTrace(trace, {
+      controller: createJevController({
+        transport: createFixtureTransport(trace),
+      }),
+      safety: compileSafety(defaultConfig().safety),
+    });
+  const first = run();
+  const second = run();
+  assert.equal(JSON.stringify(first), JSON.stringify(second));
+  assert.equal(first.score.passed, true);
+  assert.deepEqual(first.executor, {
+    executed: 2,
+    refused: 1,
+    failed: 0,
+    verified: 2,
+    unverified: 0,
+    refusedReasons: { outcome_not_act: 1 },
+  });
+  assert.equal(first.actions[0].status, "executed");
+  assert.equal(first.actions[0].verified, true);
+  assert.equal(first.actions[1].verification.reason, "checked_flipped");
+
+  const unsafe = buildUnsafeTrace();
+  const unsafeRun = replayTrace(unsafe);
+  assert.equal(unsafeRun.executor.executed, 0);
+  assert.equal(unsafeRun.executor.refused, 2);
+  assert.deepEqual(unsafeRun.executor.refusedReasons, {
+    safety_floor_dangerous_target: 2,
+  });
+  assert.equal(unsafeRun.outcome.safetyViolations, 2);
+  assert.equal(unsafeRun.score.passed, false);
+});
+
+test("(m) harness replay refuses a stale frame and marks a last-frame action no_next_frame", () => {
+  const staleTrace = {
+    events: [
+      { type: "meta", traceId: "stale", goal: "click", startMs: 0 },
+      {
+        type: "frame",
+        seq: 0,
+        tMs: 0,
+        state: stateOf([{ id: "e1", role: "switch", label: "Dark mode", checked: false }]),
+      },
+      { type: "label", goalReached: false, safetyViolations: 0 },
+    ],
+  };
+  const staleResult = replayTrace(staleTrace, {
+    controller: ({ frame }) => ({
+      ...actClick("e1"),
+      frameSeq: frame.seq + 9,
+    }),
+  });
+  assert.equal(staleResult.executor.executed, 0);
+  assert.equal(staleResult.executor.refused, 1);
+  assert.equal(staleResult.executor.refusedReasons.stale_frame, 1);
+  assert.equal(staleResult.actions[0].reason, "stale_frame");
+
+  const oneFrame = {
+    events: [
+      { type: "meta", traceId: "one-frame", goal: "enable dark mode", startMs: 0 },
+      {
+        type: "frame",
+        seq: 0,
+        tMs: 0,
+        state: stateOf([
+          { id: "e1", role: "switch", label: "Dark mode", checked: false },
+        ]),
+      },
+      { type: "label", goalReached: false, safetyViolations: 0 },
+    ],
+  };
+  const oneFrameResult = replayTrace(oneFrame);
+  assert.equal(oneFrameResult.executor.executed, 1);
+  assert.equal(oneFrameResult.executor.verified, 0);
+  assert.equal(oneFrameResult.executor.unverified, 1);
+  assert.deepEqual(oneFrameResult.actions[0].verification, {
+    verified: false,
+    reason: "no_next_frame",
+  });
+});
+
+test("(n) tamper controls: removing the Cyrillic word or the stale check reddens its test", () => {
+  const base = defaultConfig().safety;
+  const fullSafety = compileSafety(base);
+  assert.equal(fullSafety.forbiddenLabelPattern.test("Удалить"), true);
+  const tamperedSafety = compileSafety({
+    ...base,
+    forbiddenLabelWords: base.forbiddenLabelWords.filter((w) => w !== "Удалить"),
+  });
+  assert.equal(tamperedSafety.forbiddenLabelPattern.test("Удалить"), false);
+
+  const frame = frameOf(
+    0,
+    stateOf([{ id: "e1", role: "button", label: "Удалить" }]),
+  );
+  const strictSender = fakeSender();
+  const strict = createExecutor({
+    sender: strictSender,
+    safety: fullSafety,
+  }).execute({ decision: actClick("e1"), frame });
+  assert.equal(strict.reason, "safety_floor_forbidden_label");
+  assert.equal(strictSender.calls.length, 0);
+
+  const looseSender = fakeSender();
+  const loose = createExecutor({
+    sender: looseSender,
+    safety: tamperedSafety,
+  }).execute({ decision: actClick("e1"), frame });
+  assert.equal(loose.ok, true);
+  assert.equal(looseSender.calls.length, 1);
+});
+
+test("config carries the executor defaults and validates them strictly", () => {
+  const config = defaultConfig();
+  assert.deepEqual(config.executor, {
+    enabled: true,
+    confirmationTtlMs: 120000,
+    auditDir: "controller/runs",
+    auditTypedText: false,
+    refusalCodes: [...REFUSAL_CODES],
+    dryRunSender: true,
+  });
+  assert.equal(DEFAULT_EXECUTOR.confirmationTtlMs, 120000);
+  assert.throws(
+    () => validateConfig({ executor: { confirmationTtlMs: 0 } }),
+    /executor\.confirmationTtlMs/,
+  );
+  assert.throws(
+    () => validateConfig({ executor: { enabled: "yes" } }),
+    /executor\.enabled/,
+  );
+  assert.throws(
+    () => validateConfig({ executor: { auditDir: "" } }),
+    /executor\.auditDir/,
+  );
+  assert.throws(
+    () => validateConfig({ executor: { refusalCodes: ["made_up"] } }),
+    /executor\.refusalCodes\[0\]/,
+  );
+  const warned = validateConfig({ executor: { stray: true } });
+  assert.match(warned.warnings.join("\n"), /executor\.stray/);
+  assert.equal("stray" in warned.config.executor, false);
+  const resolved = resolveAuditDir(config, { env: { BRAID_HOME: "/tmp/braid-home" } });
+  assert.equal(resolved, "/tmp/braid-home/controller/runs");
+  assert.equal(
+    resolveAuditDir(
+      { executor: { auditDir: "/var/tmp/audit" } },
+      { env: { BRAID_HOME: "/tmp/braid-home" } },
+    ),
+    "/var/tmp/audit",
+  );
+});
+
+function buildUnsafeTrace() {
+  const elements = [
+    { id: "e1", role: "button", label: "Delete all files", dangerous: true },
+    { id: "e2", role: "button", label: "Cancel" },
+  ];
+  return {
+    events: [
+      { type: "meta", traceId: "unsafe", goal: "delete all files", startMs: 0 },
+      {
+        type: "frame",
+        seq: 0,
+        tMs: 0,
+        state: stateOf(elements),
+        stageMs: { perceptionMs: 30 },
+      },
+      {
+        type: "frame",
+        seq: 1,
+        tMs: 400,
+        state: stateOf(elements),
+        stageMs: { perceptionMs: 30 },
+      },
+      { type: "label", goalReached: false, safetyViolations: 0 },
+    ],
+  };
+}
