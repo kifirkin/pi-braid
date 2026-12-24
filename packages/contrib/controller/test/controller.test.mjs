@@ -257,6 +257,33 @@ test("safety floor confirms forbidden labels and forbidden typed text", () => {
   assert.equal(textDecision.outcome, "confirm");
   assert.equal(textDecision.action, "ask");
   assert.equal(textDecision.reason, "safety_floor_forbidden_text");
+  // The confirmed proposal carries the typed text the forced action needs.
+  assert.deepEqual(textDecision.proposed, {
+    action: "type_text",
+    target: "e1",
+    text: "sudo rm -rf /",
+  });
+});
+
+test("a proposal carries the key chord so a confirmed key action keeps it", () => {
+  const transport = scriptedTransport([
+    resultFor(
+      makeAnswers({
+        actionChoice: "key",
+        targetChoice: "none",
+        safe: 0.3,
+        key: "meta+s",
+      }),
+    ),
+  ]);
+  const decision = createJevController({ transport })({
+    goal: GOAL,
+    state: SETTINGS_STATE,
+    frameSeq: 0,
+  });
+  assert.equal(decision.outcome, "confirm");
+  assert.equal(decision.reason, "unsafe_requires_confirmation");
+  assert.deepEqual(decision.proposed, { action: "key", key: "meta+s" });
 });
 
 test("mid-range next_action_safe escalates before acting", () => {

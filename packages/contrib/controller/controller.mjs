@@ -513,8 +513,18 @@ export function createJevController({
     const targetElement = targetChoice
       ? elements.find((e) => e.id === targetChoice)
       : null;
+    const typedText = textOf(answers);
+    const keyChord = keyOf(answers);
     const proposal = { action: action.choice };
     if (targetChoice) proposal.target = targetChoice;
+    // A confirmed proposal has to carry everything the confirmed action needs:
+    // the typed text and the key chord are part of the intent, not decoration.
+    if (action.choice === "type_text" && typedText != null) {
+      proposal.text = typedText;
+    }
+    if (action.choice === "key" && keyChord != null) {
+      proposal.key = keyChord;
+    }
     const proposalText = describeProposal(proposal, state);
     const requiresTarget =
       action.choice === "click_element" || action.choice === "type_text";
@@ -551,7 +561,6 @@ export function createJevController({
         question: `This step (${proposalText}) can send, delete or change permissions. Confirm before I do it.`,
       });
     }
-    const typedText = textOf(answers);
     const proposedText =
       action.choice === "type_text" && typedText != null ? typedText : null;
     if (
@@ -641,7 +650,6 @@ export function createJevController({
     if (action.choice === "type_text" && typedText != null) {
       finalDecision.text = typedText;
     }
-    const keyChord = keyOf(answers);
     if (keyChord != null) finalDecision.key = keyChord;
     return emit(finalDecision);
   }

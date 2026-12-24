@@ -18,6 +18,7 @@ import {
   DEFAULT_SAFETY_WORDS,
   REFUSAL_CODES,
 } from "./executor.mjs";
+import { DEFAULT_LOOP_LIMITS } from "./loop.mjs";
 
 export { DEFAULT_SAFETY_TEXT_PATTERNS, DEFAULT_SAFETY_WORDS, REFUSAL_CODES };
 
@@ -68,6 +69,8 @@ export const DEFAULT_EXECUTOR = {
   dryRunSender: true,
 };
 
+export const DEFAULT_LOOP = { ...DEFAULT_LOOP_LIMITS };
+
 /** Fresh copy of the built-in defaults. */
 export function defaultConfig() {
   return {
@@ -93,6 +96,7 @@ export function defaultConfig() {
       ...DEFAULT_EXECUTOR,
       refusalCodes: [...DEFAULT_EXECUTOR.refusalCodes],
     },
+    loop: { ...DEFAULT_LOOP },
     live: { ...DEFAULT_LIVE },
   };
 }
@@ -384,6 +388,23 @@ function validateExecutor(user, path, warnings) {
   }
 }
 
+function validateLoop(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(Object.keys(DEFAULT_LOOP));
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    if (key === "maxSteps") {
+      expectFiniteNumber(user[key], at, { integer: true, min: 1, max: 1000 });
+    } else if (key === "maxConsecutiveRefusals") {
+      expectFiniteNumber(user[key], at, { integer: true, min: 1, max: 100 });
+    }
+  }
+}
+
 function pickKnown(base, user) {
   if (Array.isArray(base)) return Array.isArray(user) ? [...user] : [...base];
   if (isPlainObject(base) && isPlainObject(user)) {
@@ -436,6 +457,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
       ...base.executor,
       refusalCodes: [...base.executor.refusalCodes],
     },
+    loop: { ...base.loop },
     live: { ...base.live },
   };
   const validators = {
@@ -448,6 +470,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
     harness: validateHarness,
     assets: validateAssets,
     executor: validateExecutor,
+    loop: validateLoop,
     live: validateLive,
   };
   for (const key of Object.keys(input)) {
@@ -507,6 +530,7 @@ export function applyEnvOverrides(config, { env = process.env } = {}) {
     timeouts: { ...config.timeouts },
     ocr: { ...config.ocr, languages: [...config.ocr.languages] },
     providers: config.providers.map((p) => ({ ...p })),
+    loop: { ...config.loop },
     live: { ...config.live },
   };
   const numeric = [
@@ -548,6 +572,12 @@ export function applyEnvOverrides(config, { env = process.env } = {}) {
       { min: 1 },
     ],
     ["JEV_CONTROLLER_SHADOW_TIMEOUT_MS", "timeouts", "shadowMs", { min: 1 }],
+    [
+      "JEV_CONTROLLER_LOOP_MAX_STEPS",
+      "loop",
+      "maxSteps",
+      { integer: true, min: 1, max: 1000 },
+    ],
   ];
   for (const [name, section, field, bounds] of numeric) {
     const parsed = parseNumberEnv(env, name, bounds);

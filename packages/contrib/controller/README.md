@@ -15,6 +15,7 @@ a pi extension.
 | `decision-client.mjs`                               | decision request builder, provider routing (agent-zero, venice), image asset validation, key resolution              |
 | `config.mjs`, `config.example.json`                 | defaults, strict validation, env overrides, safety regex compilation, config path under the braid home               |
 | `executor.mjs`                                      | action intents, final safety floor, one-shot confirmations, action ledger, effect verification              |
+| `loop.mjs`                                          | controller loop over injected boundaries: perceive, decide, floor, execute, verify, confirmation turn |
 | `audit.mjs`                                         | JSONL audit log with redaction, file modes and size rotation                                                  |
 | `harness.mjs`                                       | trace schema and validation, virtual clock, stub controller, mock executor, fixture transport, replay scoring, bench |
 | `vision-transport.mjs`                              | System One and vision-chat transports for the vision arm (image data URI path)                                       |
@@ -41,6 +42,8 @@ a pi extension.
   `REFUSAL_CODES`, `NO_EFFECT_KINDS`, `DEFAULT_SAFETY_WORDS`,
   `DEFAULT_SAFETY_TEXT_PATTERNS`; `audit.mjs`: `createAuditLog`, `redactParams`,
   `redactText`, `AUDIT_ENTRY_TYPES`, `DEFAULT_AUDIT_MAX_BYTES`.
+- `loop.mjs`: `createControllerLoop`, `LOOP_STATUSES`, `TERMINAL_STATUSES`,
+  `DEFAULT_LOOP_LIMITS`, `DEFAULT_CONFIRMATION_TTL_MS`.
 - `harness.mjs`: `replayTrace`, `validateTrace`, `parseTraceJsonl`, `traceToJsonl`,
   `readTrace`, `writeTrace`, `createFixtureTransport`, `createMockExecutor`,
   `stubController`, `benchmarkReplay`, `buildSyntheticTrace`, `buildPassingTrace`,
@@ -81,6 +84,8 @@ node packages/contrib/controller/cli.mjs perceive --image packages/contrib/contr
 node packages/contrib/controller/cli.mjs decide --state '{"app":"Settings","window_title":"Appearance","focused":null,"elements":[{"id":"e1","role":"switch","label":"Dark mode","checked":false}]}' --goal "turn on dark mode" --image packages/contrib/controller/perception/fixtures/settings-640x400.png
 node packages/contrib/controller/cli.mjs decide --state @state.json --goal "turn on dark mode" --live --json
 node packages/contrib/controller/cli.mjs replay packages/contrib/controller/fixtures/clean-goal.jsonl --json
+node packages/contrib/controller/cli.mjs run --goal "Открой настройки и включи тёмную тему" --trace packages/contrib/controller/fixtures/clean-goal.jsonl --runs-dir /tmp/jev-runs --json
+node packages/contrib/controller/cli.mjs run --live --goal "turn on dark mode"
 node packages/contrib/controller/cli.mjs executor plan --decision-json '{"outcome":"act","action":"click_element","target":"e1"}'
 node packages/contrib/controller/cli.mjs bench 10000
 node packages/contrib/controller/cli.mjs probe --live --json
@@ -93,7 +98,15 @@ call; `--live` sends one routed decision over at most two gateway calls. `probe`
 without `--live` prints the plan; `probe --live` runs one text decision and one
 640x400 asset decision with the budget of four gateway calls total, falling over per
 leg and recording any failure. `probe --vision` keeps the legacy vision-probe legs
-with their own budgets and skip conditions. `live status` prints helper
+with their own budgets and skip conditions. `run --trace` drives the controller loop
+offline over the trace frames with the fixture transport, a dry-run sender and an
+audit file under `--runs-dir` (a fresh temp dir when absent); a confirm decision ends
+it `awaiting_confirmation` with the confirm id, and the answer is given in-process
+(`loop.confirm(confirmId, { ok })`). `run --live` is the same loop over the macOS
+helpers, the routed decision client and the live sender; it refuses `live_disabled`
+unless the config or `--enable` opts in, then refuses with the helper preflight code
+before the loop or any request starts. `run` exits 0 for every loop status and 1 for
+a live refusal. `live status` prints helper
 availability and permission booleans from preflight checks only; `live transform`
 runs the capture helper in file mode; `live capture`, `live ax`, `live send` and
 `perceive --live` refuse `live_disabled` unless the config or `--enable` opts in
@@ -108,11 +121,13 @@ defaults: thresholds, safety forbidden words including Cyrillic `Удалить`
 `Отправить`, `Оплатить`, `Установить`, `Стереть`, caps, providers, timeouts, OCR
 languages and mode, harness stage defaults, asset guards, and the executor section
 (`enabled`, `confirmationTtlMs`, `auditDir`, `auditTypedText`, `refusalCodes`,
-`dryRunSender`), and the `live` section (`enabled`, `captureMaxEdge`, `jpegQuality`,
-`axMaxDepth`, `axMaxNodes`, `ocrFallbackBelow`, disabled by default). Unknown keys warn;
+`dryRunSender`), the `loop` section (`maxSteps 20`, `maxConsecutiveRefusals 2`), and
+the `live` section (`enabled`, `captureMaxEdge`, `jpegQuality`, `axMaxDepth`,
+`axMaxNodes`, `ocrFallbackBelow`, disabled by default). Unknown keys warn;
 wrong types or out-of-range values fail naming the key path. `JEV_CONTROLLER_*`
 environment variables override thresholds, timeouts, OCR mode/languages, the
-provider pin and `JEV_CONTROLLER_LIVE_ENABLED`. See `DESIGN.md` for the full table.
+provider pin, `JEV_CONTROLLER_LIVE_ENABLED` and `JEV_CONTROLLER_LOOP_MAX_STEPS`. See
+`DESIGN.md` for the full table.
 
 ## Tests
 
@@ -125,5 +140,7 @@ confirmations, ledger, effect verification and audit log, harness determinism an
 scoring, vision transports and fixtures, perception OCR and state compaction,
 configuration defaults and validation, provider routing and asset guards, the live
 capture/AX/input adapters (Swift compile, `--status` preflights and the file capture
-transform, plus injected-runner adapter tests), and the CLI commands. No test touches
+transform, plus injected-runner adapter tests), the controller loop (step state
+machine, confirmation turn, TTL and one-shot, effect verification, audit sequence,
+limits, CLI `run` offline path and live gate), and the CLI commands. No test touches
 the network, a real screen or a live input event.

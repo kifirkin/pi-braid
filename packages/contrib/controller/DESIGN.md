@@ -259,6 +259,7 @@ module root mirrors the defaults.
 | `harness.stageDefaults`        | `stateBuildMs 8`, `decisionMs 80`, `actionMs 6`                                                                                                             | replay defaults when a trace meta lacks them                |
 | `assets`                       | `minShortSide 320`, `maxBytes 2097152`                                                                                                                      | image asset guards                                          |
 | `executor`                     | `enabled true`, `confirmationTtlMs 120000`, `auditDir "controller/runs"`, `auditTypedText false`, `refusalCodes [...]`, `dryRunSender true`                 | auditDir resolves under the braid home when relative; dryRunSender is the only sender class shipped |
+| `loop`                         | `maxSteps 20`, `maxConsecutiveRefusals 2`                                                                                                                   | step budget and consecutive refusal budget for the controller loop |
 | `live`                         | `enabled false`, `captureMaxEdge 1280`, `jpegQuality 80`, `axMaxDepth 8`, `axMaxNodes 200`, `ocrFallbackBelow 5`                                            | macOS live adapters: off by default, preflight-only status checks, never prompts |
 
 `loadConfig()` returns `{ config, warnings, path, exists }`. Unknown keys warn and are
@@ -269,7 +270,8 @@ apply after the file: `JEV_CONTROLLER_PROVIDER`, `JEV_CONTROLLER_STOP_AT`,
 `JEV_CONTROLLER_ESCALATE_SAFE_BELOW`, `JEV_CONTROLLER_MIN_ACTION_PROB`,
 `JEV_CONTROLLER_DISAGREEMENT_LIMIT`, `JEV_CONTROLLER_INTERACTIVE_TIMEOUT_MS`,
 `JEV_CONTROLLER_SHADOW_TIMEOUT_MS`, `JEV_CONTROLLER_OCR_MODE`,
-`JEV_CONTROLLER_OCR_LANGUAGES`, `JEV_CONTROLLER_LIVE_ENABLED`. `compileSafety()` turns the word list and text
+`JEV_CONTROLLER_OCR_LANGUAGES`, `JEV_CONTROLLER_LIVE_ENABLED`,
+`JEV_CONTROLLER_LOOP_MAX_STEPS`. `compileSafety()` turns the word list and text
 patterns into the two regexes the controller and mock executor test, so the floor
 catches Cyrillic destructive labels (`Удалить`, `Отправить`, `Оплатить`, `Установить`,
 `Стереть`) as well as the English words.
@@ -283,6 +285,8 @@ One entry: `node packages/contrib/controller/cli.mjs <command>`.
 | `perceive --image <path> [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]` | runs the OCR helper (or the config's OCR mode/languages) plus `buildState`, prints state, timing, OCR line count and element count                                                                                                          |
 | `decide --state <json                                                                    | @file> [--goal X] [--image <path>] [--provider id] [--live] [--json]`                                                                                                                                                                       | dry-run builds the request and prints state, questions, asset metadata and request byte count without network; `--live` sends one routed decision over at most 2 gateway calls and prints provider, model, latency, usage, attempts and answers |
 | `replay <trace.jsonl> [--json]`                                                          | replays a trace through the fixture transport and JEV controller (or stub controller for a trace with no recorded answers), prints the score                                                                                                |
+| `run --goal <goal> --trace <trace.jsonl> [--runs-dir <dir>] [--max-steps N] [--json]`     | offline loop over the trace frames: fixture transport, dry-run sender, audit file under the runs dir (a fresh temp dir when the flag is absent); prints the summary, step table and audit path. A trace with a confirm decision ends `awaiting_confirmation` with the confirm id: a CLI invocation persists no pending state, so the confirmation turn is answered in-process (`loop.confirm(confirmId, { ok })`) from the voice seat or UI |
+| `run --live --goal <goal> [--enable] [--runs-dir <dir>] [--max-steps N] [--json]`         | live loop over perceiveLive, the routed decision client and createLiveSender; refuses `live_disabled` unless the config or `--enable` opts in, then refuses with the helper `--status` preflight code before the loop or any request starts |
 | `bench [frames]`                                                                         | three synthetic-trace throughput runs, best reported                                                                                                                                                                                        |
 | `config check [--config <path>] [--json]`                                                | validates the effective config and prints the path, existence, warnings and effective config                                                                                                                                                |
 | `probe [--live] [--image <path>] [--provider id] [--json]`                               | without `--live` prints the plan and spends no call; `--live` runs one text decision and one image-asset decision with the 640x400 fixture screen (or `--image`), budget 4 gateway calls total, falling over per leg and recording failures |
@@ -295,7 +299,9 @@ One entry: `node packages/contrib/controller/cli.mjs <command>`.
 
 `probe --live` uses the shadow timeout (8000 ms) by default so a slow gateway tail is
 measured instead of cut at 600 ms; `decide --live` uses the interactive timeout
-(600 ms) unless `--timeout-ms` is passed. Neither prints or writes a key.
+(600 ms) unless `--timeout-ms` is passed. Neither prints or writes a key. `run` exits 0
+for every loop status (a loop status is a result, not a CLI error) and 1 for a live
+refusal.
 
 ## Action executor
 
@@ -444,6 +450,187 @@ implement one function `sender(intent)`: read `intent.kind` and `intent.params`,
 the matching OS event, and return `{ ok: true, effect }` or `{ ok: false, reason }`. It
 must not retry, must not read or write the safety floor, and every OS event it can
 produce must correspond to an intent kind in the table above.
+
+## Loop and confirmation turn
+
+`loop.mjs` is the orchestration over the layers above: one goal, one run. It owns the
+run state, the audit trail and the confirmation lifecycle, and it reaches the outside
+world only through injected boundaries.
+
+```
+createControllerLoop({ goal, perceive, decide, executor, audit?, clock?, limits?, confirmationTtlMs? })
+  perceive() -> { state, frame: { seq, image?, screenshot? } } | null
+  decide({ goal, state, frame }) -> decision | { decision, result }
+  executor  -> createExecutor(...) with an injected sender (dry-run offline, createLiveSender live)
+  audit     -> createAuditLog(...) instance or its config object
+  clock     -> { now() }; Date.now() when absent
+  limits    -> { maxSteps: 20, maxConsecutiveRefusals: 2 } (config `loop` section)
+```
+
+The loop audits the decision, execution and verification entries itself, so the
+executor is built without an audit log: one entry per event, no duplicate decision
+lines. `perceive` must return frames with strictly increasing `seq`; a non-increasing
+frame ends the run as `error` (`frame_seq_not_increasing`) and `null` ends it as
+`error` (`frames_exhausted`).
+
+### Step state machine
+
+One `step()` call takes one frame (a frame set aside by an expired confirmation is
+reused by the next step instead of lost) and runs in a fixed order:
+
+1. verify the previous executed action against the arrived frame (see below);
+2. an answered confirmation executes once on this fresh frame inside its TTL; an
+   expired confirmation is refused `confirmation_expired`, the pending is cleared and
+   normal deciding resumes on the same frame;
+3. otherwise ask `decide` and act on the outcome.
+
+| outcome       | executor call                    | result                                                                                 |
+| ------------- | -------------------------------- | -------------------------------------------------------------------------------------- |
+| `act`         | `execute({ decision, frame })`   | executed, refused or failed recorded; a verification is armed for the next frame        |
+| `stop`        | `execute({ decision, frame })`   | the floor refuses `outcome_not_act` before any sender; the run finishes `done`          |
+| `re-perceive` | `execute({ decision, frame })`   | the floor refuses `outcome_not_act`; the run continues with the next frame              |
+| `escalate`    | none                             | the question and reason are surfaced; the run finishes `escalated`                      |
+| `confirm`     | none                             | the proposal is stored as pending; the run pauses `awaiting_confirmation`               |
+| anything else | none                             | the run finishes `error` (`unknown_outcome`)                                            |
+
+Every decision except `confirm` passes the floor, the same way the replay harness
+submits every decision. A stop or re-perceive decision never reaches a sender: the
+floor's outcome gate refuses it and the refusal is audited as the witness. Those
+refusals count in `summary.refused` and do not touch the consecutive-refusal budget,
+which counts only refused action attempts (`act` and a confirmed proposal).
+
+A refused action attempt never loops inside the same frame; the next step perceives
+another frame. `maxConsecutiveRefusals` refused action attempts in a row end the run as
+`error` with `error.reason: "consecutive_refusals"`, the last refusal code and the
+count. An executed action resets the counter. A failed sender call (`failed: true`) is
+audited and counted in `summary.failed`, is not counted toward the refusal budget, and
+is bounded by `maxSteps`.
+
+`run()` calls `step()` until a terminal status or `awaiting_confirmation`. `step()` and
+`runStep()` are the same function and return the result snapshot.
+
+### Pending confirmation shape
+
+A `confirm` decision does not execute. The loop stores:
+
+```
+pending {
+  confirmId:   "confirm-<16 hex>"   // sha256 over goal, frameSeq and the proposal fields
+  question:    string               // decision.question or "Confirm <action>[ on <target>]?"
+  proposed:    { action, target?, text?, key?, ... }   // plain JSON primitives
+  reason:      string | null        // decision.reason, e.g. safety_floor_forbidden_label
+  frameSeq:    number               // the frame the question was asked on
+  stateHash:   string               // sha256 of that frame's state
+  decidedAt:   number               // clock.now() at the question
+  expiresAt:   number               // decidedAt + confirmationTtlMs
+  confirmed:   boolean              // false until the owner answers yes
+  confirmedAt: number | null
+}
+```
+
+The public result carries the pending object so a voice seat or UI can ask the owner.
+The controller's `proposed` carries the typed text for `type_text` and the chord for
+`key`, so a confirmed acting decision is rebuilt from it verbatim.
+
+### Owner answer, TTL, one-shot
+
+`confirm(confirmId, { ok })` is the in-process answer:
+
+- wrong id: `{ ok: false, reason: "confirmation_mismatch", expected }`; the pending is kept;
+- the question's TTL already passed: the pending is cleared, a `refused` audit entry
+  `confirmation_expired` is written, the run returns to normal deciding, and the answer
+  is `{ ok: false, reason: "confirmation_expired" }`;
+- `ok: false`: the pending is cleared, a `confirm` audit entry `accepted: false` is
+  written, and the run finishes `stopped_by_owner`;
+- `ok: true`: the pending is armed one-shot with `expiresAt = now + confirmationTtlMs`;
+  answering twice is refused `already_confirmed`;
+- after a terminal status every answer is refused `loop_finished`.
+
+The next `step()` perceives a fresh frame and, while `now <= expiresAt`, builds the
+confirmed acting decision from the stored proposal with `outcome: "confirm"`, the fresh
+`frameSeq` and `stateHash`, `decisionId: confirmId` and `confirmed: true`, and calls
+`execute({ decision, frame, confirmed: true })`. The confirmation clears only the
+executor's outcome gate: dangerous target, forbidden label/text/name, stale frame,
+missing target and duplicate checks still run, and a confirmed dangerous proposal is
+still refused and surfaced (`safetyViolation: true`). The pending is consumed whether
+the attempt executed or was refused, and the run resumes normal deciding.
+
+### Effect verification
+
+An executed action (except the no-effect kinds `read_screen`, `ask`, `stop`, which
+verify immediately as `no_os_effect`) stays armed until the next frame arrives. The
+loop then calls `executor.verifyEffect(record, prevState, nextState, { prevScreenshotSha,
+nextScreenshotSha })`, audits a `verify` entry `{ at, type: "verify", intentId, kind,
+verified, reason }`, and folds the verdict into the summary and the step (`verified`,
+`verification`). An executed action with no following frame (the run ends on
+`max_steps`, an error, or exhausted frames) verifies `false` with reason
+`no_next_frame`.
+
+### Audit sequence
+
+The audit log receives, in order, `decision` for every decision, `confirm` (accepted)
+right before the confirmed action's `execute` or `refused`, `execute` or `refused` for
+every floor record, and `verify` when the next frame checks the previous action. A
+clean trace (act, act, stop) writes:
+
+```
+decision (frame 0, act)
+execute  (frame 0, click_element, executed)
+verify   (frame 0 action against frame 1, state_changed)
+decision (frame 1, act)
+execute  (frame 1, executed)
+verify   (frame 1 action against frame 2, checked_flipped)
+decision (frame 2, stop)
+refused  (frame 2, outcome_not_act)
+```
+
+A confirmation turn writes `decision` (confirm, with the confirm id), then on the
+confirmed step `confirm`, `execute` (or `refused`), then `verify` on the following
+frame. Typed text is redacted as in the executor section: `[text:<len>]` by default,
+`[redacted]` for a password-like label; the decision entry's `proposed.text` follows
+the same rule.
+
+### Statuses
+
+| status                  | meaning                                                                                                                              |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `done`                  | a `stop` decision ended the run (terminal)                                                                                           |
+| `awaiting_confirmation` | a `confirm` decision paused the run with a pending question                                                                          |
+| `escalated`             | an `escalate` decision ended the run; `question` and `reason` are set                                                                |
+| `stopped_by_owner`      | the owner answered `{ ok: false }` (terminal)                                                                                        |
+| `max_steps`             | the step budget ran out (terminal)                                                                                                   |
+| `error`                 | `frames_exhausted`, `perceive_error`, `decide_error`, `invalid_decision`, `invalid_perceive`, `frame_seq_not_increasing`, `unknown_outcome` or `consecutive_refusals`, named in `error.reason` (terminal) |
+
+### Result and summary
+
+```
+{
+  goal, status, reason, question, pending,
+  steps: [{ index, frameSeq, outcome, action, target, confirmed, executed,
+            verified, verification, refusal, question, confirmId, at }],
+  summary: { steps, decisions, executed, refused, failed, verified, unverified,
+             safetyViolations, confirmationsAsked },
+  error, limits
+}
+```
+
+The result is plain JSON with stable key order: two runs over the same fixtures and
+the same virtual clock produce byte-identical JSON and byte-identical audit files.
+`decisions` counts every decision the run acted on, including a confirmed acting
+decision rebuilt from the pending proposal.
+
+### Dry run and live gate
+
+`cli.mjs run --trace` is the offline path: `perceive` yields the trace frames on a
+virtual clock, `decide` is the real JEV controller over the fixture transport (or the
+stub controller for a trace without recorded answers), the executor uses the dry-run
+sender, and the audit log writes to `--runs-dir` (a fresh temp dir when the flag is
+absent). `cli.mjs run --live` builds the same loop over `perceiveLive`, the routed
+decision client and `createLiveSender`, and it is gated twice: `live_disabled` unless
+`live.enabled` or `--enable`, then `screen_recording_not_granted` or
+`accessibility_not_granted` from the helper `--status` preflights before the loop or
+any request starts. The live path has not been executed against the real helpers; its
+refusals and its wiring are covered by tests over injected boundaries.
 
 ## Live adapters (macOS)
 

@@ -2,7 +2,8 @@
 // config check and probe. Every command is a plain Node ESM entry over the
 // module's library functions; tests call the command functions with injected
 // runners or fetch implementations, so no test touches the network.
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -33,7 +34,7 @@ import {
   createJevController,
   createLiveTransport,
 } from "./controller.mjs";
-import { compileSafety, loadConfig } from "./config.mjs";
+import { compileSafety, loadConfig, resolveAuditDir } from "./config.mjs";
 import {
   createAxAdapter,
   createCaptureAdapter,
@@ -41,10 +42,13 @@ import {
   createLiveSender,
   perceiveLive,
 } from "./adapters.mjs";
-import { plan as planExecutor } from "./executor.mjs";
+import { createExecutor, plan as planExecutor } from "./executor.mjs";
+import { createAuditLog } from "./audit.mjs";
+import { createControllerLoop } from "./loop.mjs";
 import {
   benchmarkReplay,
   createFixtureTransport,
+  createVirtualClock,
   readTrace,
   replayTrace,
   stubController,
@@ -90,6 +94,8 @@ export const USAGE = `usage: cli.mjs <command> [options]
   live send --action <json|@file> [--enable]
   decide --state <json|@file> [--goal X] [--image <path>] [--provider id] [--live] [--json]
   replay <trace.jsonl> [--json]
+  run --goal <goal> --trace <trace.jsonl> [--runs-dir <dir>] [--max-steps N] [--json]
+  run --live --goal <goal> [--enable] [--runs-dir <dir>] [--max-steps N] [--json]
   executor plan --decision-json <json|@file>
   bench [frames]
   config check [--config <path>] [--json]
@@ -1590,6 +1596,375 @@ export function runReplay(argv, { env = process.env, log = console.log } = {}) {
   return result;
 }
 
+// ── Loop run subcommand ─────────────────────────────────────────────────────
+
+function parseRunArgs(argv) {
+  const options = {
+    goal: null,
+    trace: null,
+    runsDir: null,
+    live: false,
+    enable: false,
+    json: false,
+    maxSteps: null,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--goal") {
+      options.goal = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--trace") {
+      options.trace = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--runs-dir") {
+      options.runsDir = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--max-steps") {
+      const value = Number(takeValue(argv, i, arg));
+      i++;
+      if (!Number.isInteger(value) || value < 1) {
+        throw new Error("run: --max-steps must be an integer >= 1");
+      }
+      options.maxSteps = value;
+    } else if (arg === "--live") {
+      options.live = true;
+    } else if (arg === "--enable") {
+      options.enable = true;
+    } else if (arg === "--json") {
+      options.json = true;
+    } else {
+      throw new Error(`run: unknown argument ${arg}`);
+    }
+  }
+  if (!options.goal) throw new Error("run: --goal <goal> is required");
+  if (options.live && options.trace) {
+    throw new Error("run: --trace belongs to the offline path and not --live");
+  }
+  if (!options.live && !options.trace) {
+    throw new Error(
+      "run: --trace <trace.jsonl> is required unless --live is given",
+    );
+  }
+  return options;
+}
+
+function runIdFor(name) {
+  const base = String(name ?? "run")
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^[.-]+/, "");
+  return base || "run";
+}
+
+function liveRefusal(log, reason, status) {
+  const refusal = { ok: false, refused: true, reason, status };
+  log(JSON.stringify(refusal, null, 2));
+  return refusal;
+}
+
+function formatRunTable(result, auditPath) {
+  const lines = [];
+  lines.push(
+    `status: ${result.status}${result.reason ? ` (${result.reason})` : ""}`,
+  );
+  if (result.question) lines.push(`question: ${result.question}`);
+  lines.push(`steps: ${result.summary.steps}`);
+  lines.push(
+    "  #  frame  outcome         action           target  executed  verified  refusal",
+  );
+  for (const step of result.steps) {
+    const verified =
+      step.verified === true ? "yes" : step.verified === false ? "no" : "-";
+    lines.push(
+      `  ${String(step.index).padStart(2)} ${String(step.frameSeq ?? "-").padStart(5)}  ${String(step.outcome ?? "-").padEnd(15)} ${String(step.action ?? "-").padEnd(16)} ${String(step.target ?? "-").padEnd(6)}  ${(step.executed ? "yes" : "no").padEnd(8)}  ${verified.padEnd(8)}  ${step.refusal ?? "-"}`,
+    );
+  }
+  if (result.pending) {
+    lines.push(
+      `pending confirmation: ${result.pending.confirmId} (${result.pending.question})`,
+    );
+    lines.push(
+      "  the confirmation is answered in-process with confirm(confirmId, { ok: true | false }); a CLI invocation ends here and persists no pending state",
+    );
+  }
+  lines.push(`summary: ${JSON.stringify(result.summary)}`);
+  lines.push(`audit: ${auditPath}`);
+  return lines.join("\n");
+}
+
+async function runFixtureLoop(options, config, deps) {
+  const { log } = deps;
+  const trace = readTrace(options.trace);
+  const meta = trace.events[0];
+  const goal = options.goal;
+  const frames = trace.events
+    .filter((event) => event.type === "frame")
+    .sort((a, b) => a.seq - b.seq);
+  const clock = deps.clock ?? createVirtualClock(meta.startMs ?? 0);
+  let index = 0;
+  const perceive = () => {
+    if (index >= frames.length) return null;
+    const frame = frames[index++];
+    if (Number.isFinite(frame.tMs) && frame.tMs >= clock.now()) {
+      clock.set(frame.tMs);
+    }
+    const out = { seq: frame.seq, tMs: frame.tMs };
+    if (frame.screenshot !== undefined) out.screenshot = frame.screenshot;
+    if (frame.image !== undefined) out.image = frame.image;
+    return { state: frame.state, frame: out };
+  };
+  const safety = compileSafety(config.safety);
+  const hasAnswers = frames.some(
+    (frame) => frame.jev && typeof frame.jev === "object",
+  );
+  let decide;
+  if (hasAnswers) {
+    const controller = createJevController({
+      transport: createFixtureTransport(trace),
+      thresholds: config.thresholds,
+      safety,
+    });
+    decide = ({ goal: goalText, state, frame }) =>
+      controller({ goal: goalText, state, frameSeq: frame.seq, frame });
+  } else {
+    const history = [];
+    decide = ({ goal: goalText, state, frame }) => {
+      const decision = stubController({
+        state,
+        goal: goalText,
+        frame,
+        history,
+      });
+      history.push(decision);
+      return decision;
+    };
+  }
+  const executor = createExecutor({
+    sender: (intent) => ({
+      ok: true,
+      dryRun: true,
+      effect: "none",
+      intentId: intent.id,
+    }),
+    safety,
+    clock,
+    goal,
+    confirmationTtlMs: config.executor.confirmationTtlMs,
+    auditTypedText: config.executor.auditTypedText,
+  });
+  const runsDir = options.runsDir
+    ? resolve(options.runsDir)
+    : mkdtempSync(join(tmpdir(), "jev-controller-run-"));
+  const runId = runIdFor(deps.runId ?? meta.traceId ?? "run");
+  const audit = createAuditLog({
+    dir: runsDir,
+    runId,
+    auditTypedText: config.executor.auditTypedText,
+    clock,
+  });
+  const loop = createControllerLoop({
+    goal,
+    perceive,
+    decide,
+    executor,
+    audit,
+    clock,
+    auditTypedText: config.executor.auditTypedText,
+    limits: {
+      maxSteps: options.maxSteps ?? config.loop.maxSteps,
+      maxConsecutiveRefusals: config.loop.maxConsecutiveRefusals,
+    },
+  });
+  const result = await loop.run();
+  const output = {
+    ...result,
+    auditPath: audit.path,
+    auditDir: runsDir,
+    traceId: meta.traceId ?? null,
+    live: false,
+  };
+  if (options.json) log(JSON.stringify(output, null, 2));
+  else log(formatRunTable(result, audit.path));
+  return output;
+}
+
+async function runLiveLoop(options, config, deps) {
+  const { env, log } = deps;
+  const safety = compileSafety(config.safety);
+  const goal = options.goal;
+  const clock = deps.clock ?? null;
+  let boundaries;
+  if (
+    typeof deps.perceive === "function" &&
+    typeof deps.decide === "function" &&
+    typeof deps.sender === "function"
+  ) {
+    boundaries = {
+      perceive: deps.perceive,
+      decide: deps.decide,
+      sender: deps.sender,
+    };
+  } else {
+    const captureAdapter =
+      deps.capture ??
+      createCaptureAdapter({
+        run: deps.run,
+        maxEdge: config.live.captureMaxEdge,
+        jpegQuality: config.live.jpegQuality,
+      });
+    const captureStatus = captureAdapter.status();
+    if (!captureStatus?.screenRecording) {
+      return liveRefusal(log, "screen_recording_not_granted", captureStatus);
+    }
+    const axAdapter =
+      deps.ax ??
+      createAxAdapter({
+        run: deps.run,
+        maxDepth: config.live.axMaxDepth,
+        maxNodes: config.live.axMaxNodes,
+      });
+    const axStatus = axAdapter.status();
+    if (!axStatus?.accessibilityTrusted) {
+      return liveRefusal(log, "accessibility_not_granted", axStatus);
+    }
+    const inputAdapter = deps.input ?? createInputAdapter({ run: deps.run });
+    const inputStatus = inputAdapter.status();
+    if (!(inputStatus?.accessibilityTrusted && inputStatus?.postEventAccess)) {
+      return liveRefusal(log, "accessibility_not_granted", inputStatus);
+    }
+    let seq = 0;
+    const perceive = () =>
+      perceiveLive({
+        capture: captureAdapter,
+        ax: axAdapter,
+        ocr: typeof deps.runOcr === "function" ? deps.runOcr : undefined,
+        ocrFallbackBelow: config.live.ocrFallbackBelow,
+        caps: config.caps,
+        languages: config.ocr.languages,
+        fast: config.ocr.mode === "fast",
+        seq: seq++,
+      });
+    const controller = createJevController({
+      transport: createLiveTransport({
+        providers: config.providers,
+        provider: config.provider,
+        timeoutMs: config.timeouts.interactiveMs,
+        env,
+        fetchImpl: deps.fetchImpl ?? undefined,
+        baseDir: deps.baseDir,
+      }),
+      thresholds: config.thresholds,
+      safety,
+    });
+    const decide = ({ goal: goalText, state, frame }) =>
+      controller({ goal: goalText, state, frameSeq: frame.seq, frame });
+    const sender = createLiveSender({
+      run: deps.run,
+      enabled: true,
+      safety,
+    });
+    boundaries = { perceive, decide, sender };
+  }
+  const executor = createExecutor({
+    sender: boundaries.sender,
+    safety,
+    clock,
+    goal,
+    confirmationTtlMs: config.executor.confirmationTtlMs,
+    auditTypedText: config.executor.auditTypedText,
+  });
+  const runsDir = options.runsDir
+    ? resolve(options.runsDir)
+    : (resolveAuditDir(config, { env }) ??
+      mkdtempSync(join(tmpdir(), "jev-controller-live-")));
+  const runId = runIdFor(deps.runId ?? `live-${Date.now()}`);
+  const audit = createAuditLog({
+    dir: runsDir,
+    runId,
+    auditTypedText: config.executor.auditTypedText,
+    clock,
+  });
+  const loop = createControllerLoop({
+    goal,
+    perceive: boundaries.perceive,
+    decide: boundaries.decide,
+    executor,
+    audit,
+    clock,
+    auditTypedText: config.executor.auditTypedText,
+    limits: {
+      maxSteps: options.maxSteps ?? config.loop.maxSteps,
+      maxConsecutiveRefusals: config.loop.maxConsecutiveRefusals,
+    },
+  });
+  const result = await loop.run();
+  const output = {
+    ...result,
+    auditPath: audit.path,
+    auditDir: runsDir,
+    traceId: null,
+    live: true,
+  };
+  if (options.json) log(JSON.stringify(output, null, 2));
+  else log(formatRunTable(result, audit.path));
+  return output;
+}
+
+/**
+ * run subcommand: the controller loop over one goal. Without --live it replays
+ * a trace offline through the fixture transport, a dry-run sender and an audit
+ * file under --runs-dir (a fresh temp dir by default). With --live the same
+ * loop runs over the macOS adapters, the routed decision client and the live
+ * sender, behind the live.enabled gate and the helper permission preflights.
+ */
+export async function runLoop(
+  argv,
+  {
+    env = process.env,
+    log = console.log,
+    configPath,
+    run = null,
+    capture = null,
+    ax = null,
+    input = null,
+    runOcr = null,
+    perceive = null,
+    decide = null,
+    sender = null,
+    fetchImpl = null,
+    baseDir = CONTROLLER_DIR,
+    clock = null,
+    runId = null,
+  } = {},
+) {
+  const options = parseRunArgs(argv);
+  const config = loadConfig({ env, configPath }).config;
+  const deps = {
+    env,
+    log,
+    run,
+    capture,
+    ax,
+    input,
+    runOcr,
+    perceive,
+    decide,
+    sender,
+    fetchImpl,
+    baseDir,
+    clock,
+    runId,
+  };
+  if (options.live) {
+    const disabled = liveDisabled(config, options.enable);
+    if (disabled) {
+      log(JSON.stringify(disabled, null, 2));
+      return disabled;
+    }
+    return runLiveLoop(options, config, deps);
+  }
+  return runFixtureLoop(options, config, deps);
+}
+
 /** executor subcommand: dry-run preview of one decision as an action intent. */
 export function runExecutorPlan(argv, { log = console.log } = {}) {
   let rawDecision = null;
@@ -1780,6 +2155,11 @@ async function main(argv = process.argv.slice(2)) {
   }
   if (cmd === "replay") {
     runReplay(rest);
+    return;
+  }
+  if (cmd === "run") {
+    const result = await runLoop(rest);
+    if (result && result.refused === true) process.exitCode = 1;
     return;
   }
   if (cmd === "live") {

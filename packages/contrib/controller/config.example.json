@@ -91,6 +91,10 @@
     ],
     "dryRunSender": true
   },
+  "loop": {
+    "maxSteps": 20,
+    "maxConsecutiveRefusals": 2
+  },
   "live": {
     "enabled": false,
     "captureMaxEdge": 1280,

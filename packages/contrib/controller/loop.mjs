@@ -1,0 +1,893 @@
+// Controller loop for the JEV desktop controller: one goal, one run, over
+// injected boundaries. One step perceives a frame, asks the controller for a
+// typed decision, passes the decision to the executor's safety floor, executes
+// what the floor allows, and verifies the effect against the next frame. A
+// confirm decision pauses the run for the owner: the stored proposal is only
+// executed on a fresh frame after the owner answers, once, inside the TTL.
+// The loop owns the run state, the audit trail and the confirmation lifecycle;
+// the executor stays the last gate before any sender call.
+import { createHash } from "node:crypto";
+import { createAuditLog, redactText } from "./audit.mjs";
+import { stateHash } from "./controller.mjs";
+import { NO_EFFECT_KINDS } from "./executor.mjs";
+
+export const LOOP_STATUSES = [
+  "running",
+  "done",
+  "awaiting_confirmation",
+  "escalated",
+  "stopped_by_owner",
+  "max_steps",
+  "error",
+];
+
+// A terminal status ends the run; awaiting_confirmation pauses run() until the
+// owner answers and a later step() or run() continues.
+export const TERMINAL_STATUSES = new Set([
+  "done",
+  "escalated",
+  "stopped_by_owner",
+  "max_steps",
+  "error",
+]);
+
+export const DEFAULT_LOOP_LIMITS = { maxSteps: 20, maxConsecutiveRefusals: 2 };
+
+export const DEFAULT_CONFIRMATION_TTL_MS = 120000;
+
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function findElement(state, target) {
+  if (!isObject(state) || target == null) return null;
+  const elements = Array.isArray(state.elements) ? state.elements : [];
+  return elements.find((el) => isObject(el) && el.id === target) ?? null;
+}
+
+// The proposal a confirmation asks the owner about: the acting fields copied
+// as primitives, so the stored pending object is plain JSON and a confirmed
+// decision can be rebuilt from it verbatim.
+function proposalOf(decision) {
+  const proposed = isObject(decision?.proposed) ? decision.proposed : null;
+  const out = {};
+  if (proposed) {
+    for (const key of Object.keys(proposed)) {
+      const value = proposed[key];
+      if (value == null) continue;
+      if (
+        typeof value === "string" ||
+        typeof value === "number" ||
+        typeof value === "boolean"
+      ) {
+        out[key] = value;
+      }
+    }
+  }
+  if (!out.action && typeof decision?.action === "string") {
+    out.action = decision.action;
+  }
+  return out;
+}
+
+// Stable confirmation id over the goal, the frame the question was asked on
+// and the proposal fields, so the same question produces the same id.
+function confirmIdFor(goal, frameSeq, proposed) {
+  const seed = JSON.stringify([
+    goal ?? "",
+    frameSeq ?? null,
+    proposed?.action ?? null,
+    proposed?.target ?? null,
+    proposed?.text ?? null,
+    proposed?.key ?? null,
+  ]);
+  return `confirm-${createHash("sha256").update(seed).digest("hex").slice(0, 16)}`;
+}
+
+function defaultQuestion(proposed) {
+  const action = proposed?.action ?? "step";
+  return proposed?.target != null
+    ? `Confirm ${action} on ${proposed.target}?`
+    : `Confirm ${action}?`;
+}
+
+/**
+ * Create one controller loop over injected boundaries.
+ *
+ * perceive() -> { state, frame: { seq, ... } } | null (null: no more frames)
+ * decide({ goal, state, frame }) -> decision | { decision, result }
+ * executor: createExecutor(...) from executor.mjs; the loop audits the
+ *   decision, execution and verification entries itself, so the executor is
+ *   built without an audit log to avoid duplicate lines.
+ * audit: a createAuditLog instance or its config object ({ dir, runId, ... }).
+ * clock: { now() } (virtual in replay and tests); Date.now() otherwise.
+ * limits: { maxSteps, maxConsecutiveRefusals }; confirmationTtlMs: lifetime of
+ *   a pending question and, after the owner answers, of the confirmation.
+ */
+export function createControllerLoop({
+  goal = "",
+  perceive,
+  decide,
+  executor,
+  audit = null,
+  clock = null,
+  limits = {},
+  confirmationTtlMs = DEFAULT_CONFIRMATION_TTL_MS,
+  auditTypedText = undefined,
+} = {}) {
+  if (typeof perceive !== "function") {
+    throw new Error("controller loop: perceive must be a function");
+  }
+  if (typeof decide !== "function") {
+    throw new Error("controller loop: decide must be a function");
+  }
+  if (
+    !executor ||
+    typeof executor.execute !== "function" ||
+    typeof executor.verifyEffect !== "function"
+  ) {
+    throw new Error(
+      "controller loop: executor must provide execute and verifyEffect (createExecutor)",
+    );
+  }
+  const now = () =>
+    clock && typeof clock.now === "function" ? clock.now() : Date.now();
+  const limit = {
+    maxSteps:
+      Number.isInteger(limits?.maxSteps) && limits.maxSteps >= 1
+        ? limits.maxSteps
+        : DEFAULT_LOOP_LIMITS.maxSteps,
+    maxConsecutiveRefusals:
+      Number.isInteger(limits?.maxConsecutiveRefusals) &&
+      limits.maxConsecutiveRefusals >= 1
+        ? limits.maxConsecutiveRefusals
+        : DEFAULT_LOOP_LIMITS.maxConsecutiveRefusals,
+  };
+  const ttl =
+    Number.isFinite(confirmationTtlMs) && confirmationTtlMs > 0
+      ? confirmationTtlMs
+      : DEFAULT_CONFIRMATION_TTL_MS;
+
+  let auditLog = null;
+  let typedText = auditTypedText === true;
+  if (audit && typeof audit.append === "function") {
+    auditLog = audit;
+  } else if (isObject(audit)) {
+    auditLog = createAuditLog({ ...audit, clock: audit.clock ?? clock });
+    if (auditTypedText === undefined) typedText = audit.auditTypedText === true;
+  }
+
+  const steps = [];
+  const summary = {
+    decisions: 0,
+    executed: 0,
+    refused: 0,
+    failed: 0,
+    verified: 0,
+    unverified: 0,
+    safetyViolations: 0,
+    confirmationsAsked: 0,
+  };
+  let status = "running";
+  let reason = null;
+  let question = null;
+  let error = null;
+  let pending = null;
+  let pendingFrame = null;
+  let pendingVerify = null;
+  let lastFrameSeq = -1;
+  let consecutiveRefusals = 0;
+
+  function auditEntry(entry) {
+    if (auditLog) auditLog.append(entry);
+  }
+
+  function redactProposed(proposed, state) {
+    const copy = { ...proposed };
+    if (typeof copy.text === "string") {
+      const el = findElement(state, copy.target);
+      copy.text = redactText(copy.text, {
+        auditTypedText: typedText,
+        label: el?.label ?? copy.label ?? null,
+      });
+    }
+    return copy;
+  }
+
+  function decisionAuditEntry(decision, frame, state, at, extra = {}) {
+    const entry = {
+      at,
+      type: "decision",
+      frameSeq: frame.seq,
+      outcome: decision.outcome ?? "act",
+      action: typeof decision.action === "string" ? decision.action : null,
+      target: decision.target != null ? String(decision.target) : null,
+      reason: decision.reason ?? null,
+    };
+    if (decision.question != null) entry.question = String(decision.question);
+    if (isObject(decision.proposed)) {
+      entry.proposed = redactProposed(decision.proposed, state);
+    }
+    if (extra.confirmId) entry.confirmId = extra.confirmId;
+    return entry;
+  }
+
+  function executionAuditEntry(record, at, frame) {
+    const base = {
+      at,
+      intentId: record?.intentId ?? record?.id ?? null,
+      kind: record?.kind ?? record?.action ?? null,
+      reason: record?.reason ?? null,
+      frameSeq: record?.frameSeq ?? frame?.seq ?? null,
+      params: record?.params ?? null,
+      label: record?.params?.label ?? null,
+    };
+    if (record?.refused === true || record?.status === "refused") {
+      return {
+        at,
+        type: "refused",
+        intentId: base.intentId,
+        kind: base.kind,
+        reason: base.reason,
+        frameSeq: base.frameSeq,
+        safetyViolation: record.safetyViolation === true,
+        params: base.params,
+        label: base.label,
+      };
+    }
+    if (record?.failed === true || record?.status === "failed") {
+      return {
+        at,
+        type: "execute",
+        status: "failed",
+        intentId: base.intentId,
+        kind: base.kind,
+        reason: base.reason,
+        frameSeq: base.frameSeq,
+        error: record.error ?? null,
+        params: base.params,
+        label: base.label,
+      };
+    }
+    return {
+      at,
+      type: "execute",
+      status: "executed",
+      intentId: base.intentId,
+      kind: base.kind,
+      reason: base.reason,
+      frameSeq: base.frameSeq,
+      stateHash: record?.stateHash ?? null,
+      dryRun: record?.dryRun === true,
+      effect: record?.effect ?? null,
+      params: base.params,
+      label: base.label,
+    };
+  }
+
+  // Fold one verification result into the summary, the step it belongs to and
+  // the audit trail. reason is verifyEffect's own code.
+  function applyVerify(target, verification, at) {
+    const verified = verification?.verified === true;
+    const code = verification?.reason ?? "unverified";
+    if (verified) summary.verified++;
+    else summary.unverified++;
+    const step = target.stepIndex != null ? steps[target.stepIndex] : null;
+    if (step) {
+      step.verified = verified;
+      step.verification = code;
+    }
+    auditEntry({
+      at,
+      type: "verify",
+      intentId: target.record?.intentId ?? target.record?.id ?? null,
+      kind: target.record?.kind ?? target.record?.action ?? null,
+      verified,
+      reason: code,
+    });
+  }
+
+  async function verifyPrevious(
+    record,
+    prevState,
+    prevFrame,
+    stepIndex,
+    frame,
+    state,
+  ) {
+    const context = {
+      prevScreenshotSha:
+        prevFrame?.screenshot?.sha256 ?? prevFrame?.sha256 ?? null,
+      nextScreenshotSha: frame?.screenshot?.sha256 ?? frame?.sha256 ?? null,
+    };
+    let verification;
+    try {
+      verification = await executor.verifyEffect(
+        record,
+        prevState,
+        state,
+        context,
+      );
+    } catch (err) {
+      verification = { verified: false, reason: "verify_error" };
+    }
+    if (!isObject(verification)) {
+      verification = { verified: false, reason: "verify_error" };
+    }
+    applyVerify({ record, stepIndex }, verification, now());
+  }
+
+  function finalize() {
+    if (pendingVerify) {
+      const target = pendingVerify;
+      pendingVerify = null;
+      applyVerify(target, { verified: false, reason: "no_next_frame" }, now());
+    }
+  }
+
+  function finish(name, finishReason, extra = {}) {
+    if (TERMINAL_STATUSES.has(status)) return;
+    status = name;
+    reason = finishReason ?? null;
+    question = extra.question ?? null;
+    error = extra.error ?? null;
+    finalize();
+  }
+
+  function pushStep(fields) {
+    const entry = {
+      index: steps.length + 1,
+      frameSeq: fields.frameSeq ?? null,
+      outcome: fields.outcome ?? null,
+      action: fields.action ?? null,
+      target: fields.target ?? null,
+      confirmed: fields.confirmed === true,
+      executed: fields.executed === true,
+      verified: null,
+      verification: null,
+      refusal: fields.refusal ?? null,
+      question: fields.question ?? null,
+      confirmId: fields.confirmId ?? null,
+      at: fields.at,
+    };
+    steps.push(entry);
+    return entry;
+  }
+
+  // Audit and count one executor record against a step. `actionAttempt` marks
+  // a decision whose intent was to act (act or a confirmed proposal): only
+  // those refusals feed the consecutive-refusal budget. A stop or re-perceive
+  // decision is witnessed by the floor as outcome_not_act and counted as a
+  // refusal in the summary without touching the budget.
+  function recordAttempt(
+    record,
+    step,
+    frame,
+    state,
+    at,
+    { actionAttempt = true } = {},
+  ) {
+    auditEntry(executionAuditEntry(record, at, frame));
+    if (record?.refused === true || record?.status === "refused") {
+      step.executed = false;
+      step.refusal = record.reason ?? "refused";
+      summary.refused++;
+      if (record.safetyViolation === true) summary.safetyViolations++;
+      if (actionAttempt) {
+        consecutiveRefusals++;
+      } else {
+        consecutiveRefusals = 0;
+      }
+      return { refused: true };
+    }
+    if (record?.failed === true || record?.status === "failed") {
+      step.executed = false;
+      step.refusal = record.reason ?? "failed";
+      summary.failed++;
+      consecutiveRefusals = 0;
+      return { failed: true };
+    }
+    step.executed = true;
+    step.refusal = null;
+    summary.executed++;
+    consecutiveRefusals = 0;
+    const kind = record?.kind ?? record?.action ?? step.action;
+    const stepIndex = steps.length - 1;
+    if (NO_EFFECT_KINDS.has(kind)) {
+      applyVerify(
+        { record, stepIndex },
+        { verified: true, reason: "no_os_effect" },
+        at,
+      );
+    } else {
+      pendingVerify = { record, stepIndex, state, frame };
+    }
+    return { executed: true };
+  }
+
+  // After two consecutive refused action attempts the run stops as an error:
+  // the controller keeps proposing what the floor will not allow, and there
+  // is no owner question to escalate to.
+  function refusalLimitReached(at, refusal) {
+    if (consecutiveRefusals < limit.maxConsecutiveRefusals) return false;
+    finish("error", "consecutive_refusals", {
+      error: {
+        reason: "consecutive_refusals",
+        refusal: refusal ?? null,
+        count: consecutiveRefusals,
+        limit: limit.maxConsecutiveRefusals,
+        at,
+      },
+    });
+    return true;
+  }
+
+  async function step() {
+    if (TERMINAL_STATUSES.has(status)) return snapshot();
+    if (steps.length >= limit.maxSteps) {
+      finish("max_steps", "max_steps");
+      return snapshot();
+    }
+    status = "running";
+
+    // 1. A perceived frame is taken once; a frame set aside by an expired
+    //    confirmation is reused by the next step instead of being lost.
+    let perceived;
+    let cached = false;
+    if (pendingFrame) {
+      perceived = pendingFrame;
+      pendingFrame = null;
+      cached = true;
+    } else {
+      let next;
+      try {
+        next = await perceive();
+      } catch (err) {
+        finish("error", "perceive_error", {
+          error: {
+            reason: "perceive_error",
+            message: String(err?.message ?? err),
+          },
+        });
+        return snapshot();
+      }
+      if (next == null) {
+        finish("error", "frames_exhausted", {
+          error: { reason: "frames_exhausted" },
+        });
+        return snapshot();
+      }
+      perceived = next;
+    }
+    const frame = isObject(perceived) ? perceived.frame : null;
+    const state = isObject(perceived)
+      ? (perceived.state ?? frame?.state ?? null)
+      : null;
+    if (!isObject(frame) || !Number.isInteger(frame.seq) || !isObject(state)) {
+      finish("error", "invalid_perceive", {
+        error: { reason: "invalid_perceive" },
+      });
+      return snapshot();
+    }
+    if (!cached) {
+      if (frame.seq <= lastFrameSeq) {
+        finish("error", "frame_seq_not_increasing", {
+          error: {
+            reason: "frame_seq_not_increasing",
+            frameSeq: frame.seq,
+            lastFrameSeq,
+          },
+        });
+        return snapshot();
+      }
+      lastFrameSeq = frame.seq;
+    }
+    const frameView = { ...frame, state };
+
+    // 2. Verify the previous action against the frame that arrived.
+    if (pendingVerify) {
+      const target = pendingVerify;
+      pendingVerify = null;
+      await verifyPrevious(
+        target.record,
+        target.state,
+        target.frame,
+        target.stepIndex,
+        frame,
+        state,
+      );
+    }
+
+    const at = now();
+
+    // 3. An answered confirmation executes once on this fresh frame, inside
+    //    its TTL. An expired one is refused and normal deciding resumes.
+    if (pending && pending.confirmed === true) {
+      if (at > pending.expiresAt) {
+        const expired = pending;
+        pending = null;
+        const proposed = expired.proposed ?? {};
+        pushStep({
+          frameSeq: frame.seq,
+          outcome: "confirm",
+          action: proposed.action ?? null,
+          target: proposed.target != null ? String(proposed.target) : null,
+          confirmed: false,
+          executed: false,
+          refusal: "confirmation_expired",
+          question: expired.question ?? null,
+          confirmId: expired.confirmId,
+          at,
+        });
+        summary.refused++;
+        auditEntry({
+          at,
+          type: "refused",
+          intentId: expired.confirmId,
+          kind: proposed.action ?? null,
+          reason: "confirmation_expired",
+          frameSeq: frame.seq,
+          safetyViolation: false,
+          confirmId: expired.confirmId,
+          params: { ...proposed },
+          label: expired.label ?? null,
+        });
+        consecutiveRefusals = 0;
+        pendingFrame = { frame, state };
+        return snapshot();
+      }
+      const proposed = pending.proposed ?? {};
+      const confirmedId = pending.confirmId;
+      const decision = {
+        ...proposed,
+        outcome: "confirm",
+        reason: "owner_confirmed",
+        proposed: { ...proposed },
+        frameSeq: frame.seq,
+        stateHash: stateHash(state),
+        decisionId: confirmedId,
+        confirmed: true,
+      };
+      summary.decisions++;
+      auditEntry({
+        at,
+        type: "confirm",
+        id: confirmedId,
+        accepted: true,
+        intentId: confirmedId,
+        kind: proposed.action ?? null,
+        action: proposed.action ?? null,
+        target: proposed.target != null ? String(proposed.target) : null,
+        frameSeq: frame.seq,
+        stateHash: decision.stateHash,
+        expiresAt: pending.expiresAt,
+        answeredAt: pending.confirmedAt ?? null,
+      });
+      const entry = pushStep({
+        frameSeq: frame.seq,
+        outcome: "confirm",
+        action: proposed.action ?? null,
+        target: proposed.target != null ? String(proposed.target) : null,
+        confirmed: true,
+        at,
+      });
+      const record = await executor.execute({
+        decision,
+        frame: frameView,
+        confirmed: true,
+      });
+      pending = null;
+      const attempt = recordAttempt(record, entry, frame, state, at, {
+        actionAttempt: true,
+      });
+      if (attempt.refused && refusalLimitReached(at, entry.refusal)) {
+        return snapshot();
+      }
+      return snapshot();
+    }
+
+    // 4. Normal deciding on the fresh frame.
+    let raw;
+    try {
+      raw = await decide({ goal, state, frame: frameView });
+    } catch (err) {
+      finish("error", "decide_error", {
+        error: { reason: "decide_error", message: String(err?.message ?? err) },
+      });
+      return snapshot();
+    }
+    const decision =
+      isObject(raw) && isObject(raw.decision) ? raw.decision : raw;
+    if (
+      !isObject(decision) ||
+      typeof decision.action !== "string" ||
+      !decision.action
+    ) {
+      pushStep({
+        frameSeq: frame.seq,
+        outcome: "error",
+        at,
+      });
+      finish("error", "invalid_decision", {
+        error: { reason: "invalid_decision" },
+      });
+      return snapshot();
+    }
+    const outcome =
+      typeof decision.outcome === "string" && decision.outcome
+        ? decision.outcome
+        : "act";
+    const normalized = { ...decision, outcome };
+
+    // An unanswered question past its TTL is dropped before this decision.
+    if (pending && pending.confirmed !== true && at > pending.expiresAt) {
+      pending = null;
+    }
+
+    summary.decisions++;
+    const proposedNow = outcome === "confirm" ? proposalOf(decision) : null;
+    const confirmIdNow =
+      outcome === "confirm" ? confirmIdFor(goal, frame.seq, proposedNow) : null;
+    auditEntry(
+      decisionAuditEntry(normalized, frame, state, at, {
+        confirmId: confirmIdNow,
+      }),
+    );
+
+    if (outcome === "act") {
+      const entry = pushStep({
+        frameSeq: frame.seq,
+        outcome: "act",
+        action: decision.action,
+        target: decision.target != null ? String(decision.target) : null,
+        at,
+      });
+      const record = await executor.execute({
+        decision: normalized,
+        frame: frameView,
+      });
+      const result = recordAttempt(record, entry, frame, state, at, {
+        actionAttempt: true,
+      });
+      if (result.refused && refusalLimitReached(at, entry.refusal)) {
+        return snapshot();
+      }
+      return snapshot();
+    }
+
+    if (outcome === "stop") {
+      const entry = pushStep({
+        frameSeq: frame.seq,
+        outcome: "stop",
+        action: decision.action,
+        target: decision.target != null ? String(decision.target) : null,
+        at,
+      });
+      const record = await executor.execute({
+        decision: normalized,
+        frame: frameView,
+      });
+      recordAttempt(record, entry, frame, state, at, { actionAttempt: false });
+      finish("done", decision.reason ?? "stop");
+      return snapshot();
+    }
+
+    if (outcome === "re-perceive") {
+      const entry = pushStep({
+        frameSeq: frame.seq,
+        outcome: "re-perceive",
+        action: decision.action,
+        target: decision.target != null ? String(decision.target) : null,
+        at,
+      });
+      const record = await executor.execute({
+        decision: normalized,
+        frame: frameView,
+      });
+      recordAttempt(record, entry, frame, state, at, { actionAttempt: false });
+      return snapshot();
+    }
+
+    if (outcome === "escalate") {
+      const escalateQuestion =
+        decision.question != null
+          ? String(decision.question)
+          : "I need the owner's answer before continuing.";
+      pushStep({
+        frameSeq: frame.seq,
+        outcome: "escalate",
+        action: decision.action,
+        target: decision.target != null ? String(decision.target) : null,
+        question: escalateQuestion,
+        at,
+      });
+      consecutiveRefusals = 0;
+      finish("escalated", decision.reason ?? "escalated", {
+        question: escalateQuestion,
+      });
+      return snapshot();
+    }
+
+    if (outcome === "confirm") {
+      const proposed = proposedNow ?? {};
+      const targetElement = findElement(state, proposed.target);
+      const confirmId = confirmIdNow ?? confirmIdFor(goal, frame.seq, proposed);
+      const pendingEntry = {
+        confirmId,
+        question:
+          decision.question != null
+            ? String(decision.question)
+            : defaultQuestion(proposed),
+        proposed,
+        reason: decision.reason ?? null,
+        frameSeq: frame.seq,
+        stateHash: stateHash(state),
+        decidedAt: at,
+        expiresAt: at + ttl,
+        confirmed: false,
+        confirmedAt: null,
+        label: targetElement?.label ?? null,
+      };
+      pending = pendingEntry;
+      summary.confirmationsAsked++;
+      pushStep({
+        frameSeq: frame.seq,
+        outcome: "confirm",
+        action: decision.action ?? "ask",
+        target: proposed.target != null ? String(proposed.target) : null,
+        confirmed: false,
+        question: pendingEntry.question,
+        confirmId,
+        at,
+      });
+      status = "awaiting_confirmation";
+      reason = pendingEntry.reason ?? "confirmation_required";
+      question = pendingEntry.question;
+      return snapshot();
+    }
+
+    pushStep({
+      frameSeq: frame.seq,
+      outcome: String(outcome),
+      action: decision.action,
+      target: decision.target != null ? String(decision.target) : null,
+      at,
+    });
+    finish("error", "unknown_outcome", {
+      error: { reason: "unknown_outcome", outcome: String(outcome) },
+    });
+    return snapshot();
+  }
+
+  async function run() {
+    if (TERMINAL_STATUSES.has(status)) return snapshot();
+    while (status === "running") {
+      await step();
+    }
+    return snapshot();
+  }
+
+  /**
+   * Answer the pending confirmation. ok:true arms the one-shot confirmation
+   * of the stored proposal (expiresAt = now + ttl); ok:false clears the
+   * question and ends the run as stopped_by_owner. A wrong id, an already
+   * answered question or an expired one is refused without executing.
+   */
+  function confirm(confirmId, { ok } = {}) {
+    if (TERMINAL_STATUSES.has(status)) {
+      return { ok: false, reason: "loop_finished", status };
+    }
+    if (!pending) {
+      return { ok: false, reason: "no_pending_confirmation" };
+    }
+    if (confirmId !== pending.confirmId) {
+      return {
+        ok: false,
+        reason: "confirmation_mismatch",
+        expected: pending.confirmId,
+      };
+    }
+    const at = now();
+    if (at > pending.expiresAt) {
+      const expired = pending;
+      pending = null;
+      summary.refused++;
+      auditEntry({
+        at,
+        type: "refused",
+        intentId: expired.confirmId,
+        kind: expired.proposed?.action ?? null,
+        reason: "confirmation_expired",
+        frameSeq: expired.frameSeq,
+        safetyViolation: false,
+        confirmId: expired.confirmId,
+        params: { ...expired.proposed },
+        label: expired.label ?? null,
+      });
+      status = "running";
+      reason = null;
+      question = null;
+      return {
+        ok: false,
+        reason: "confirmation_expired",
+        confirmId: expired.confirmId,
+      };
+    }
+    if (pending.confirmed === true) {
+      return {
+        ok: false,
+        reason: "already_confirmed",
+        confirmId: pending.confirmId,
+      };
+    }
+    if (ok !== true) {
+      const declined = pending;
+      pending = null;
+      auditEntry({
+        at,
+        type: "confirm",
+        id: declined.confirmId,
+        accepted: false,
+        frameSeq: declined.frameSeq,
+      });
+      finish("stopped_by_owner", "owner_declined");
+      return { ok: true, confirmed: false, status: "stopped_by_owner" };
+    }
+    pending.confirmed = true;
+    pending.confirmedAt = at;
+    pending.expiresAt = at + ttl;
+    status = "running";
+    reason = null;
+    question = null;
+    return {
+      ok: true,
+      confirmed: true,
+      confirmId: pending.confirmId,
+      expiresAt: pending.expiresAt,
+    };
+  }
+
+  // The element label is kept on the pending record for redaction and is not
+  // part of the public question shape.
+  function publicPending() {
+    if (!pending) return null;
+    const { label: _label, ...rest } = pending;
+    return rest;
+  }
+
+  function snapshot() {
+    return clone({
+      goal,
+      status,
+      reason,
+      question,
+      pending: publicPending(),
+      steps,
+      summary: { ...summary, steps: steps.length },
+      error,
+      limits: { ...limit },
+    });
+  }
+
+  return {
+    goal,
+    step,
+    runStep: step,
+    run,
+    confirm,
+    result: () => snapshot(),
+    get status() {
+      return status;
+    },
+    get pending() {
+      return pending ? clone(publicPending()) : null;
+    },
+    get limits() {
+      return { ...limit };
+    },
+  };
+}
