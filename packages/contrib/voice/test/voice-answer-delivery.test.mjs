@@ -26,7 +26,9 @@ const SECOND_CALLER_TEXT = "Бри, который час?";
 const SECOND_ANSWER_TEXT = "Сейчас полдень.";
 const CHECKING_TEXT = "Проверяю у Braid.";
 
-/** 0.2 s lead-in silence, then one 0.45 s tone and 0.9 s silence. */
+/**
+ * 0.2 s lead-in silence, then one 0.45 s tone and 0.9 s silence.
+ */
 function makeTurnInput(file) {
   const rate = 24000;
   const silence = (s) => Buffer.alloc(Math.round(rate * 2 * s));
@@ -36,6 +38,31 @@ function makeTurnInput(file) {
     return buf;
   };
   writeFileSync(file, Buffer.concat([silence(0.2), tone(0.45), silence(0.9)]));
+}
+
+/**
+ * One 0.45 s turn that commits, then a 1.2 s gap and a 0.15 s turn too short
+ * to commit: the second turn opens, clears as too short, and leaves a window
+ * of silence afterwards.
+ */
+function makeShortSecondTurnInput(file) {
+  const rate = 24000;
+  const silence = (s) => Buffer.alloc(Math.round(rate * 2 * s));
+  const tone = (s) => {
+    const buf = Buffer.alloc(Math.round(rate * 2 * s));
+    for (let i = 0; i < buf.length / 2; i++) buf.writeInt16LE(4000, i * 2);
+    return buf;
+  };
+  writeFileSync(
+    file,
+    Buffer.concat([
+      silence(0.2),
+      tone(0.45),
+      silence(1.2),
+      tone(0.15),
+      silence(0.9),
+    ]),
+  );
 }
 
 /** The same single tone twice, separated by enough silence for a commit. */
@@ -65,17 +92,24 @@ function makeTwoTurnInput(file) {
  * emits the promise line without any call. The mock answers every system
  * message item with conversation.item.added and .done, as the live server
  * does, and continues after a function_call_output with a new response.
+ * `fillerAfterRelease` delivers a server filler response.created after the
+ * tool result release and its zero-token response.done later;
+ * `systemConfirmDelayMs` delays the confirmation of a system message item.
  */
 async function startHarness({
   mode,
   continuationText = ANSWER_TEXT,
   relayText = ANSWER_TEXT,
   twoTurns = false,
+  shortSecondTurn = false,
   ignoreWhileToolPending = false,
+  fillerAfterRelease = false,
+  systemConfirmDelayMs = 0,
 } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "voice-answer-delivery-"));
   const inputFile = join(tmp, "input.raw");
-  if (twoTurns) makeTwoTurnInput(inputFile);
+  if (shortSecondTurn) makeShortSecondTurnInput(inputFile);
+  else if (twoTurns) makeTwoTurnInput(inputFile);
   else makeTurnInput(inputFile);
   const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
   await new Promise((resolve) => wss.once("listening", resolve));
@@ -252,6 +286,36 @@ async function startHarness({
         const item = event.item ?? {};
         if (item.type === "function_call_output") {
           if (item.call_id === "call_ask_1") toolResultPending = false;
+          if (fillerAfterRelease) {
+            // A server filler response created while the tool result was
+            // pending, delivered after the release: its response.created
+            // arrives before the continuation and its zero-token response.done
+            // finishes after it.
+            const fillId = "resp_fill_1";
+            sendOn(s, { type: "response.created", response: { id: fillId } });
+            sendOn(s, {
+              type: "response.output_audio.delta",
+              response_id: fillId,
+              delta: Buffer.alloc(960).toString("base64"),
+            });
+            sendSpoken(s, fillId, "Спасибо за терпение, всё ещё обрабатываю.");
+            setTimeout(() => {
+              sendOn(s, {
+                type: "response.done",
+                response: {
+                  id: fillId,
+                  status: "completed",
+                  output: [{ type: "message" }],
+                  usage: {
+                    total_tokens: 0,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                  },
+                },
+              });
+              order.push("filler_response_done");
+            }, 1500).unref?.();
+          }
           sendItemDone(s, {
             type: "function_call_output",
             call_id: item.call_id,
@@ -259,12 +323,17 @@ async function startHarness({
           });
           setTimeout(() => startContinuation(s), 60).unref?.();
         } else if (item.type === "message" && item.role === "system") {
-          order.push("system_item_confirmed");
-          sendItemDone(s, {
-            type: "message",
-            role: "system",
-            content: item.content,
-          });
+          const confirm = () => {
+            order.push("system_item_confirmed");
+            sendItemDone(s, {
+              type: "message",
+              role: "system",
+              content: item.content,
+            });
+          };
+          if (systemConfirmDelayMs > 0)
+            setTimeout(confirm, systemConfirmDelayMs).unref?.();
+          else confirm();
         } else if (item.type === "message") {
           sendItemDone(s, {
             type: "message",
@@ -666,5 +735,322 @@ test("two caller turns answered normally each request one response and none is d
     assert.equal(h.asks().length, 0, "no ask for plain answers");
   } finally {
     await h.close();
+  }
+});
+
+test("a filler response delivered after the release does not take the held-relay mark", async () => {
+  const h = await startHarness({ mode: "tool-ask", fillerAfterRelease: true });
+  try {
+    await h.waitFor(
+      () => h.asks().some((m) => m.id === "call_ask_1"),
+      "the ask forwarded for the tool call",
+    );
+    h.sendParent({ type: "answer", id: "call_ask_1", text: ANSWER_TEXT });
+    await h.waitFor(
+      () =>
+        / reply_priority_release /.test(h.readLog()) &&
+        / response_done .*"response_id":"resp_fill_1"/.test(h.readLog()),
+      "the reply hold release and the filler finishing",
+    );
+    const lines = h.readLog().split("\n");
+    const indexOf = (re) => lines.findIndex((line) => re.test(line));
+    const continuationDone = indexOf(
+      / response_done .*"response_id":"resp_cont_1"/,
+    );
+    const releasedAt = indexOf(/ reply_priority_release /);
+    const fillerDone = indexOf(/ response_done .*"response_id":"resp_fill_1"/);
+    assert.ok(continuationDone >= 0, "the continuation finished");
+    assert.ok(releasedAt >= 0, "the reply hold was released");
+    assert.ok(fillerDone >= 0, "the filler finished");
+    assert.ok(
+      continuationDone < releasedAt,
+      "the reply hold was released after the continuation, not before it",
+    );
+    assert.ok(
+      releasedAt < fillerDone,
+      "the reply hold was released before the late filler finished",
+    );
+    assert.equal(
+      /held_relay_matched .*"response_id":"resp_fill_1"/.test(h.readLog()),
+      false,
+      "the zero-token filler is not matched as the continuation",
+    );
+    assert.match(
+      h.readLog(),
+      /held_relay_matched\s+\{"response_id":"resp_cont_1"\}/,
+      "the continuation is matched to the released tool result",
+    );
+    await sleep(150);
+    assert.equal(h.asks().length, 1, "no second ask after the answer");
+    assert.equal(h.logLines("promise_without_call").length, 0);
+    assert.equal(h.logLines("fallback_ask").length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("a follow-up queued while the caller speaks starts once the turn clears", async () => {
+  const h = await startHarness({
+    mode: "plain",
+    shortSecondTurn: true,
+    systemConfirmDelayMs: 500,
+  });
+  try {
+    await h.waitFor(
+      () => h.logLines("response_done").length >= 1,
+      "the first turn's answer",
+    );
+    assert.equal(h.logLines("followup_requested").length, 0);
+    h.sendParent({ type: "notice", id: "call_note_1" });
+    await h.waitFor(
+      () => h.logLines("turn_start").length >= 2,
+      "the short second turn to open",
+    );
+    await h.waitFor(
+      () => h.order.includes("system_item_confirmed"),
+      "the status item confirmed while the caller is speaking",
+    );
+    assert.equal(
+      h.logLines("followup_requested").length,
+      0,
+      "no follow-up response while the caller is speaking",
+    );
+    await h.waitFor(
+      () => h.logLines("turn_cleared").length >= 1,
+      "the short turn to clear",
+    );
+    // The clear itself starts the follow-up; the relay item grace timer is
+    // 1.5 s away, so a follow-up that waited for it would miss this window.
+    await h.waitFor(
+      () => h.logLines("followup_requested").length >= 1,
+      "the follow-up requested right after the turn cleared",
+      400,
+    );
+    const creates = h.serverSeen.filter(
+      (e) => e.type === "response.create" && e.response?.instructions,
+    );
+    assert.match(
+      creates[creates.length - 1].response.instructions,
+      /still working on the answer/,
+    );
+    await sleep(150);
+    assert.equal(
+      h.logLines("turn_response_requested").length,
+      1,
+      "only the committed caller turn requested a reply",
+    );
+  } finally {
+    await h.close();
+  }
+});
+
+test("an ask_braid call is mapped to its turn item when the caller transcript lands after it", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "voice-late-transcript-"));
+  const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+  await new Promise((resolve) => wss.once("listening", resolve));
+  const port = wss.address().port;
+  const sockets = [];
+  const serverSeen = [];
+  wss.on("connection", (s) => {
+    sockets.push(s);
+    const send = (event) => s.send(JSON.stringify(event));
+    s.on("message", (raw) => {
+      const event = JSON.parse(raw.toString());
+      serverSeen.push(event);
+      if (event.type === "session.update") {
+        send({ type: "session.created", session: { id: "s_late" } });
+        send({
+          type: "session.updated",
+          session: {
+            tools: [],
+            fish: {},
+            audio: {
+              input: {
+                turn_detection: event.session.audio.input.turn_detection,
+                transcription: {},
+              },
+            },
+          },
+        });
+      } else if (event.type === "conversation.item.create") {
+        const item = event.item ?? {};
+        if (item.type === "function_call_output") {
+          const itemId = `item_out_${item.call_id}`;
+          send({
+            type: "conversation.item.added",
+            item: {
+              id: itemId,
+              type: "function_call_output",
+              call_id: item.call_id,
+              output: item.output,
+            },
+          });
+          send({
+            type: "conversation.item.done",
+            item: {
+              id: itemId,
+              type: "function_call_output",
+              call_id: item.call_id,
+              output: item.output,
+            },
+          });
+          const rid = "resp_cont_late";
+          send({ type: "response.created", response: { id: rid } });
+          send({
+            type: "response.output_audio.delta",
+            response_id: rid,
+            delta: Buffer.alloc(960).toString("base64"),
+          });
+          send({
+            type: "response.output_audio_transcript.done",
+            response_id: rid,
+            transcript: ANSWER_TEXT,
+          });
+          send({
+            type: "response.done",
+            response: {
+              id: rid,
+              status: "completed",
+              output: [{ type: "message" }],
+              usage: { total_tokens: 900 },
+            },
+          });
+        }
+      }
+    });
+  });
+  const logFile = join(tmp, "fish-voice.log");
+  const child = spawn(process.execPath, [CLIENT], {
+    env: {
+      ...process.env,
+      HOME: tmp,
+      FISH_VOICE_DIR: tmp,
+      FISH_VOICE_URL: `ws://127.0.0.1:${port}/v1/realtime?model=realtime-1-mini`,
+      FISH_API_KEY: "test-key",
+      FISH_VOICE_LOG: logFile,
+      FISH_VOICE_TRANSCRIPT: join(tmp, "transcript.jsonl"),
+      FISH_VOICE_NO_AUDIO: "1",
+      FISH_VOICE_UI: "off",
+      FISH_VOICE_TURN_MODE: "auto",
+      FISH_VOICE_SPK: "0",
+      FISH_VOICE_ADDRESSEE: "off",
+      FISH_VOICE_SYSTEMONE: "off",
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const ipc = [];
+  let stdoutBuf = "";
+  child.stdout.on("data", (d) => {
+    stdoutBuf += d.toString();
+    let idx;
+    while ((idx = stdoutBuf.indexOf("\n")) >= 0) {
+      const line = stdoutBuf.slice(0, idx);
+      stdoutBuf = stdoutBuf.slice(idx + 1);
+      try {
+        const msg = JSON.parse(line);
+        if (msg && typeof msg.type === "string") ipc.push(msg);
+      } catch {}
+    }
+  });
+  const readLog = () => {
+    try {
+      return readFileSync(logFile, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  async function waitFor(fn, what, timeoutMs = 8000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (fn()) return;
+      await sleep(25);
+    }
+    throw new Error(`timeout waiting for ${what}\nlog:\n${readLog()}`);
+  }
+  try {
+    await waitFor(() => readLog().includes("session_updated"), "session ready");
+    const sock = sockets[0];
+    const send = (event) => sock.send(JSON.stringify(event));
+    send({ type: "input_audio_buffer.committed", item_id: "item_turn_a" });
+    send({ type: "response.created", response: { id: "resp_turn_a" } });
+    send({
+      type: "response.output_audio.delta",
+      response_id: "resp_turn_a",
+      delta: Buffer.alloc(960).toString("base64"),
+    });
+    send({
+      type: "response.function_call_arguments.done",
+      response_id: "resp_turn_a",
+      call_id: "call_late",
+      name: "ask_braid",
+      arguments: JSON.stringify({ request: ASK_REQUEST }),
+    });
+    send({
+      type: "response.done",
+      response: {
+        id: "resp_turn_a",
+        status: "completed",
+        output: [
+          { type: "message" },
+          { type: "function_call", name: "ask_braid", call_id: "call_late" },
+        ],
+      },
+    });
+    await waitFor(
+      () => ipc.some((m) => m.type === "ask" && m.id === "call_late"),
+      "the ask forwarded for the tool call",
+    );
+    // The caller transcript lands after the function call, the live automatic
+    // VAD order.
+    send({
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "item_turn_a",
+      transcript: CALLER_TEXT,
+    });
+    child.stdin.write(
+      JSON.stringify({ type: "answer", id: "call_late", text: ANSWER_TEXT }) +
+        "\n",
+    );
+    await waitFor(
+      () => / answer_received /.test(readLog()),
+      "the answer recorded",
+    );
+    const answerLine = readLog()
+      .split("\n")
+      .find((line) => / answer_received /.test(line));
+    const answerData = JSON.parse(answerLine.slice(answerLine.indexOf("{")));
+    assert.equal(
+      answerData.item_id,
+      "item_turn_a",
+      "the answer is tied to the call's own turn item",
+    );
+    await waitFor(
+      () => / response_done .*"response_id":"resp_cont_late"/.test(readLog()),
+      "the continuation finished",
+    );
+    await sleep(200);
+    assert.equal(
+      ipc.filter((m) => m.type === "ask").length,
+      1,
+      "no second ask after the answer",
+    );
+    assert.equal(/ promise_without_call /.test(readLog()), false);
+    assert.equal(/ fallback_ask /.test(readLog()), false);
+    assert.equal(
+      serverSeen.filter((e) => e.type === "response.create").length,
+      0,
+      "automatic VAD sends no turn response.create",
+    );
+  } finally {
+    try {
+      child.kill("SIGKILL");
+    } catch {}
+    for (const s of sockets) {
+      try {
+        s.terminate();
+      } catch {}
+    }
+    wss.close();
+    rmSync(tmp, { recursive: true, force: true });
   }
 });

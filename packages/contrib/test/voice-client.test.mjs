@@ -463,15 +463,29 @@ test("voice client protocol: session update, ask ack, follow-up queue, notice, f
       () => second.events.some((e) => e.type === "session.update"),
       "second session.update",
     );
+    const replayItems = () =>
+      second.events.filter(
+        (e) =>
+          e.type === "conversation.item.create" && e.item?.type === "message",
+      );
+    // The replay frames arrive as separate messages: wait for both replayed
+    // turns instead of reading the list after the first one lands.
     await waitFor(
-      () => second.events.some((e) => e.type === "conversation.item.create"),
-      "transcript replay",
+      () =>
+        replayItems().some(
+          (e) =>
+            e.item.role === "user" &&
+            e.item.content[0].text === "привет, как дела",
+        ) &&
+        replayItems().some(
+          (e) =>
+            e.item.role === "assistant" &&
+            e.item.content[0].text === "Привет! Всё хорошо.",
+        ),
+      "transcript replay items",
       4000,
     );
-    const replay = second.events.filter(
-      (e) =>
-        e.type === "conversation.item.create" && e.item?.type === "message",
-    );
+    const replay = replayItems();
     assert.ok(
       replay.length >= 2,
       `transcript replay items (got ${replay.length})`,

@@ -935,6 +935,9 @@ let pendingPromiseCheck = null;
 // second checking line. A status notice or the hold timeout releases it.
 const heldAskCalls = new Map();
 const ASK_TOOL_HOLD_MS = 8000;
+// A released tool result's continuation answers well within this window; a
+// response created later is not that continuation.
+const HELD_RELAY_WINDOW_MS = 30000;
 // A caller turn committed while an ask_braid tool result is still held: Fish
 // does not start a reply while that tool result is pending, so the turn's
 // response.create waits until the release continuation has finished.
@@ -946,8 +949,13 @@ let pendingFollowup = null;
 let relayItemsAwaitingAdd = 0;
 let relayItemTimer = null;
 const RELAY_ITEM_GRACE_MS = 1500;
-let heldRelayPending = false;
-let heldRelayResponseId = null;
+// A held ask_braid tool result was released with Braid's answer: the response
+// the server starts for that tool result (the continuation) is the one that
+// relays the answer. The mark is the release time rather than a slot for the
+// next response.created, because a server filler response can be delivered
+// after the release; the continuation is recognized at its response.done as a
+// response created at or after the release whose usage is not all zero.
+let heldRelayReleasedAt = 0;
 // The caller turn an answer belongs to: while it is the latest turn, a
 // promise spoken afterwards is a relay, not a promise without a call.
 const askItemById = new Map();
@@ -1513,6 +1521,9 @@ function handleTurnEvent(event) {
         },
   );
   noteUnknownSpeaker(speaker, event.speechMs, event.reason);
+  // The caller stopped speaking without a reply: a follow-up that waited for
+  // the caller to be quiet may start now.
+  flushFollowups();
 }
 
 function deleteRelayItems() {
@@ -1562,7 +1573,11 @@ function handleAnswer(message) {
       },
     });
   }
-  log("answer_received", { call_id: message.id, chars: text.length });
+  log("answer_received", {
+    call_id: message.id,
+    chars: text.length,
+    item_id: askedItemId,
+  });
   observe.emit("answer", { id: message.id, text, latencyMs });
   if (REPLY_PRIORITY) beginReplyHold(message.id);
   // An ask_braid tool call kept its result open for this answer: the tool
@@ -1797,9 +1812,20 @@ function releaseHeldAskCall(callId, reason, text = null) {
   });
   if (!sent) return false;
   // The response the server starts next relays this tool result to the caller.
-  if (text !== null) heldRelayPending = true;
+  if (text !== null) heldRelayReleasedAt = Date.now();
   if (deferredTurnItemId) scheduleDeferredTurnFlush();
   return true;
+}
+
+/** A server holding response (the filler it runs while a tool result is
+ *  pending) ends with every token count zero; an absent usage is not a
+ *  filler. */
+function usageIsZero(usage) {
+  if (!usage || typeof usage !== "object") return false;
+  const counts = Object.values(usage).filter(
+    (value) => typeof value === "number" && Number.isFinite(value),
+  );
+  return counts.length > 0 && counts.every((value) => value === 0);
 }
 
 function clearDeferredTurnTimer() {
@@ -2054,7 +2080,11 @@ function handleFunctionCall(event) {
       sendToolOutput(callId, "No request was provided.");
       return;
     }
-    const itemId = lastCaller?.itemId ?? null;
+    // The turn this call belongs to is the one the emitting response was
+    // started for: in automatic VAD the caller transcript can land after the
+    // function call, so lastCaller is then null or the previous turn.
+    const itemId =
+      responseTurnItem(event.response_id) ?? lastCaller?.itemId ?? null;
     const forward = () => {
       if (
         lastCaller &&
@@ -2416,10 +2446,6 @@ function handleEvent(raw) {
     } else if (rid && currentTraceId) {
       setBounded(traceByResponse, rid, currentTraceId, 500);
     }
-    if (rid && heldRelayPending) {
-      heldRelayPending = false;
-      heldRelayResponseId = rid;
-    }
     if (followupRetryTimer) {
       clearTimeout(followupRetryTimer);
       followupRetryTimer = null;
@@ -2468,8 +2494,8 @@ function handleEvent(raw) {
     const response = event.response ?? {};
     const doneAt = Date.now();
     const id = response.id ?? event.response_id ?? null;
+    const created = id ? (responseT0.get(id) ?? null) : null;
     if (id) {
-      const created = responseT0.get(id) ?? null;
       const firstToken = responseFirstTokenAt.get(id) ?? null;
       const modelTraceId = traceByResponse.get(id) ?? currentTraceId;
       recordTraceSpan(modelTraceId, "model", {
@@ -2523,8 +2549,24 @@ function handleEvent(raw) {
         recordSpoken();
       }
     }
-    const heldRelay = id !== null && id === heldRelayResponseId;
-    if (heldRelay) heldRelayResponseId = null;
+    // The continuation of a released tool result is the response created at
+    // or after the release whose usage is not all zero: a filler response the
+    // server ran while the tool result was pending ends with zero tokens and
+    // does not take the mark. One response claims one release.
+    const filler = usageIsZero(response.usage);
+    const heldRelay =
+      id !== null &&
+      heldRelayReleasedAt !== 0 &&
+      !filler &&
+      (created === null ||
+        (created >= heldRelayReleasedAt &&
+          created - heldRelayReleasedAt <= HELD_RELAY_WINDOW_MS));
+    if (heldRelay) {
+      heldRelayReleasedAt = 0;
+      log("held_relay_matched", { response_id: id });
+    } else if (id !== null && heldRelayReleasedAt !== 0 && filler) {
+      log("held_relay_filler", { response_id: id });
+    }
     const releaseAfterReply = followupResponsePending || heldRelay;
     followupResponsePending = false;
     lastFollowupSpoken = Boolean(spoken.trim());
@@ -2661,8 +2703,7 @@ function connect() {
   seenSystemItems.clear();
   pendingFollowup = null;
   relayItemsAwaitingAdd = 0;
-  heldRelayPending = false;
-  heldRelayResponseId = null;
+  heldRelayReleasedAt = 0;
   deferredTurnItemId = null;
   clearDeferredTurnTimer();
   askItemById.clear();
@@ -2807,6 +2848,7 @@ function shutdown(reason) {
   pendingFollowup = null;
   relayItemsAwaitingAdd = 0;
   deferredTurnItemId = null;
+  heldRelayReleasedAt = 0;
   clearDeferredTurnTimer();
   askItemById.clear();
   answeredItemId = null;

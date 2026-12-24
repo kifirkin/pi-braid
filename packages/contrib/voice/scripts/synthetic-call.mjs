@@ -1,17 +1,16 @@
 #!/usr/bin/env node
 // Drive one synthesized caller turn through the real voice client against the
 // live Fish endpoint, with no microphone and no speaker: say -> ffmpeg -> 24
-// kHz mono s16le, a lead of silence long enough for the WebSocket handshake,
-// the real client on a throwaway voice directory, the parent answering each
-// ask_braid message, and one JSON result line per turn read back from the
-// child's log.
+// kHz mono s16le, a lead of silence ahead of the speech, the real client on a
+// throwaway voice directory, the parent answering each ask_braid message, and
+// one JSON result line per turn read back from the child's log.
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { decideRule } from "../addressee.mjs";
+import { LANGUAGE_PATTERN } from "../config.mjs";
 
 export const RATE = 24000;
 export const BYTES_PER_SAMPLE = 2;
@@ -23,6 +22,7 @@ export const DEFAULT_TIMEOUT_MS = 90_000;
 export const ANSWER_DELAY_MS = 800;
 export const DEFAULT_FOLLOWUP_WAIT_SEC = 20;
 export const STOP_GRACE_MS = 3000;
+export const DEFAULT_LANGUAGE = "ru";
 const LOG_POLL_MS = 100;
 
 const ASK_KINDS = new Set(["ask_sent", "fallback_ask", "jev_ask"]);
@@ -30,16 +30,39 @@ const ASK_KINDS = new Set(["ask_sent", "fallback_ask", "jev_ask"]);
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLIENT_PATH = join(HERE, "..", "fish-realtime-voice.mjs");
 
-// The voice directory the child reads config.json from: the language serves
-// the Russian caller turns, the addressee gate runs in shadow on the rule arm
-// so every turn is still answered and the rule decision is logged beside the
-// transcript.
-const CHILD_CONFIG = Object.freeze({
-  language: "ru",
-  addressee: "shadow",
-  addresseeArm: "rule",
-  calibration: true,
-});
+// The voice directory the child reads config.json from: the addressee gate
+// runs in shadow on the rule arm so every turn is still answered and the rule
+// decision is logged beside the transcript, and the language comes from the
+// caller (--language, SYNTHETIC_CALL_LANGUAGE or the default) so a batch in
+// another language is transcribed under its own code.
+export function buildChildConfig({ language = DEFAULT_LANGUAGE } = {}) {
+  return {
+    language,
+    addressee: "shadow",
+    addresseeArm: "rule",
+    calibration: true,
+  };
+}
+
+/** Lowercased ISO 639 code or auto; anything else is refused before a call. */
+export function normalizeLanguage(value) {
+  const language = String(value ?? "")
+    .trim()
+    .toLowerCase();
+  if (!LANGUAGE_PATTERN.test(language)) {
+    throw new Error(
+      "--language must be an ISO 639 code (ru, en, ru-RU) or auto",
+    );
+  }
+  return language;
+}
+
+/** The language a run uses: the flag, then SYNTHETIC_CALL_LANGUAGE, then ru. */
+export function resolveLanguage(flag, env = process.env) {
+  return normalizeLanguage(
+    flag ?? env.SYNTHETIC_CALL_LANGUAGE ?? DEFAULT_LANGUAGE,
+  );
+}
 
 const ERROR_KIND = /error|fatal|fail|fallback|invalid/i;
 
@@ -55,8 +78,9 @@ export function silenceBytes(seconds, rate = RATE) {
 
 /**
  * The input file the client streams: a lead of silence, the synthesized
- * speech, a tail of silence. The lead is what the WebSocket handshake eats
- * while the file streamer is already pacing from process start.
+ * speech, a tail of silence. The client's streamer arms its pacing clock only
+ * once the session is ready, so the handshake spends no bytes and the lead is
+ * streamed as extra silence ahead of the speech.
  */
 export function buildInputPcm({
   speech,
@@ -274,6 +298,17 @@ function deriveStoppedBy(lines, follow) {
   return reason ? "exit" : null;
 }
 
+/** The addressed flag of a logged addressee_decision line; older lines carry
+ *  decision instead of action. */
+function loggedAddressed(data) {
+  if (typeof data?.addressed === "boolean") return data.addressed;
+  const action = data?.action ?? data?.decision;
+  if (action === "suppress") return false;
+  if (action === "address" || action === "defer" || action === "fail_open")
+    return true;
+  return null;
+}
+
 /**
  * One turn's fields, read from the child's log and its exit state. Every
  * count comes from the log; a missing line yields null rather than a guess.
@@ -314,8 +349,13 @@ export function summarizeRun({
       ? Math.max(0, signal.at - commit.at)
       : null;
 
-  const decision = decideRule({ callerText: callerText ?? "" });
-  const addressee = { addressed: decision.addressed, reason: decision.reason };
+  const decisionLine = ofKind("addressee_decision").at(-1) ?? null;
+  const addressee = decisionLine
+    ? {
+        addressed: loggedAddressed(decisionLine.data),
+        reason: decisionLine.data?.reason ?? null,
+      }
+    : null;
 
   const callIndex = lines.findIndex((line) => line.kind === "function_call");
   const doneAfterCall =
@@ -494,6 +534,7 @@ async function runTurn({
   phrase,
   tag = null,
   voice = DEFAULT_VOICE,
+  language = null,
   leadSec = DEFAULT_LEAD_SEC,
   tailSec = DEFAULT_TAIL_SEC,
   answer = DEFAULT_ANSWER,
@@ -502,12 +543,14 @@ async function runTurn({
   followUp = false,
   followupWaitMs = DEFAULT_FOLLOWUP_WAIT_SEC * 1000,
 }) {
+  const chosenLanguage = resolveLanguage(language);
   const workDir = mkdtempSync(join(tmpdir(), "voice-synthetic-call-"));
   const voiceDir = join(workDir, "voice");
   mkdirSync(voiceDir, { recursive: true });
   writeFileSync(
     join(voiceDir, "config.json"),
-    JSON.stringify(CHILD_CONFIG, null, 2) + "\n",
+    JSON.stringify(buildChildConfig({ language: chosenLanguage }), null, 2) +
+      "\n",
   );
   const logFile = join(voiceDir, "fish-voice.log");
   const transcriptFile = join(voiceDir, "transcript.jsonl");
@@ -674,13 +717,14 @@ async function runTurn({
 // ---------------------------------------------------------------------------
 
 const USAGE =
-  "usage: synthetic-call.mjs --phrase <text> [--tag <name>] [--voice <name>] [--lead <s>] [--tail <s>] [--answer <text>] [--answer-delay-ms <ms>] [--timeout <s>] [--follow-up] [--followup-wait <s>] | --batch <file.jsonl>";
+  "usage: synthetic-call.mjs --phrase <text> [--tag <name>] [--voice <name>] [--language <code>] [--lead <s>] [--tail <s>] [--answer <text>] [--answer-delay-ms <ms>] [--timeout <s>] [--follow-up] [--followup-wait <s>] | --batch <file.jsonl>";
 
 export function parseArgs(argv) {
   const opts = {
     phrase: null,
     tag: null,
     voice: DEFAULT_VOICE,
+    language: null,
     leadSec: DEFAULT_LEAD_SEC,
     tailSec: DEFAULT_TAIL_SEC,
     answer: DEFAULT_ANSWER,
@@ -699,6 +743,7 @@ export function parseArgs(argv) {
     if (flag === "--phrase") opts.phrase = next();
     else if (flag === "--tag") opts.tag = next();
     else if (flag === "--voice") opts.voice = next();
+    else if (flag === "--language") opts.language = normalizeLanguage(next());
     else if (flag === "--lead") opts.leadSec = Number(next());
     else if (flag === "--tail") opts.tailSec = Number(next());
     else if (flag === "--answer") opts.answer = next();

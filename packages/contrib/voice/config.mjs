@@ -1,7 +1,11 @@
 // Runtime configuration for the voice child: $VOICE_DIR/config.json mapped
 // onto the existing FISH_VOICE_* environment names. Precedence per key is the
 // environment variable, then the file, then the module default. A missing file
-// is normal; a malformed file or an unknown key is reported and ignored whole.
+// is normal. Validation is per key: an unparseable file (malformed JSON or not
+// an object) is reported and ignored whole, while an unknown key or an invalid
+// value is reported and only that key falls back to the next source, so a typo
+// in one key never discards a valid key beside it. An invalid environment value
+// is reported (with source "env") and that key takes the file or default value.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -25,12 +29,15 @@ const CONFIG_KEYS = Object.keys(CONFIG_DEFAULTS);
 const ADDRESSEE_MODES = new Set(["off", "shadow", "on"]);
 const ADDRESSEE_ARMS = new Set(["jev", "rule"]);
 // An ISO 639 code (ru, en, ru-RU) or auto, the Fish language value.
-const LANGUAGE_PATTERN = /^(?:auto|[a-z]{2,3}(?:-[a-z0-9]{2,4})?)$/;
+export const LANGUAGE_PATTERN = /^(?:auto|[a-z]{2,3}(?:-[a-z0-9]{2,4})?)$/;
 
 // addresseeCues is a list; the mapped environment carries it comma-separated.
 function fromEnv(key, raw) {
   if (key === "calibration") return raw === "1";
   if (key === "language") return String(raw).trim().toLowerCase();
+  if (key === "addressee" || key === "addresseeArm") {
+    return String(raw).trim().toLowerCase();
+  }
   if (key === "addresseeCues") {
     return String(raw)
       .split(",")
@@ -40,15 +47,47 @@ function fromEnv(key, raw) {
   return raw;
 }
 
+/** Whether a canonical value for one key is acceptable from the environment. */
+function validEnvValue(key, value) {
+  if (key === "addressee") return ADDRESSEE_MODES.has(value);
+  if (key === "addresseeArm") return ADDRESSEE_ARMS.has(value);
+  if (key === "language") return LANGUAGE_PATTERN.test(value);
+  return true;
+}
+
 function toEnv(key, value) {
   if (key === "calibration") return value ? "1" : "0";
   if (key === "addresseeCues") return (value ?? []).join(",");
   return value;
 }
 
+/** The normalized value for one file key, or null when the raw value is invalid. */
+function fileValue(key, raw) {
+  if (key === "addressee") {
+    return typeof raw === "string" && ADDRESSEE_MODES.has(raw) ? raw : null;
+  }
+  if (key === "addresseeArm") {
+    return typeof raw === "string" && ADDRESSEE_ARMS.has(raw) ? raw : null;
+  }
+  if (key === "calibration") {
+    return typeof raw === "boolean" ? raw : null;
+  }
+  if (key === "addresseeCues") {
+    if (!Array.isArray(raw) || !raw.every((item) => typeof item === "string"))
+      return null;
+    return raw.map((item) => item.trim().toLowerCase()).filter(Boolean);
+  }
+  if (key === "language") {
+    const language = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+    return LANGUAGE_PATTERN.test(language) ? language : null;
+  }
+  return null;
+}
+
+/** Valid keys of a parsed file; an unknown key or an invalid value is reported and left out. */
 function validateFile(raw) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    return { invalid: [{ reason: "not_an_object" }], values: null };
+    return { invalid: [{ reason: "not_an_object" }], values: {} };
   }
   const invalid = [];
   for (const key of Object.keys(raw)) {
@@ -56,55 +95,13 @@ function validateFile(raw) {
       invalid.push({ reason: "unknown_key", key });
   }
   const values = {};
-  if (Object.hasOwn(raw, "addressee")) {
-    if (
-      typeof raw.addressee === "string" &&
-      ADDRESSEE_MODES.has(raw.addressee)
-    ) {
-      values.addressee = raw.addressee;
-    } else {
-      invalid.push({ reason: "invalid_value", key: "addressee" });
-    }
+  for (const key of CONFIG_KEYS) {
+    if (!Object.hasOwn(raw, key)) continue;
+    const value = fileValue(key, raw[key]);
+    if (value === null) invalid.push({ reason: "invalid_value", key });
+    else values[key] = value;
   }
-  if (Object.hasOwn(raw, "addresseeArm")) {
-    if (
-      typeof raw.addresseeArm === "string" &&
-      ADDRESSEE_ARMS.has(raw.addresseeArm)
-    ) {
-      values.addresseeArm = raw.addresseeArm;
-    } else {
-      invalid.push({ reason: "invalid_value", key: "addresseeArm" });
-    }
-  }
-  if (Object.hasOwn(raw, "calibration")) {
-    if (typeof raw.calibration === "boolean") {
-      values.calibration = raw.calibration;
-    } else {
-      invalid.push({ reason: "invalid_value", key: "calibration" });
-    }
-  }
-  if (Object.hasOwn(raw, "addresseeCues")) {
-    if (
-      Array.isArray(raw.addresseeCues) &&
-      raw.addresseeCues.every((item) => typeof item === "string")
-    ) {
-      values.addresseeCues = raw.addresseeCues
-        .map((item) => item.trim().toLowerCase())
-        .filter(Boolean);
-    } else {
-      invalid.push({ reason: "invalid_value", key: "addresseeCues" });
-    }
-  }
-  if (Object.hasOwn(raw, "language")) {
-    const language =
-      typeof raw.language === "string" ? raw.language.trim().toLowerCase() : "";
-    if (LANGUAGE_PATTERN.test(language)) {
-      values.language = language;
-    } else {
-      invalid.push({ reason: "invalid_value", key: "language" });
-    }
-  }
-  return invalid.length ? { invalid, values: null } : { invalid: [], values };
+  return { invalid, values };
 }
 
 /**
@@ -134,7 +131,7 @@ export function loadVoiceConfig({
     if (parsed !== undefined) {
       const checked = validateFile(parsed);
       for (const problem of checked.invalid) invalid.push(problem);
-      if (checked.values) fileValues = checked.values;
+      fileValues = checked.values;
     }
   } catch (err) {
     if (err?.code !== "ENOENT") invalid.push({ reason: "unreadable" });
@@ -146,10 +143,14 @@ export function loadVoiceConfig({
   for (const key of CONFIG_KEYS) {
     const envName = CONFIG_ENV_NAMES[key];
     if (env[envName] !== undefined) {
-      values[key] = fromEnv(key, env[envName]);
-      mapped[envName] = env[envName];
-      sources[key] = "env";
-      continue;
+      const parsed = fromEnv(key, env[envName]);
+      if (validEnvValue(key, parsed)) {
+        values[key] = parsed;
+        mapped[envName] = env[envName];
+        sources[key] = "env";
+        continue;
+      }
+      invalid.push({ reason: "invalid_value", key, source: "env" });
     }
     if (Object.hasOwn(fileValues, key)) {
       values[key] = fileValues[key];

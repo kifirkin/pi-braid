@@ -10,15 +10,19 @@ import {
   ANSWER_DELAY_MS,
   BYTES_PER_SAMPLE,
   DEFAULT_FOLLOWUP_WAIT_SEC,
+  DEFAULT_LANGUAGE,
   DEFAULT_LEAD_SEC,
   DEFAULT_TAIL_SEC,
   RATE,
   STOP_GRACE_MS,
+  buildChildConfig,
   buildChildEnv,
   buildInputPcm,
+  normalizeLanguage,
   normalizeTokens,
   parseArgs,
   parseLogLines,
+  resolveLanguage,
   silenceBytes,
   summarizeRun,
   summarizeTotals,
@@ -42,6 +46,7 @@ const ASK_LOG = [
   `2026-12-23T12:31:04.000Z turn_start {"mode":"manual"}`,
   `2026-12-23T12:31:06.200Z turn_commit {"speech_ms":3100,"reason":"gate_open","person_id":null,"confidence":null,"margin":null}`,
   `2026-12-23T12:31:06.900Z caller_transcript {"chars":60,"text":"Бриджит, проверь, какие задачи у нас в журнале на сегодня.","speaker_person_id":null}`,
+  `2026-12-23T12:31:06.920Z addressee_decision {"mode":"shadow","arm":"rule","decision":"address","reason":"address_cue"}`,
   `2026-12-23T12:31:07.800Z function_call {"name":"ask_braid","call_id":"call_2","args":{"request":"Какие задачи у нас в журнале на сегодня?"}}`,
   `2026-12-23T12:31:07.820Z assistant_transcript {"chars":17,"text":"Сейчас проверю."}`,
   `2026-12-23T12:31:07.850Z ask_sent {"call_id":"call_2","chars":37}`,
@@ -140,6 +145,7 @@ const DROPPED_LEAD_LOG = [
   `2026-12-23T12:32:04.000Z turn_start {"mode":"manual"}`,
   `2026-12-23T12:32:06.200Z turn_commit {"speech_ms":2300,"reason":"gate_open","person_id":null,"confidence":null,"margin":null}`,
   `2026-12-23T12:32:06.900Z caller_transcript {"chars":14,"text":"который час?","speaker_person_id":null}`,
+  `2026-12-23T12:32:07.000Z addressee_decision {"mode":"shadow","arm":"rule","decision":"suppress","reason":"no_address_cue"}`,
   `2026-12-23T12:32:07.700Z response_done {"response_id":"resp_4","status":"completed","reason":null,"output":["message"]}`,
   `2026-12-23T12:32:08.000Z shutdown {"reason":"probe_done"}`,
 ].join("\n");
@@ -421,9 +427,38 @@ test("a dropped first phrase shows up as overlap below 1", () => {
   assert.equal(summary.caller_text, "который час?");
   assert.deepEqual(summary.words, { matched: 2, total: 4, score: 0.5 });
   assert.ok(summary.words.score < 1);
-  // The lost phrase carried the name cue, so the rule arm sees no address cue.
+  // The lost phrase carried the name cue, so the logged rule decision is a
+  // suppress.
   assert.equal(summary.addressee.addressed, false);
   assert.equal(summary.addressee.reason, "no_address_cue");
+});
+
+test("a run with no logged addressee decision reports addressee null", () => {
+  const summary = summarizeRun({
+    logText: ANSWER_ONLY_LOG,
+    phrase: "Бри, проверь журнал.",
+    tag: "no-decision",
+    exitCode: 0,
+  });
+  assert.equal(summary.addressee, null);
+});
+
+test("a logged addressee decision with addressed and action fields is read as logged", () => {
+  const logText = [
+    `2026-12-23T12:44:00.000Z caller_transcript {"chars":40,"text":"Да, я сейчас туда пойду, извини"}`,
+    `2026-12-23T12:44:00.050Z addressee_decision {"mode":"on","arm":"jev","action":"suppress","addressed":false,"p":0.05,"reason":"suppress"}`,
+    `2026-12-23T12:44:00.400Z addressee_decision {"mode":"on","arm":"jev","action":"fail_open","addressed":true,"p":null,"reason":"error"}`,
+  ].join("\n");
+  const summary = summarizeRun({
+    logText,
+    phrase: "Да, я сейчас туда пойду, извини",
+    tag: "decisions",
+    exitCode: 0,
+  });
+  assert.deepEqual(summary.addressee, {
+    addressed: true,
+    reason: "error",
+  });
 });
 
 test("a missing caller transcript yields null text and a zero overlap", () => {
@@ -438,10 +473,7 @@ test("a missing caller transcript yields null text and a zero overlap", () => {
   assert.deepEqual(summary.words, { matched: 0, total: 4, score: 0 });
   assert.equal(summary.turn_commit_to_function_ms, null);
   assert.equal(summary.timed_out, true);
-  assert.deepEqual(summary.addressee, {
-    addressed: false,
-    reason: "no_address_cue",
-  });
+  assert.equal(summary.addressee, null);
 });
 
 test("errors carry the log's error lines and the child's stderr", () => {
@@ -613,4 +645,38 @@ test("the answer delay flag defaults to ANSWER_DELAY_MS and accepts an override"
     () => parseArgs(["--phrase", "привет", "--answer-delay-ms", "0"]),
     /--answer-delay-ms must be a positive number/,
   );
+});
+
+test("the language flag and environment pick the child config language", () => {
+  assert.equal(DEFAULT_LANGUAGE, "ru");
+  assert.equal(parseArgs(["--phrase", "hello"]).language, null);
+  assert.equal(
+    parseArgs(["--phrase", "hello", "--language", "EN"]).language,
+    "en",
+  );
+  assert.throws(
+    () => parseArgs(["--phrase", "hello", "--language", "english"]),
+    /--language must be an ISO 639 code/,
+  );
+  assert.equal(normalizeLanguage(" RU-ru "), "ru-ru");
+  assert.throws(() => normalizeLanguage("russian"), /--language/);
+  assert.equal(resolveLanguage(null, {}), "ru");
+  assert.equal(resolveLanguage(null, { SYNTHETIC_CALL_LANGUAGE: "en" }), "en");
+  assert.equal(resolveLanguage("de", { SYNTHETIC_CALL_LANGUAGE: "en" }), "de");
+  assert.throws(
+    () => resolveLanguage(null, { SYNTHETIC_CALL_LANGUAGE: "russian" }),
+    /--language must be an ISO 639 code/,
+  );
+  assert.deepEqual(buildChildConfig({ language: "en" }), {
+    language: "en",
+    addressee: "shadow",
+    addresseeArm: "rule",
+    calibration: true,
+  });
+  assert.deepEqual(buildChildConfig(), {
+    language: "ru",
+    addressee: "shadow",
+    addresseeArm: "rule",
+    calibration: true,
+  });
 });

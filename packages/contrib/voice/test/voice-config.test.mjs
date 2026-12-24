@@ -1,7 +1,9 @@
 // Runtime config precedence: environment over config.json over the module
 // defaults. The client starts with an empty directory, reads the voice_config
 // line, and a malformed or unknown-key file logs voice_config_invalid and
-// falls back to defaults. No live call or audio device is touched.
+// falls back to defaults. Validation is per key, so one invalid value is
+// logged and ignored while the other keys of the file still apply. No live
+// call or audio device is touched.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
@@ -28,7 +30,9 @@ function emptyEnv(extra = {}) {
   for (const name of [
     "FISH_VOICE_ADDRESSEE",
     "FISH_VOICE_ADDRESSEE_ARM",
+    "FISH_VOICE_ADDRESSEE_CUES",
     "FISH_VOICE_CALIBRATION",
+    "FISH_VOICE_LANGUAGE",
   ])
     delete env[name];
   return { ...env, ...extra };
@@ -192,6 +196,109 @@ test("config precedence: environment wins over the file, the file over the defau
       { reason: "invalid_value", key: "language" },
     ]);
     assert.equal(badLanguage.values.language, "auto");
+    assert.equal(badLanguage.sources.language, "default");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("one invalid file value is reported and ignored while the other keys still apply", () => {
+  const dir = mkdtempSync(join(tmpdir(), "voice-config-partial-"));
+  try {
+    writeFileSync(
+      join(dir, "config.json"),
+      JSON.stringify({
+        language: "klingon",
+        addressee: "shadow",
+        addresseeArm: "rule",
+        calibration: true,
+        addresseeCues: [" Бри "],
+      }),
+    );
+    const partial = loadVoiceConfig({ dir, env: {} });
+    assert.deepEqual(partial.invalid, [
+      { reason: "invalid_value", key: "language" },
+    ]);
+    assert.deepEqual(partial.values, {
+      addressee: "shadow",
+      addresseeArm: "rule",
+      calibration: true,
+      addresseeCues: ["бри"],
+      language: "auto",
+    });
+    assert.deepEqual(partial.sources, {
+      addressee: "file",
+      addresseeArm: "file",
+      calibration: "file",
+      addresseeCues: "file",
+      language: "default",
+    });
+    const addressee = loadAddresseeConfig({
+      env: partial.env,
+      zshenvText: "",
+    });
+    assert.equal(addressee.mode, "shadow");
+    assert.equal(addressee.arm, "rule");
+
+    // An unknown key beside a valid one is the same: only the unknown key is
+    // dropped.
+    writeFileSync(
+      join(dir, "config.json"),
+      JSON.stringify({ addressee: "on", surprise: true }),
+    );
+    const unknown = loadVoiceConfig({ dir, env: {} });
+    assert.deepEqual(unknown.invalid, [
+      { reason: "unknown_key", key: "surprise" },
+    ]);
+    assert.equal(unknown.values.addressee, "on");
+    assert.equal(unknown.sources.addressee, "file");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an invalid language or switch in the environment is reported and the file value stands", () => {
+  const dir = mkdtempSync(join(tmpdir(), "voice-config-env-"));
+  try {
+    const fromDefault = loadVoiceConfig({
+      dir,
+      env: { FISH_VOICE_LANGUAGE: "russian" },
+    });
+    assert.deepEqual(fromDefault.invalid, [
+      { reason: "invalid_value", key: "language", source: "env" },
+    ]);
+    assert.equal(fromDefault.values.language, "auto");
+    assert.equal(fromDefault.sources.language, "default");
+    assert.equal(fromDefault.env.FISH_VOICE_LANGUAGE, "auto");
+
+    writeFileSync(
+      join(dir, "config.json"),
+      JSON.stringify({ language: "en", addressee: "shadow" }),
+    );
+    const fromFile = loadVoiceConfig({
+      dir,
+      env: { FISH_VOICE_LANGUAGE: "russian", FISH_VOICE_ADDRESSEE: "maybe" },
+    });
+    assert.deepEqual(fromFile.invalid, [
+      { reason: "invalid_value", key: "addressee", source: "env" },
+      { reason: "invalid_value", key: "language", source: "env" },
+    ]);
+    assert.equal(fromFile.values.language, "en");
+    assert.equal(fromFile.sources.language, "file");
+    assert.equal(fromFile.env.FISH_VOICE_LANGUAGE, "en");
+    assert.equal(fromFile.values.addressee, "shadow");
+    assert.equal(fromFile.sources.addressee, "file");
+    assert.equal(fromFile.env.FISH_VOICE_ADDRESSEE, "shadow");
+
+    const explicit = loadVoiceConfig({
+      dir,
+      env: { FISH_VOICE_LANGUAGE: " AUTO ", FISH_VOICE_ADDRESSEE: " On " },
+    });
+    assert.deepEqual(explicit.invalid, []);
+    assert.equal(explicit.values.language, "auto");
+    assert.equal(explicit.sources.language, "env");
+    assert.equal(explicit.values.addressee, "on");
+    assert.equal(explicit.sources.addressee, "env");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -216,8 +323,8 @@ test("config malformed or unknown keys report invalid and fall back to defaults"
     assert.deepEqual(unknown.invalid, [
       { reason: "unknown_key", key: "surprise" },
     ]);
-    assert.equal(unknown.values.addressee, "off");
-    assert.equal(unknown.sources.addressee, "default");
+    assert.equal(unknown.values.addressee, "shadow");
+    assert.equal(unknown.sources.addressee, "file");
 
     writeFileSync(
       join(dir, "config.json"),
@@ -322,9 +429,9 @@ test("client reads the file, an environment variable wins per key, and a malform
       assert.equal(invalid.data.reason, "unknown_key");
       assert.equal(invalid.data.key, "mystery");
       const config = records.find((row) => row.kind === "voice_config").data;
-      assert.equal(config.addressee, "off");
+      assert.equal(config.addressee, "shadow");
       assert.deepEqual(config.source, {
-        addressee: "default",
+        addressee: "file",
         addresseeArm: "default",
         calibration: "default",
         addresseeCues: "default",
@@ -334,6 +441,26 @@ test("client reads the file, an environment variable wins per key, and a malform
       await malformed.stop();
     }
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("client logs an invalid environment language and ignores it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "voice-config-env-language-"));
+  const client = await startClient(dir, { FISH_VOICE_LANGUAGE: "russian" });
+  try {
+    await client.waitForKind("voice_config");
+    const records = logRecords(client.logFile);
+    const invalid = records.find((row) => row.kind === "voice_config_invalid");
+    assert.ok(invalid, "the invalid environment value was logged");
+    assert.equal(invalid.data.key, "language");
+    assert.equal(invalid.data.reason, "invalid_value");
+    assert.equal(invalid.data.source, "env");
+    const config = records.find((row) => row.kind === "voice_config").data;
+    assert.equal(config.language, "auto");
+    assert.equal(config.source.language, "default");
+  } finally {
+    await client.stop();
     rmSync(dir, { recursive: true, force: true });
   }
 });
