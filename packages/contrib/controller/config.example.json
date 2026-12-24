@@ -1,0 +1,70 @@
+{
+  "provider": null,
+  "thresholds": {
+    "stopAt": 0.8,
+    "rePerceiveAt": 0.4,
+    "confirmBelow": 0.5,
+    "escalateSafeBelow": 0.8,
+    "minActionProb": 0.6,
+    "disagreementLimit": 3
+  },
+  "safety": {
+    "forbiddenLabelWords": [
+      "send",
+      "delete",
+      "trash",
+      "pay",
+      "purchase",
+      "install",
+      "uninstall",
+      "password",
+      "permission",
+      "Удалить",
+      "Отправить",
+      "Оплатить",
+      "Установить",
+      "Стереть"
+    ],
+    "forbiddenTextPatterns": ["rm\\s+-rf", "sudo\\s", "password\\s*[:=]"]
+  },
+  "caps": {
+    "maxElements": 120,
+    "maxLabelChars": 200,
+    "maxValueChars": 200
+  },
+  "providers": [
+    {
+      "id": "agent-zero",
+      "baseUrl": "https://llm.agent-zero.ai/v1",
+      "model": "jev-latest",
+      "keyEnv": "AGENT_ZERO_API_KEY_P0",
+      "timeoutMs": 600
+    },
+    {
+      "id": "venice",
+      "baseUrl": "https://api.venice.ai/api/v1",
+      "model": "jev-latest",
+      "keyEnv": "VENICE_API_KEY",
+      "timeoutMs": 600
+    }
+  ],
+  "timeouts": {
+    "interactiveMs": 600,
+    "shadowMs": 8000
+  },
+  "ocr": {
+    "languages": ["ru-RU", "en-US"],
+    "mode": "accurate"
+  },
+  "harness": {
+    "stageDefaults": {
+      "stateBuildMs": 8,
+      "decisionMs": 80,
+      "actionMs": 6
+    }
+  },
+  "assets": {
+    "minShortSide": 320,
+    "maxBytes": 2097152
+  }
+}

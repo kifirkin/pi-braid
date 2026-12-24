@@ -1,14 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { classify, resolveKey, buildRequest } from "../jev-client.mjs";
+import { classify, resolveKey, buildRequest } from "../decision-client.mjs";
 import {
   MAX_REQUESTS,
   SCENARIOS,
   buildQuestions,
   buildState,
   percentile,
-} from "../probe-jev.mjs";
+} from "../cli.mjs";
 
 test("probe stays inside the request budget", () => {
   // One warm-up plus the measured scenarios.

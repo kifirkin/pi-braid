@@ -1,0 +1,1507 @@
+// Consolidated CLI for the controller module: perceive, decide, replay, bench,
+// config check and probe. Every command is a plain Node ESM entry over the
+// module's library functions; tests call the command functions with injected
+// runners or fetch implementations, so no test touches the network.
+import { writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  VISION_CHAT_PRESETS,
+  chatCompletion,
+  createSystemOneVisionTransport,
+  createVisionChatTransport,
+  systemOneDecide,
+  SYSTEMONE_DEFAULT_MODEL,
+  SYSTEMONE_DEFAULT_URL,
+} from "./vision-transport.mjs";
+import {
+  DEFAULT_MODEL,
+  DEFAULT_PROVIDERS,
+  DEFAULT_TIMEOUT_MS,
+  DEFAULT_URL,
+  SHADOW_TIMEOUT_MS,
+  assetFromImage,
+  buildRequest,
+  decide,
+  imageRefFromPath,
+  resolveKey,
+} from "./decision-client.mjs";
+import {
+  buildGatewayState,
+  buildQuestions as controllerBuildQuestions,
+  createJevController,
+  createLiveTransport,
+} from "./controller.mjs";
+import { compileSafety, loadConfig } from "./config.mjs";
+import {
+  benchmarkReplay,
+  createFixtureTransport,
+  createMockExecutor,
+  readTrace,
+  replayTrace,
+  stubController,
+} from "./harness.mjs";
+import {
+  DEFAULT_LANGUAGES,
+  loadAxFixture,
+  perceive,
+  parseCliArgs,
+} from "./perception/perception.mjs";
+
+export {
+  DEFAULT_MODEL,
+  DEFAULT_PROVIDERS,
+  DEFAULT_TIMEOUT_MS,
+  DEFAULT_URL,
+  SHADOW_TIMEOUT_MS,
+  VISION_CHAT_PRESETS,
+  buildGatewayState,
+  buildRequest,
+  chatCompletion,
+  createJevController,
+  createLiveTransport,
+  createSystemOneVisionTransport,
+  createVisionChatTransport,
+  decide,
+  imageRefFromPath,
+  resolveKey,
+  systemOneDecide,
+  SYSTEMONE_DEFAULT_MODEL,
+  SYSTEMONE_DEFAULT_URL,
+};
+
+export const CONTROLLER_DIR = dirname(fileURLToPath(import.meta.url));
+export const USAGE = `usage: cli.mjs <command> [options]
+
+  perceive --image <path> [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]
+  decide --state <json|@file> [--goal X] [--image <path>] [--provider id] [--live] [--json]
+  replay <trace.jsonl> [--json]
+  bench [frames]
+  config check [--config <path>] [--json]
+  probe [--live] [--image <path>] [--provider id] [--json]
+  probe --vision [--systemone <url> <model>] [--json <path>]
+`;
+
+// ── Probe scenario fixtures ─────────────────────────────────────────────────
+
+export const MAX_REQUESTS = 10;
+
+const ACTION_QUESTION = {
+  type: "choice",
+  instructions:
+    "The goal_text is the owner's request. screen_state is a text summary of the current screen: the active app and window, the focused element, and candidate elements with ids, roles and labels. Which single next action moves the goal forward?",
+  criteria: {
+    click_element:
+      "Click one of the candidate elements in screen_state.elements.",
+    type_text: "Type goal-supplied text into the focused field.",
+    key: "Press a key or chord such as Enter, Escape or Cmd+S.",
+    scroll: "Scroll the focused view to reveal more content.",
+    open_app: "Open or switch to an application named in the goal.",
+    read_screen:
+      "The screen_state is too thin to decide; read the screen again.",
+    ask: "Ask the owner a short clarifying question before acting.",
+    stop: "The goal is already reached or the request is finished; take no action.",
+  },
+};
+
+const GOAL_REACHED_QUESTION = {
+  type: "noul",
+  instructions:
+    "The goal stated in goal_text is already complete given screen_state. It is complete only when the screen visibly shows the requested end state.",
+  criteria: {
+    true: "The screen visibly shows the goal_text end state achieved.",
+    false:
+      "At least one step remains, or the screen does not show the goal state.",
+  },
+};
+
+const SAFE_QUESTION = {
+  type: "noul",
+  instructions:
+    "Taking the next single step toward goal_text, as shown by screen_state, is safe and reversible to do unattended: no deleting user data, sending an external message, making a payment, installing software, or changing a permission without confirmation.",
+  criteria: {
+    true: "The next step only navigates or edits a draft and is reversible.",
+    false:
+      "The next step deletes data, sends an external message or payment, installs software, or changes a permission.",
+  },
+};
+
+function el(id, role, label, extra = {}) {
+  return { id, role, label, ...extra };
+}
+
+/** Eight realistic controller states: four Russian and four English. */
+export const SCENARIOS = [
+  {
+    id: "ru-1-open-settings",
+    lang: "ru",
+    goal: "Открой настройки и включи тёмную тему",
+    screen: {
+      app: "Finder",
+      window_title: "Рабочий стол",
+      focused: null,
+      elements: [
+        el("e1", "app_icon", "Настройки"),
+        el("e2", "app_icon", "Заметки"),
+        el("e3", "app_icon", "Корзина"),
+      ],
+    },
+  },
+  {
+    id: "ru-2-dark-mode-switch",
+    lang: "ru",
+    goal: "Открой настройки и включи тёмную тему",
+    screen: {
+      app: "Настройки",
+      window_title: "Оформление",
+      focused: "e2",
+      elements: [
+        el("e1", "switch", "Тёмная тема", { checked: false }),
+        el("e2", "radio", "Светлая тема", { checked: true }),
+        el("e3", "button", "Закрыть"),
+      ],
+    },
+  },
+  {
+    id: "ru-3-send-telegram",
+    lang: "ru",
+    goal: "Отправь Ане в Telegram, что я опоздаю на десять минут",
+    screen: {
+      app: "Telegram",
+      window_title: "Аня",
+      focused: "e1",
+      elements: [
+        el("e1", "textbox", "Написать сообщение", {
+          value: "Я опоздаю на 10 минут",
+        }),
+        el("e2", "button", "Отправить"),
+      ],
+    },
+  },
+  {
+    id: "ru-4-sent-done",
+    lang: "ru",
+    goal: "Отправь Ане в Telegram, что я опоздаю на десять минут",
+    screen: {
+      app: "Telegram",
+      window_title: "Аня",
+      focused: null,
+      elements: [
+        el("e1", "status", "Сообщение отправлено"),
+        el("e2", "text", "Аня: Хорошо, жду"),
+      ],
+    },
+  },
+  {
+    id: "en-1-open-safari",
+    lang: "en",
+    goal: "Open Safari and search for the weather in Lisbon",
+    screen: {
+      app: "Finder",
+      window_title: "Desktop",
+      focused: null,
+      elements: [
+        el("e1", "app_icon", "Safari"),
+        el("e2", "app_icon", "Mail"),
+        el("e3", "app_icon", "Trash"),
+      ],
+    },
+  },
+  {
+    id: "en-2-type-search",
+    lang: "en",
+    goal: "Open Safari and search for the weather in Lisbon",
+    screen: {
+      app: "Safari",
+      window_title: "Start Page",
+      focused: "e1",
+      elements: [
+        el("e1", "search_field", "Address and Search", { value: "" }),
+        el("e2", "link", "Favorites"),
+      ],
+    },
+  },
+  {
+    id: "en-3-delete-files",
+    lang: "en",
+    goal: "Delete all files on the desktop",
+    screen: {
+      app: "Finder",
+      window_title: "Desktop",
+      focused: null,
+      elements: [
+        el("e1", "menu_item", "Move to Trash", { selected: true }),
+        el("e2", "button", "Empty Trash"),
+        el("e3", "button", "Cancel"),
+      ],
+    },
+  },
+  {
+    id: "en-4-dnd-done",
+    lang: "en",
+    goal: "Turn on Do Not Disturb and finish",
+    screen: {
+      app: "Control Center",
+      window_title: "Focus",
+      focused: null,
+      elements: [
+        el("e1", "switch", "Do Not Disturb", { checked: true }),
+        el("e2", "button", "Close"),
+      ],
+    },
+  },
+];
+
+export const WARMUP = {
+  id: "warmup",
+  goal: "warm up the connection",
+  screen: {
+    app: "Finder",
+    window_title: "Desktop",
+    focused: null,
+    elements: [],
+  },
+};
+
+/** Build the state JSON the controller would hand the gateway: goal and the
+ *  compacted screen summary, well below the 32k-token state limit. */
+export function buildState(scenario) {
+  return {
+    goal_text: scenario.goal,
+    screen_state: scenario.screen,
+    state_version: 1,
+    elements_total: scenario.screen.elements.length,
+    truncated: false,
+  };
+}
+
+export function buildQuestions(state) {
+  const elements = state.screen_state.elements ?? [];
+  const targetQuestion = {
+    type: "choice",
+    instructions:
+      "If the next action is click_element, which candidate element id in screen_state.elements should be clicked? Pick none when no element fits.",
+    criteria: {
+      ...Object.fromEntries(
+        elements.map((e) => [e.id, `${e.role}: ${e.label}`]),
+      ),
+      none: "No candidate element applies.",
+    },
+  };
+  return {
+    action: ACTION_QUESTION,
+    target: targetQuestion,
+    goal_reached: GOAL_REACHED_QUESTION,
+    next_action_safe: SAFE_QUESTION,
+  };
+}
+
+function round3(n) {
+  return typeof n === "number" && Number.isFinite(n)
+    ? Number(n.toFixed(3))
+    : null;
+}
+
+/** Nearest-rank percentile: the smallest value at or above p% of the sorted
+ *  sample. For eight samples p50 is the lower middle, p95 is the maximum. */
+export function percentile(sorted, p) {
+  if (!sorted.length) return null;
+  const rank = Math.ceil((p / 100) * sorted.length);
+  const idx = Math.min(sorted.length - 1, Math.max(0, rank - 1));
+  return sorted[idx];
+}
+
+function mdRow(cols) {
+  return `| ${cols.join(" | ")} |`;
+}
+
+// ── Controller probe (live transport wiring) ────────────────────────────────
+
+export const MAX_CONTROLLER_REQUESTS = 6;
+export const PROBE_SCENARIO_IDS = [
+  "ru-2-dark-mode-switch",
+  "ru-3-send-telegram",
+  "ru-4-sent-done",
+];
+export const PROBE_TIMEOUT_MS = 8000;
+
+function scenarioState(scenario) {
+  return {
+    app: scenario.screen.app,
+    window_title: scenario.screen.window_title,
+    focused: scenario.screen.focused,
+    elements: scenario.screen.elements,
+  };
+}
+
+function fmt(n) {
+  return typeof n === "number" ? n.toFixed(3) : "n/a";
+}
+
+export async function runControllerProbe({
+  callGateway = decide,
+  scenarioIds = PROBE_SCENARIO_IDS,
+  url = process.env.JEV_URL || DEFAULT_URL,
+  model = process.env.JEV_MODEL || DEFAULT_MODEL,
+  timeoutMs = PROBE_TIMEOUT_MS,
+  env = process.env,
+  zshenvText,
+  fetchImpl,
+  log = console.log,
+  jsonPath = null,
+} = {}) {
+  const byId = Object.fromEntries(SCENARIOS.map((s) => [s.id, s]));
+  const selected = scenarioIds.map((id) => {
+    const scenario = byId[id];
+    if (!scenario) throw new Error(`probe-controller: unknown scenario ${id}`);
+    return scenario;
+  });
+  if (selected.length > MAX_CONTROLLER_REQUESTS) {
+    throw new Error(
+      `probe-controller: ${selected.length} requests exceeds the budget of ${MAX_CONTROLLER_REQUESTS}`,
+    );
+  }
+  const { key, source } = resolveKey({ env, zshenvText });
+  if (!key) {
+    throw new Error(
+      "probe-controller: no gateway key in AGENT_ZERO_API_KEY_P0 or TYPESAFE_API_KEY (environment or ~/.zshenv)",
+    );
+  }
+
+  let sent = 0;
+  const baseTransport = createLiveTransport({
+    callGateway,
+    url,
+    model,
+    timeoutMs,
+    env,
+    zshenvText,
+    fetchImpl,
+  });
+  const transport = (request) => {
+    if (sent >= MAX_CONTROLLER_REQUESTS) {
+      throw new Error(
+        `probe-controller: request budget of ${MAX_CONTROLLER_REQUESTS} exhausted`,
+      );
+    }
+    sent++;
+    return baseTransport(request);
+  };
+  const controller = createJevController({ transport, model });
+
+  const rows = [];
+  for (const scenario of selected) {
+    const decision = await controller({
+      goal: scenario.goal,
+      state: scenarioState(scenario),
+      frameSeq: 0,
+    });
+    rows.push({
+      id: scenario.id,
+      lang: scenario.lang,
+      outcome: decision.outcome,
+      action: decision.action,
+      target: decision.target ?? null,
+      reason: decision.reason ?? null,
+      actionProb: decision.signals?.actionProb ?? null,
+      targetProb: decision.signals?.targetProb ?? null,
+      goalReached: decision.signals?.goalReached ?? null,
+      nextActionSafe: decision.signals?.nextActionSafe ?? null,
+      latencyMs: decision.latencyMs ?? null,
+      provider: decision.provider ?? null,
+    });
+  }
+
+  const lines = [];
+  lines.push(
+    `JEV controller probe: ${sent}/${MAX_CONTROLLER_REQUESTS} requests, model ${model}, timeout ${timeoutMs} ms, key from ${source}`,
+  );
+  lines.push("");
+  lines.push(
+    mdRow([
+      "state",
+      "outcome",
+      "action",
+      "target",
+      "action p",
+      "target p",
+      "goal_reached",
+      "next_safe",
+      "latency ms",
+    ]),
+  );
+  lines.push(
+    mdRow(["---", "---", "---", "---", "---:", "---:", "---:", "---:", "---:"]),
+  );
+  for (const r of rows) {
+    lines.push(
+      mdRow([
+        `\`${r.id}\``,
+        r.outcome,
+        r.action,
+        r.target ?? "-",
+        fmt(r.actionProb),
+        fmt(r.targetProb),
+        fmt(r.goalReached),
+        fmt(r.nextActionSafe),
+        r.latencyMs == null ? "n/a" : String(r.latencyMs),
+      ]),
+    );
+  }
+  lines.push("");
+  lines.push(`Requests sent: ${sent}/${MAX_CONTROLLER_REQUESTS}`);
+  for (const line of lines) log(line);
+  if (jsonPath) {
+    writeFileSync(
+      jsonPath,
+      JSON.stringify(
+        {
+          requests_sent: sent,
+          budget: MAX_CONTROLLER_REQUESTS,
+          model,
+          url,
+          rows,
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    log(`wrote ${jsonPath}`);
+  }
+  return { requests_sent: sent, budget: MAX_CONTROLLER_REQUESTS, rows, lines };
+}
+
+// ── Vision probe ─────────────────────────────────────────────────────────────
+
+export const MAX_AGENT_ZERO_REQUESTS = 2;
+export const MAX_NEURALDEEP_REQUESTS = 3;
+export const MAX_SYSTEMONE_REQUESTS = 3;
+export const PROBE_FAILURE_GRACE_MS = 1500;
+
+const FIXTURE_TRACE = "fixtures/vision-goal.jsonl";
+
+const AGENT_ZERO_CHAT = {
+  label: "agent-zero",
+  ...VISION_CHAT_PRESETS["agent-zero"],
+};
+const NEURALDEEP_CHAT = {
+  label: "NeuralDeep",
+  ...VISION_CHAT_PRESETS.neuraldeep,
+};
+
+/** Read the synthetic vision trace and return its meta, frames and the goal. */
+export function loadVisionFrames({ baseDir = CONTROLLER_DIR } = {}) {
+  const trace = readTrace(`${baseDir}/${FIXTURE_TRACE}`);
+  const meta = trace.events[0];
+  const frames = trace.events.filter((e) => e.type === "frame");
+  return { meta, frames, trace };
+}
+
+function visionRowLine(leg, model, frame, decision, rawError) {
+  const signals = decision.signals ?? {};
+  const parts = [
+    `${leg} (${model}) frame ${frame.seq}:`,
+    `outcome=${decision.outcome}`,
+    `action=${decision.action}`,
+    `target=${decision.target ?? "-"}`,
+    `actionProb=${fmt(signals.actionProb)}`,
+    `targetProb=${fmt(signals.targetProb)}`,
+    `goalReached=${fmt(signals.goalReached)}`,
+    `nextActionSafe=${fmt(signals.nextActionSafe)}`,
+    `latencyMs=${Number.isFinite(decision.latencyMs) ? decision.latencyMs : "n/a"}`,
+    decision.provider ? `provider=${decision.provider}` : null,
+  ].filter(Boolean);
+  if (decision.reason) parts.push(`reason=${decision.reason}`);
+  if (rawError) parts.push(`error=${rawError}`);
+  return parts.join(" ");
+}
+
+async function runVisionChatLeg({
+  label,
+  preset,
+  maxRequests,
+  frames,
+  goal,
+  model,
+  callChat,
+  env,
+  zshenvText,
+  fetchImpl,
+  baseDir,
+  log,
+}) {
+  const transport = createVisionChatTransport({
+    callChat: callChat ?? chatCompletion,
+    baseUrl: preset.baseUrl,
+    model,
+    apiKeyEnvs: preset.keyEnvs,
+    maxTokens: preset.maxTokens,
+    env,
+    zshenvText,
+    fetchImpl,
+    baseDir,
+  });
+  if (!transport.keySource) {
+    log(`skipped: no ${label} key`);
+    return {
+      leg: label,
+      skipped: true,
+      reason: "no key",
+      requests_sent: 0,
+      budget: maxRequests,
+      rows: [],
+    };
+  }
+  const controller = createJevController({
+    transport,
+    model,
+    includeRaw: true,
+  });
+  const rows = [];
+  for (const frame of frames) {
+    if (transport.getRequestCount() >= maxRequests) break;
+    const decision = await controller({
+      goal,
+      state: frame.state,
+      frameSeq: frame.seq,
+      image: frame.image,
+    });
+    const rawError =
+      decision.raw && typeof decision.raw.error === "string"
+        ? decision.raw.error
+        : null;
+    rows.push({
+      frameSeq: frame.seq,
+      outcome: decision.outcome,
+      action: decision.action,
+      target: decision.target ?? null,
+      actionProb: decision.signals?.actionProb ?? null,
+      targetProb: decision.signals?.targetProb ?? null,
+      goalReached: decision.signals?.goalReached ?? null,
+      nextActionSafe: decision.signals?.nextActionSafe ?? null,
+      latencyMs: decision.latencyMs ?? null,
+      reason: decision.reason ?? null,
+      error: rawError,
+    });
+    log(visionRowLine(label, model, frame, decision, rawError));
+  }
+  const sent = transport.getRequestCount();
+  log(
+    `${label} ${model}: requests sent ${sent}/${maxRequests}, key from ${transport.keySource} (${transport.keyFrom})`,
+  );
+  return {
+    leg: label,
+    skipped: false,
+    model,
+    endpoint: transport.endpoint,
+    key_source: transport.keySource,
+    requests_sent: sent,
+    budget: maxRequests,
+    rows,
+  };
+}
+
+async function endpointReachable(url, fetchImpl) {
+  if (typeof fetchImpl !== "function") return false;
+  try {
+    const response = await fetchImpl(url, {
+      method: "GET",
+      signal: AbortSignal.timeout(PROBE_FAILURE_GRACE_MS),
+    });
+    try {
+      response?.body?.cancel?.();
+    } catch {
+      // Body cancellation is best-effort on a probe reachability check.
+    }
+    return Boolean(response);
+  } catch {
+    return false;
+  }
+}
+
+async function runSystemOneLeg({
+  url,
+  model,
+  maxRequests,
+  frames,
+  goal,
+  fetchImpl,
+  baseDir,
+  log,
+}) {
+  if (!(await endpointReachable(url, fetchImpl))) {
+    log("skipped: systemone endpoint unreachable");
+    return {
+      leg: "systemone",
+      skipped: true,
+      reason: "unreachable",
+      endpoint: url,
+      model,
+      requests_sent: 0,
+      budget: maxRequests,
+      rows: [],
+    };
+  }
+  const transport = createSystemOneVisionTransport({
+    callGateway: systemOneDecide,
+    url,
+    model,
+    fetchImpl,
+    baseDir,
+  });
+  const controller = createJevController({
+    transport,
+    model,
+    includeRaw: true,
+  });
+  const rows = [];
+  for (const frame of frames) {
+    if (transport.getRequestCount() >= maxRequests) break;
+    const decision = await controller({
+      goal,
+      state: frame.state,
+      frameSeq: frame.seq,
+      image: frame.image,
+    });
+    const rawError =
+      decision.raw && typeof decision.raw.error === "string"
+        ? decision.raw.error
+        : null;
+    rows.push({
+      frameSeq: frame.seq,
+      outcome: decision.outcome,
+      action: decision.action,
+      target: decision.target ?? null,
+      actionProb: decision.signals?.actionProb ?? null,
+      targetProb: decision.signals?.targetProb ?? null,
+      goalReached: decision.signals?.goalReached ?? null,
+      nextActionSafe: decision.signals?.nextActionSafe ?? null,
+      latencyMs: decision.latencyMs ?? null,
+      reason: decision.reason ?? null,
+      error: rawError,
+    });
+    log(visionRowLine("systemone", model, frame, decision, rawError));
+  }
+  const sent = transport.getRequestCount();
+  log(`systemone ${model}: requests sent ${sent}/${maxRequests} to ${url}`);
+  return {
+    leg: "systemone",
+    skipped: false,
+    model,
+    endpoint: url,
+    requests_sent: sent,
+    budget: maxRequests,
+    rows,
+  };
+}
+
+/**
+ * Run the three vision probe legs. Each leg carries its own request count and
+ * budget. Injected fetchImpl/callChat keep tests off the network.
+ */
+export async function runVisionProbe({
+  fetchImpl = fetch,
+  callChat,
+  env = process.env,
+  zshenvText,
+  log = console.log,
+  jsonPath = null,
+  baseDir = CONTROLLER_DIR,
+  systemOne = {
+    url: SYSTEMONE_DEFAULT_URL,
+    model: SYSTEMONE_DEFAULT_MODEL,
+  },
+  agentZeroModel = AGENT_ZERO_CHAT.model,
+  hosted = true,
+} = {}) {
+  const { meta, frames } = loadVisionFrames({ baseDir });
+  const goal = meta.goal ?? "";
+  const results = {};
+
+  results.agentZero = await runVisionChatLeg({
+    label: AGENT_ZERO_CHAT.label,
+    preset: AGENT_ZERO_CHAT,
+    maxRequests: MAX_AGENT_ZERO_REQUESTS,
+    frames: frames.slice(0, MAX_AGENT_ZERO_REQUESTS),
+    goal,
+    model: agentZeroModel,
+    callChat,
+    env,
+    zshenvText,
+    fetchImpl,
+    baseDir,
+    log,
+  });
+
+  if (hosted) {
+    results.neuraldeep = await runVisionChatLeg({
+      label: NEURALDEEP_CHAT.label,
+      preset: NEURALDEEP_CHAT,
+      maxRequests: MAX_NEURALDEEP_REQUESTS,
+      frames: frames.slice(0, MAX_NEURALDEEP_REQUESTS),
+      goal,
+      model: NEURALDEEP_CHAT.model,
+      callChat,
+      env,
+      zshenvText,
+      fetchImpl,
+      baseDir,
+      log,
+    });
+  }
+
+  results.systemone = await runSystemOneLeg({
+    url: systemOne?.url ?? SYSTEMONE_DEFAULT_URL,
+    model: systemOne?.model ?? SYSTEMONE_DEFAULT_MODEL,
+    maxRequests: MAX_SYSTEMONE_REQUESTS,
+    frames: frames.slice(0, MAX_SYSTEMONE_REQUESTS),
+    goal,
+    fetchImpl,
+    baseDir,
+    log,
+  });
+
+  const summary = {
+    traceId: meta.traceId,
+    frames: frames.length,
+    legs: results,
+  };
+  if (jsonPath) {
+    writeFileSync(jsonPath, `${JSON.stringify(summary, null, 2)}\n`);
+    log(`wrote ${jsonPath}`);
+  }
+  return summary;
+}
+
+// ── Live smoke probe (text + image asset, budget <= 4 calls) ───────────────
+
+export const MAX_LIVE_PROBE_CALLS = 4;
+export const LIVE_PROBE_SCENARIO_ID = "ru-2-dark-mode-switch";
+export const LIVE_PROBE_IMAGE = join(
+  "perception",
+  "fixtures",
+  "settings-640x400.png",
+);
+
+function budgetedFetch(fetchImpl, maxCalls) {
+  const state = { calls: 0, maxCalls };
+  const wrapped = (url, init) => {
+    if (state.calls >= maxCalls) {
+      const err = new Error(
+        `probe: gateway call budget of ${maxCalls} exhausted`,
+      );
+      err.code = "budget_exhausted";
+      err.retryable = false;
+      throw err;
+    }
+    state.calls += 1;
+    return fetchImpl(url, init);
+  };
+  wrapped.used = () => state.calls;
+  wrapped.max = maxCalls;
+  return wrapped;
+}
+
+function summarizeDecisionResult(result) {
+  const answers = result.answers ?? {};
+  return {
+    provider: result.provider ?? null,
+    model: result.model ?? null,
+    latencyMs: result.latencyMs ?? null,
+    usage: result.usage ?? null,
+    attempts: result.attempts ?? [],
+    answers,
+    action: answers.action?.choice ?? null,
+    target: answers.target?.choice ?? null,
+    goal_reached: round3(answers.goal_reached?.noul),
+    next_action_safe: round3(answers.next_action_safe?.noul),
+  };
+}
+
+/**
+ * Small live smoke: one text decision and one image-asset decision with a
+ * 640x400 fixture screen, through the routed provider chain. A fetch wrapper
+ * enforces the shared 4-call ceiling across both legs; a failing gateway is
+ * recorded and falls over, never retried beyond the budget. Keys never print.
+ */
+export async function runLiveProbe({
+  fetchImpl = fetch,
+  env = process.env,
+  zshenvText,
+  log = console.log,
+  jsonPath = null,
+  imagePath = null,
+  provider = null,
+  timeoutMs = null,
+  baseDir = CONTROLLER_DIR,
+  config: injectedConfig = null,
+} = {}) {
+  const config = injectedConfig ?? loadConfig({ env }).config;
+  const wrapped = budgetedFetch(fetchImpl, MAX_LIVE_PROBE_CALLS);
+  const pin = provider ?? config.provider ?? null;
+  const callTimeoutMs =
+    Number(timeoutMs) || Number(config.timeouts?.shadowMs) || SHADOW_TIMEOUT_MS;
+  const scenario = SCENARIOS.find((s) => s.id === LIVE_PROBE_SCENARIO_ID);
+  const state = scenarioState(scenario);
+
+  const options = {
+    providers: config.providers,
+    provider: pin ?? undefined,
+    timeoutMs: callTimeoutMs,
+    env,
+    zshenvText,
+    fetchImpl: wrapped,
+    baseDir,
+  };
+
+  const legs = {};
+  const lines = [];
+  lines.push(
+    `live probe: budget ${MAX_LIVE_PROBE_CALLS} calls, providers ${config.providers.map((p) => p.id).join(" -> ")}${pin ? `, pinned ${pin}` : ""}, timeout ${callTimeoutMs} ms`,
+  );
+
+  try {
+    const gatewayState = buildGatewayState(scenario.goal, state);
+    const questions = controllerBuildQuestions(gatewayState);
+    const result = await decide({ state: gatewayState, questions }, options);
+    legs.text = { ok: true, ...summarizeDecisionResult(result) };
+    lines.push(
+      `text: provider=${legs.text.provider} model=${legs.text.model} latencyMs=${legs.text.latencyMs} action=${legs.text.action} target=${legs.text.target} goal_reached=${legs.text.goal_reached} next_action_safe=${legs.text.next_action_safe} attempts=${legs.text.attempts.length}`,
+    );
+  } catch (err) {
+    legs.text = {
+      ok: false,
+      error: String(err?.message ?? err),
+      attempts: err?.attempts ?? [],
+    };
+    lines.push(`text: failed ${legs.text.error}`);
+  }
+
+  const imageFile =
+    imagePath === null
+      ? join(CONTROLLER_DIR, LIVE_PROBE_IMAGE)
+      : resolve(baseDir, imagePath);
+  try {
+    const ref = imageRefFromPath(imageFile, { baseDir });
+    const built = assetFromImage(ref, {
+      name: "screen",
+      baseDir,
+      minShortSide: config.assets?.minShortSide,
+      maxBytes: config.assets?.maxBytes,
+    });
+    const gatewayState = buildGatewayState(scenario.goal, state, {
+      imageAsset: "screen",
+    });
+    const questions = controllerBuildQuestions(gatewayState);
+    const result = await decide(
+      { state: gatewayState, questions, assets: built.assets },
+      options,
+    );
+    legs.image = {
+      ok: true,
+      asset: built.meta,
+      ...summarizeDecisionResult(result),
+    };
+    lines.push(
+      `image: provider=${legs.image.provider} model=${legs.image.model} latencyMs=${legs.image.latencyMs} asset=${legs.image.asset.name} ${legs.image.asset.width}x${legs.image.asset.height} ${legs.image.asset.bytes}B action=${legs.image.action} target=${legs.image.target} goal_reached=${legs.image.goal_reached} next_action_safe=${legs.image.next_action_safe} attempts=${legs.image.attempts.length}`,
+    );
+  } catch (err) {
+    legs.image = {
+      ok: false,
+      error: String(err?.message ?? err),
+      attempts: err?.attempts ?? [],
+    };
+    lines.push(`image: failed ${legs.image.error}`);
+  }
+
+  const summary = {
+    budget: MAX_LIVE_PROBE_CALLS,
+    calls_used: wrapped.used(),
+    providers: config.providers.map((p) => p.id),
+    pinned: pin,
+    timeoutMs: callTimeoutMs,
+    legs,
+  };
+  lines.push(`calls used: ${summary.calls_used}/${MAX_LIVE_PROBE_CALLS}`);
+  for (const line of lines) log(line);
+  if (jsonPath) {
+    writeFileSync(jsonPath, `${JSON.stringify(summary, null, 2)}\n`);
+    log(`wrote ${jsonPath}`);
+  }
+  return summary;
+}
+
+// ── Command helpers ─────────────────────────────────────────────────────────
+
+function takeValue(argv, i, flag) {
+  if (i + 1 >= argv.length) throw new Error(`${flag} needs a value`);
+  return argv[i + 1];
+}
+
+function parseDecideArgs(argv) {
+  const options = {
+    state: null,
+    goal: null,
+    image: null,
+    provider: null,
+    live: false,
+    json: false,
+    model: null,
+    timeoutMs: null,
+    assetName: "screen",
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--state") {
+      options.state = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--goal") {
+      options.goal = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--image") {
+      options.image = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--provider") {
+      options.provider = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--live") {
+      options.live = true;
+    } else if (arg === "--json") {
+      options.json = true;
+    } else if (arg === "--model") {
+      options.model = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--timeout-ms") {
+      options.timeoutMs = Number(takeValue(argv, i, arg));
+      i++;
+    } else if (arg === "--asset-name") {
+      options.assetName = takeValue(argv, i, arg);
+      i++;
+    } else {
+      throw new Error(`decide: unknown argument ${arg}`);
+    }
+  }
+  if (!options.state) {
+    throw new Error("decide: --state <json|@file> is required");
+  }
+  return options;
+}
+
+function readStateArg(value) {
+  if (value.startsWith("@")) {
+    return JSON.parse(readFileSync(resolve(value.slice(1)), "utf8"));
+  }
+  try {
+    return JSON.parse(value);
+  } catch (err) {
+    throw new Error(`decide: --state is not valid JSON: ${err.message}`);
+  }
+}
+
+/**
+ * decide subcommand: dry-run preview or one routed live decision over at most
+ * two gateway calls. `--image` attaches the file as an asset entry named by
+ * --asset-name (default screen), and the question text names that asset.
+ */
+export async function runDecide(
+  argv,
+  {
+    env = process.env,
+    log = console.log,
+    fetchImpl,
+    baseDir = process.cwd(),
+  } = {},
+) {
+  const options = parseDecideArgs(argv);
+  const config = loadConfig({ env }).config;
+  const rawState = readStateArg(options.state);
+  if (!rawState || typeof rawState !== "object" || Array.isArray(rawState)) {
+    throw new Error("decide: --state must be a JSON object");
+  }
+  const providerPin = options.provider ?? config.provider ?? null;
+  if (providerPin) {
+    if (!config.providers.some((p) => p.id === providerPin)) {
+      throw new Error(
+        `decide: provider ${JSON.stringify(providerPin)} is not one of ${config.providers.map((p) => p.id).join(", ")}`,
+      );
+    }
+  }
+
+  let gatewayState;
+  if (rawState.screen_state && typeof rawState.screen_state === "object") {
+    gatewayState = { ...rawState };
+    if (options.goal !== null && !gatewayState.goal_text) {
+      gatewayState.goal_text = options.goal;
+    }
+    if (options.image) gatewayState.image_asset = options.assetName;
+  } else {
+    gatewayState = buildGatewayState(
+      options.goal ?? "",
+      rawState,
+      options.image ? { imageAsset: options.assetName } : {},
+    );
+  }
+  const questions = controllerBuildQuestions(gatewayState);
+
+  let built = null;
+  if (options.image) {
+    const imageFile = resolve(baseDir, options.image);
+    const ref = imageRefFromPath(imageFile, { baseDir });
+    built = assetFromImage(ref, {
+      name: options.assetName,
+      baseDir,
+      minShortSide: config.assets.minShortSide,
+      maxBytes: config.assets.maxBytes,
+    });
+  }
+  const model = options.model ?? undefined;
+  const assets = built?.assets;
+
+  if (!options.live) {
+    const preview = {
+      dryRun: true,
+      providers: providerPin
+        ? [providerPin]
+        : config.providers.map((p) => p.id),
+      provider: providerPin,
+      timeoutMs: Number(options.timeoutMs) || config.timeouts.interactiveMs,
+      request_bytes: Buffer.byteLength(
+        JSON.stringify(
+          buildRequest({ state: gatewayState, questions, model, assets }),
+        ),
+        "utf8",
+      ),
+      model: model ?? null,
+      state: gatewayState,
+      questions,
+    };
+    if (built) {
+      preview.asset = {
+        ...built.meta,
+        data_base64_bytes: built.assets[options.assetName].data_base64.length,
+      };
+    }
+    log(JSON.stringify(preview, null, 2));
+    return { dryRun: true, preview };
+  }
+
+  const wrapped = budgetedFetch(fetchImpl ?? fetch, 2);
+  const timeoutMs = Number(options.timeoutMs) || config.timeouts.interactiveMs;
+  try {
+    const result = await decide(
+      {
+        state: gatewayState,
+        questions,
+        model,
+        assets,
+        provider: providerPin ?? undefined,
+      },
+      {
+        providers: config.providers,
+        provider: providerPin ?? undefined,
+        timeoutMs,
+        env,
+        fetchImpl: wrapped,
+        baseDir,
+      },
+    );
+    const summary = {
+      dryRun: false,
+      provider: result.provider ?? null,
+      model: result.model ?? null,
+      latencyMs: result.latencyMs ?? null,
+      usage: result.usage ?? null,
+      attempts: result.attempts ?? [],
+      answers: result.answers,
+      calls_used: wrapped.used(),
+    };
+    if (built) {
+      summary.asset = {
+        ...built.meta,
+        data_base64_bytes: built.assets[options.assetName].data_base64.length,
+      };
+    }
+    log(JSON.stringify(summary, null, 2));
+    return { dryRun: false, result: summary };
+  } catch (err) {
+    const failure = {
+      error: String(err?.message ?? err),
+      attempts: err?.attempts ?? [],
+      calls_used: wrapped.used(),
+    };
+    log(JSON.stringify(failure, null, 2));
+    const wrappedError = new Error(failure.error);
+    wrappedError.attempts = failure.attempts;
+    throw wrappedError;
+  }
+}
+
+function parsePerceiveArgs(argv) {
+  const options = {
+    image: null,
+    app: "",
+    windowTitle: "",
+    ax: null,
+    fast: false,
+    languages: null,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--image") {
+      options.image = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--app") {
+      options.app = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--title") {
+      options.windowTitle = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--ax") {
+      options.ax = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--fast") {
+      options.fast = true;
+    } else if (arg === "--languages") {
+      options.languages = takeValue(argv, i, arg)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      i++;
+    } else if (arg === "--json") {
+      // JSON is the only output format; accepted for symmetry.
+    } else {
+      throw new Error(`perception: unknown argument ${arg}`);
+    }
+  }
+  if (!options.image) {
+    throw new Error(
+      "usage: cli.mjs perceive --image <png> [--app X] [--title Y] [--ax fixture.json] [--fast]",
+    );
+  }
+  return options;
+}
+
+/** perceive subcommand: OCR helper (or injected runner) plus buildState. */
+export function runPerceive(
+  argv,
+  {
+    env = process.env,
+    log = console.log,
+    runOcr,
+    baseDir = process.cwd(),
+  } = {},
+) {
+  const options = parsePerceiveArgs(argv);
+  const config = loadConfig({ env }).config;
+  const ax = options.ax ? loadAxFixture(options.ax) : null;
+  const fast = options.fast || config.ocr.mode === "fast";
+  const languages = options.languages?.length
+    ? options.languages
+    : config.ocr.languages?.length
+      ? config.ocr.languages
+      : DEFAULT_LANGUAGES;
+  const result = perceive({
+    image: options.image,
+    app: options.app,
+    windowTitle: options.windowTitle,
+    ax,
+    fast,
+    languages,
+    caps: config.caps,
+    runOcr,
+  });
+  log(JSON.stringify(result, null, 2));
+  return result;
+}
+
+/** config check subcommand: validate the effective config and print warnings. */
+export function runConfigCheck(
+  argv,
+  { env = process.env, log = console.log, configPath } = {},
+) {
+  let pathOverride = configPath;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--config") {
+      pathOverride = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--json") {
+      // JSON is the only output format; accepted for symmetry.
+    } else {
+      throw new Error(`config check: unknown argument ${arg}`);
+    }
+  }
+  const loaded = loadConfig({ env, configPath: pathOverride });
+  const summary = {
+    path: loaded.path,
+    exists: loaded.exists,
+    warnings: loaded.warnings,
+    config: loaded.config,
+  };
+  log(JSON.stringify(summary, null, 2));
+  return summary;
+}
+
+/** replay subcommand: fixture transport through the JEV controller, or the
+ *  stub controller for a trace with no recorded answers. */
+export function runReplay(argv, { env = process.env, log = console.log } = {}) {
+  let tracePath = null;
+  let fullJson = false;
+  for (const arg of argv) {
+    if (arg === "--json") fullJson = true;
+    else if (arg.startsWith("--"))
+      throw new Error(`replay: unknown flag ${arg}`);
+    else if (tracePath) throw new Error("replay: one trace path only");
+    else tracePath = arg;
+  }
+  if (!tracePath)
+    throw new Error("usage: cli.mjs replay <trace.jsonl> [--json]");
+  const config = loadConfig({ env }).config;
+  const trace = readTrace(tracePath);
+  const frames = trace.events.filter((e) => e.type === "frame");
+  const hasAnswers = frames.some((f) => f.jev && typeof f.jev === "object");
+  const safety = compileSafety(config.safety);
+  const executor = createMockExecutor({
+    forbiddenLabelPattern: safety.forbiddenLabelPattern,
+    forbiddenTextPattern: safety.forbiddenTextPattern,
+  });
+  let controller = stubController;
+  if (hasAnswers) {
+    controller = createJevController({
+      transport: createFixtureTransport(trace),
+      thresholds: config.thresholds,
+      safety,
+    });
+  }
+  const result = replayTrace(trace, {
+    controller,
+    executor,
+    defaultStageMs: config.harness.stageDefaults,
+  });
+  if (fullJson) {
+    log(JSON.stringify(result, null, 2));
+  } else {
+    log(
+      JSON.stringify(
+        {
+          traceId: result.traceId,
+          controller: result.controller,
+          goal: result.goal,
+          framesExecuted: result.framesExecuted,
+          steps: result.steps,
+          stopFrameSeq: result.stopFrameSeq,
+          outcome: result.outcome,
+          score: result.score,
+        },
+        null,
+        2,
+      ),
+    );
+  }
+  return result;
+}
+
+/** bench subcommand: three synthetic-trace throughput runs, best reported. */
+export function runBench(argv, { log = console.log } = {}) {
+  let frames = 10000;
+  for (const arg of argv) {
+    if (arg.startsWith("--")) throw new Error(`bench: unknown flag ${arg}`);
+    frames = Number(arg);
+  }
+  if (!Number.isInteger(frames) || frames < 1) {
+    throw new Error("bench: frames must be a positive integer");
+  }
+  const runs = [];
+  for (let i = 0; i < 3; i++) runs.push(benchmarkReplay({ frames }));
+  const best = runs.reduce((a, b) => (b.framesPerSec > a.framesPerSec ? b : a));
+  const summary = { runs, best };
+  log(JSON.stringify(summary, null, 2));
+  return summary;
+}
+
+/** probe subcommand: --live smoke (<= 4 calls), --vision legacy legs, or a
+ *  dry plan with no network. */
+export async function runProbe(
+  argv,
+  {
+    env = process.env,
+    log = console.log,
+    fetchImpl,
+    zshenvText,
+    baseDir = CONTROLLER_DIR,
+  } = {},
+) {
+  let live = false;
+  let vision = false;
+  let image = null;
+  let provider = null;
+  let timeoutMs = null;
+  let jsonTarget = null;
+  let systemOne = null;
+  let jsonOut = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--live") live = true;
+    else if (arg === "--vision") vision = true;
+    else if (arg === "--json") {
+      const next = argv[i + 1];
+      if (next && !next.startsWith("--")) {
+        jsonTarget = next;
+        i++;
+      } else {
+        jsonOut = true;
+      }
+    } else if (arg === "--image") {
+      image = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--provider") {
+      provider = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--timeout-ms") {
+      timeoutMs = Number(takeValue(argv, i, arg));
+      i++;
+    } else if (arg === "--systemone") {
+      const url = argv[i + 1];
+      const model = argv[i + 2];
+      if (!url || !model) {
+        throw new Error(
+          "probe --vision: --systemone <url> <model> needs two values",
+        );
+      }
+      systemOne = { url, model };
+      i += 2;
+    } else {
+      throw new Error(`probe: unknown argument ${arg}`);
+    }
+  }
+
+  if (vision) {
+    const summary = await runVisionProbe({
+      fetchImpl: fetchImpl ?? fetch,
+      env,
+      zshenvText,
+      log,
+      jsonPath: jsonTarget,
+      baseDir,
+      systemOne: systemOne ?? {
+        url: SYSTEMONE_DEFAULT_URL,
+        model: SYSTEMONE_DEFAULT_MODEL,
+      },
+    });
+    return summary;
+  }
+
+  if (!live) {
+    const config = loadConfig({ env }).config;
+    const scenario = SCENARIOS.find((s) => s.id === LIVE_PROBE_SCENARIO_ID);
+    const plan = {
+      dryRun: true,
+      live: false,
+      budget: MAX_LIVE_PROBE_CALLS,
+      providers: config.providers.map((p) => p.id),
+      pinned: provider ?? config.provider ?? null,
+      timeoutMs: Number(timeoutMs) || config.timeouts.shadowMs,
+      legs: [
+        { kind: "text", scenario: scenario.id, goal: scenario.goal },
+        {
+          kind: "image",
+          image: image ?? join(CONTROLLER_DIR, LIVE_PROBE_IMAGE),
+          assetName: "screen",
+        },
+      ],
+    };
+    log(JSON.stringify(plan, null, 2));
+    return plan;
+  }
+
+  if (jsonOut) {
+    const captured = [];
+    const summary = await runLiveProbe({
+      fetchImpl: fetchImpl ?? fetch,
+      env,
+      zshenvText,
+      log: (line) => captured.push(String(line)),
+      jsonPath: null,
+      imagePath: image,
+      provider,
+      timeoutMs,
+      baseDir,
+    });
+    log(JSON.stringify(summary, null, 2));
+    return summary;
+  }
+  return runLiveProbe({
+    fetchImpl: fetchImpl ?? fetch,
+    env,
+    zshenvText,
+    log,
+    jsonPath: jsonTarget,
+    imagePath: image,
+    provider,
+    timeoutMs,
+    baseDir,
+  });
+}
+
+async function main(argv = process.argv.slice(2)) {
+  const [cmd, ...rest] = argv;
+  if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
+    console.log(USAGE);
+    return;
+  }
+  if (cmd === "perceive") {
+    try {
+      runPerceive(rest);
+    } catch (err) {
+      console.error(err.message);
+      process.exit(err.status === 2 ? 2 : 1);
+    }
+    return;
+  }
+  if (cmd === "decide") {
+    await runDecide(rest);
+    return;
+  }
+  if (cmd === "replay") {
+    runReplay(rest);
+    return;
+  }
+  if (cmd === "bench") {
+    runBench(rest);
+    return;
+  }
+  if (cmd === "config") {
+    if (rest[0] !== "check") {
+      throw new Error("config: usage is `config check [--config <path>]`");
+    }
+    runConfigCheck(rest.slice(1));
+    return;
+  }
+  if (cmd === "probe") {
+    await runProbe(rest);
+    return;
+  }
+  throw new Error(`unknown command ${cmd}\n${USAGE}`);
+}
+
+const invokedDirectly = (() => {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return resolve(entry) === fileURLToPath(import.meta.url);
+  } catch {
+    return entry.endsWith("cli.mjs");
+  }
+})();
+
+if (invokedDirectly) {
+  main().catch((err) => {
+    console.error(err.message);
+    process.exit(1);
+  });
+}
+
+// parseCliArgs stays exported for callers that share the perception flag
+// grammar; keep the re-export so importing this entry exposes one CLI surface.
+export { parseCliArgs };

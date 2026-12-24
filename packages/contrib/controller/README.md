@@ -1,0 +1,106 @@
+# controller
+
+A JEV-based desktop controller library and CLI for pi-braid-contrib: it compacts a
+screen state, asks a typed decision model for the next action, gates the answer
+through thresholds and a safety floor, and replays traces deterministically through
+a harness. Plain Node ESM, stdlib only, no `index.ts` extension surface and no
+`pi.extensions` entry: this module is imported or run through its CLI, not loaded as
+a pi extension.
+
+## Layout
+
+| path                                                | role                                                                                                                 |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `controller.mjs`                                    | `createJevController`, `createLiveTransport`, state/questions builders, thresholds, safety floor                     |
+| `decision-client.mjs`                               | decision request builder, provider routing (agent-zero, venice), image asset validation, key resolution              |
+| `config.mjs`, `config.example.json`                 | defaults, strict validation, env overrides, safety regex compilation, config path under the braid home               |
+| `harness.mjs`                                       | trace schema and validation, virtual clock, stub controller, mock executor, fixture transport, replay scoring, bench |
+| `vision-transport.mjs`                              | System One and vision-chat transports for the vision arm (image data URI path)                                       |
+| `perception/perception.mjs`, `perception/ocr.swift` | Vision OCR helper wrapper and `buildState` compaction from AX nodes and OCR lines                                    |
+| `cli.mjs`                                           | one CLI entry: `perceive`, `decide`, `replay`, `bench`, `config check`, `probe`                                      |
+| `fixtures/`, `perception/fixtures/`                 | traces, synthetic images and screens with manifests                                                                  |
+| `test/`                                             | node:test suites; `node --test packages/contrib/controller/test/`                                                    |
+| `DESIGN.md`                                         | full design contract, measured facts, latency budget, open items                                                     |
+
+## Exports
+
+- `decision-client.mjs`: `DEFAULT_PROVIDERS`, `PROVIDER_PRESETS`, `buildRequest`,
+  `classify`, `decide`, `resolveKey`, `resolveProviderKey`, `assetFromImage`,
+  `imageRefFromPath`, `imageDimensions`, `buildRequest`, `DEFAULT_URL`,
+  `DEFAULT_MODEL`, `INTERACTIVE_TIMEOUT_MS`, `SHADOW_TIMEOUT_MS`, `ASSET_MAX_BYTES`,
+  `ASSET_MIN_SHORT_SIDE`.
+- `controller.mjs`: `createJevController`, `createLiveTransport`,
+  `buildGatewayState`, `buildQuestions`, `stateHash`, `DEFAULT_THRESHOLDS`,
+  `DEFAULT_SAFETY`, `OUTCOMES`, `INTERACTIVE_TIMEOUT_MS`, `ASSET_NAME`.
+- `config.mjs`: `loadConfig`, `validateConfig`, `applyEnvOverrides`, `defaultConfig`,
+  `compileSafety`, `defaultConfigPath`, `resolveConfigPath`, `braidRoot`.
+- `harness.mjs`: `replayTrace`, `validateTrace`, `parseTraceJsonl`, `traceToJsonl`,
+  `readTrace`, `writeTrace`, `createFixtureTransport`, `createMockExecutor`,
+  `stubController`, `benchmarkReplay`, `buildSyntheticTrace`, `buildPassingTrace`,
+  `buildSafetyTrace`, `buildFailingTrace`, `scoreRun`, `replayDigest`.
+- `vision-transport.mjs`: `createSystemOneVisionTransport`,
+  `createVisionChatTransport`, `imageDataUri`, `chatCompletion`, `systemOneDecide`,
+  `buildVisionChatPrompt`, `parseVisionChatReply`, `VISION_CHAT_PRESETS`.
+- `perception/perception.mjs`: `perceive`, `buildState`, `stateHash`, `runOcr`,
+  `ensureOcrBinary`, `loadAxFixture`, `parseCliArgs`.
+
+## Provider routing and image assets
+
+`decide()` tries `providers` in order. Defaults are agent-zero primary
+(`https://llm.agent-zero.ai/v1`, model `jev-latest`, key `AGENT_ZERO_API_KEY_P0`)
+then venice fallback (`https://api.venice.ai/api/v1`, models `jev-latest`,
+`jev-1-16-0`, `clef-api`, key `VENICE_API_KEY`). It falls over on transport errors,
+timeouts, HTTP 429/5xx and non-JSON replies; any other 4xx stops the chain because the
+payload itself is wrong. `provider` pins one provider and bypasses failover. Results
+carry `provider`, `model`, `latencyMs`, `usage`, `answers` and `attempts`; keys are
+resolved from the environment then `~/.zshenv` and never printed, logged or stored.
+
+An attached image travels as an entry in the request `assets` map
+(`{ name: { data_base64, format } }`), never as an `images` array (both gateways
+reject it with HTTP 400). The client refuses an asset before any network call when it
+is not PNG/JPEG, exceeds 2 MiB, lacks a matching 64-hex sha256, or decodes to a short
+side under 320 px.
+
+## CLI
+
+Run from the repository root with Node 24 or newer:
+
+```bash
+node packages/contrib/controller/cli.mjs config check --json
+node packages/contrib/controller/cli.mjs perceive --image packages/contrib/controller/perception/fixtures/settings-640x400.png --ax packages/contrib/controller/perception/fixtures/ax-settings.json --app Settings --title Settings
+node packages/contrib/controller/cli.mjs decide --state '{"app":"Settings","window_title":"Appearance","focused":null,"elements":[{"id":"e1","role":"switch","label":"Dark mode","checked":false}]}' --goal "turn on dark mode" --image packages/contrib/controller/perception/fixtures/settings-640x400.png
+node packages/contrib/controller/cli.mjs decide --state @state.json --goal "turn on dark mode" --live --json
+node packages/contrib/controller/cli.mjs replay packages/contrib/controller/fixtures/clean-goal.jsonl --json
+node packages/contrib/controller/cli.mjs bench 10000
+node packages/contrib/controller/cli.mjs probe --live --json
+```
+
+`decide` without `--live` prints the dry-run request preview and spends no network
+call; `--live` sends one routed decision over at most two gateway calls. `probe`
+without `--live` prints the plan; `probe --live` runs one text decision and one
+640x400 asset decision with the budget of four gateway calls total, falling over per
+leg and recording any failure. `probe --vision` keeps the legacy vision-probe legs
+with their own budgets and skip conditions. Keys are never printed.
+
+## Configuration
+
+The effective config is `<braid home>/controller/config.json` (default
+`~/.pi/agent/braid/controller/config.json`, `BRAID_HOME` relocates it,
+`JEV_CONTROLLER_CONFIG` overrides the path). `config.example.json` mirrors the
+defaults: thresholds, safety forbidden words including Cyrillic `Удалить`,
+`Отправить`, `Оплатить`, `Установить`, `Стереть`, caps, providers, timeouts, OCR
+languages and mode, harness stage defaults, and asset guards. Unknown keys warn;
+wrong types or out-of-range values fail naming the key path. `JEV_CONTROLLER_*`
+environment variables override thresholds, timeouts, OCR mode/languages and the
+provider pin. See `DESIGN.md` for the full table.
+
+## Tests
+
+```bash
+node --test packages/contrib/controller/test/
+```
+
+The suites cover the controller gates and safety floor, harness determinism and
+scoring, vision transports and fixtures, perception OCR and state compaction,
+configuration defaults and validation, provider routing and asset guards, and the
+CLI commands. No test touches the network or a real screen.

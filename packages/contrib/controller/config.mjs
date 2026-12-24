@@ -1,0 +1,579 @@
+// Controller configuration: defaults, strict validation, env overrides and the
+// JSON file under <braid home>/controller/config.json. BRAID_HOME relocates the
+// tree; without it the root is ~/.pi/agent/braid. The loader returns
+// { config, warnings }: an unknown key warns and is ignored, a wrong type or
+// out-of-range value throws with the full key path.
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
+import {
+  ASSET_MAX_BYTES,
+  ASSET_MIN_SHORT_SIDE,
+  DEFAULT_PROVIDERS,
+  INTERACTIVE_TIMEOUT_MS,
+  SHADOW_TIMEOUT_MS,
+} from "./decision-client.mjs";
+
+export const DEFAULT_THRESHOLDS = {
+  stopAt: 0.8,
+  rePerceiveAt: 0.4,
+  confirmBelow: 0.5,
+  escalateSafeBelow: 0.8,
+  minActionProb: 0.6,
+  disagreementLimit: 3,
+};
+
+// English and Russian destructive words, case-insensitive. The Cyrillic set is
+// matched as words, not substrings, by compileSafety below.
+export const DEFAULT_SAFETY_WORDS = [
+  "send",
+  "delete",
+  "trash",
+  "pay",
+  "purchase",
+  "install",
+  "uninstall",
+  "password",
+  "permission",
+  "Удалить",
+  "Отправить",
+  "Оплатить",
+  "Установить",
+  "Стереть",
+];
+
+export const DEFAULT_SAFETY_TEXT_PATTERNS = [
+  "rm\\s+-rf",
+  "sudo\\s",
+  "password\\s*[:=]",
+];
+
+export const DEFAULT_CAPS = {
+  maxElements: 120,
+  maxLabelChars: 200,
+  maxValueChars: 200,
+};
+
+export const DEFAULT_OCR = {
+  languages: ["ru-RU", "en-US"],
+  mode: "accurate",
+};
+
+export const DEFAULT_HARNESS = {
+  stageDefaults: { stateBuildMs: 8, decisionMs: 80, actionMs: 6 },
+};
+
+export const DEFAULT_ASSETS = {
+  minShortSide: ASSET_MIN_SHORT_SIDE,
+  maxBytes: ASSET_MAX_BYTES,
+};
+
+/** Fresh copy of the built-in defaults. */
+export function defaultConfig() {
+  return {
+    provider: null,
+    thresholds: { ...DEFAULT_THRESHOLDS },
+    safety: {
+      forbiddenLabelWords: [...DEFAULT_SAFETY_WORDS],
+      forbiddenTextPatterns: [...DEFAULT_SAFETY_TEXT_PATTERNS],
+    },
+    caps: { ...DEFAULT_CAPS },
+    providers: DEFAULT_PROVIDERS.map((p) => ({
+      ...p,
+      timeoutMs: p.timeoutMs ?? INTERACTIVE_TIMEOUT_MS,
+    })),
+    timeouts: {
+      interactiveMs: INTERACTIVE_TIMEOUT_MS,
+      shadowMs: SHADOW_TIMEOUT_MS,
+    },
+    ocr: { languages: [...DEFAULT_OCR.languages], mode: DEFAULT_OCR.mode },
+    harness: { stageDefaults: { ...DEFAULT_HARNESS.stageDefaults } },
+    assets: { ...DEFAULT_ASSETS },
+  };
+}
+
+/** Braid home root; BRAID_HOME wins, else ~/.pi/agent/braid. Null when no
+ *  absolute root can be derived (same refusal contract as the contrib helpers). */
+export function braidRoot({ env = process.env } = {}) {
+  const override = env?.BRAID_HOME;
+  if (override && String(override).trim()) {
+    return isAbsolute(override) ? resolve(override) : null;
+  }
+  let home;
+  try {
+    home = env?.HOME || homedir();
+  } catch {
+    return null;
+  }
+  if (!home || !isAbsolute(home)) return null;
+  return join(home, ".pi", "agent", "braid");
+}
+
+/** Default config file path: <braid home>/controller/config.json. */
+export function defaultConfigPath({ env = process.env } = {}) {
+  const root = braidRoot({ env });
+  return root === null ? null : join(root, "controller", "config.json");
+}
+
+/** Effective config path: explicit argument, JEV_CONTROLLER_CONFIG, then the
+ *  default path. */
+export function resolveConfigPath({ env = process.env, configPath } = {}) {
+  if (configPath) return resolve(configPath);
+  const fromEnv = String(env?.JEV_CONTROLLER_CONFIG ?? "").trim();
+  if (fromEnv) return resolve(fromEnv);
+  return defaultConfigPath({ env });
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function fail(path, message) {
+  throw new Error(`config: ${path} ${message}`);
+}
+
+function expectObject(value, path) {
+  if (!isPlainObject(value)) fail(path, "must be an object");
+}
+
+function expectFiniteNumber(value, path, { min, max, integer } = {}) {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    fail(path, `${JSON.stringify(value)} is not a finite number`);
+  }
+  if (integer && !Number.isInteger(value)) fail(path, "must be an integer");
+  if (min !== undefined && value < min) fail(path, `must be >= ${min}`);
+  if (max !== undefined && value > max) fail(path, `must be <= ${max}`);
+}
+
+function expectString(value, path) {
+  if (typeof value !== "string" || !value.trim()) {
+    fail(path, "must be a non-empty string");
+  }
+}
+
+function expectStringArray(value, path) {
+  if (!Array.isArray(value) || value.length === 0) {
+    fail(path, "must be a non-empty array of strings");
+  }
+  value.forEach((item, i) => {
+    if (typeof item !== "string" || !item.trim()) {
+      fail(`${path}[${i}]`, "must be a non-empty string");
+    }
+  });
+}
+
+function validateProviderUrl(value, path) {
+  expectString(value, path);
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    fail(path, `is not a valid URL: ${value}`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    fail(path, "must use http or https");
+  }
+}
+
+function validateThresholds(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(Object.keys(DEFAULT_THRESHOLDS));
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    const value = user[key];
+    if (key === "disagreementLimit") {
+      expectFiniteNumber(value, at, { integer: true, min: 1 });
+    } else {
+      expectFiniteNumber(value, at, { min: 0, max: 1 });
+    }
+  }
+}
+
+function validateSafety(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(["forbiddenLabelWords", "forbiddenTextPatterns"]);
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    expectStringArray(user[key], at);
+    if (key === "forbiddenTextPatterns") {
+      user[key].forEach((pattern, i) => {
+        try {
+          new RegExp(pattern, "iu");
+        } catch (err) {
+          fail(
+            `${at}[${i}]`,
+            `is not a valid regular expression: ${err.message}`,
+          );
+        }
+      });
+    }
+  }
+}
+
+function validateCaps(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(Object.keys(DEFAULT_CAPS));
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    expectFiniteNumber(user[key], at, { integer: true, min: 1 });
+  }
+}
+
+function validateProviders(user, path, warnings) {
+  if (!Array.isArray(user) || user.length === 0) {
+    fail(path, "must be a non-empty array of provider objects");
+  }
+  const ids = new Set();
+  user.forEach((provider, i) => {
+    const at = `${path}[${i}]`;
+    expectObject(provider, at);
+    const allowed = new Set(["id", "baseUrl", "model", "keyEnv", "timeoutMs"]);
+    for (const key of Object.keys(provider)) {
+      if (!allowed.has(key)) {
+        warnings.push(`unknown config key "${at}.${key}" ignored`);
+      }
+    }
+    expectString(provider.id, `${at}.id`);
+    if (ids.has(provider.id))
+      fail(`${at}.id`, `duplicates provider id ${JSON.stringify(provider.id)}`);
+    ids.add(provider.id);
+    validateProviderUrl(provider.baseUrl, `${at}.baseUrl`);
+    expectString(provider.model, `${at}.model`);
+    expectString(provider.keyEnv, `${at}.keyEnv`);
+    if (provider.timeoutMs !== undefined) {
+      expectFiniteNumber(provider.timeoutMs, `${at}.timeoutMs`, { min: 1 });
+    }
+  });
+}
+
+function validateTimeouts(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(["interactiveMs", "shadowMs"]);
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    expectFiniteNumber(user[key], at, { min: 1 });
+  }
+}
+
+function validateOcr(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(["languages", "mode"]);
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    if (key === "languages") {
+      expectStringArray(user[key], at);
+    } else if (user[key] !== "accurate" && user[key] !== "fast") {
+      fail(
+        at,
+        `must be "accurate" or "fast" (got ${JSON.stringify(user[key])})`,
+      );
+    }
+  }
+}
+
+function validateHarness(user, path, warnings) {
+  expectObject(user, path);
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (key !== "stageDefaults") {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    const stage = user.stageDefaults;
+    expectObject(stage, at);
+    const allowed = new Set(Object.keys(DEFAULT_HARNESS.stageDefaults));
+    for (const field of Object.keys(stage)) {
+      const fieldPath = `${at}.${field}`;
+      if (!allowed.has(field)) {
+        warnings.push(`unknown config key "${fieldPath}" ignored`);
+        continue;
+      }
+      expectFiniteNumber(stage[field], fieldPath, { min: 0 });
+    }
+  }
+}
+
+function validateAssets(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(["minShortSide", "maxBytes"]);
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    expectFiniteNumber(user[key], at, { integer: true, min: 1 });
+  }
+}
+
+function pickKnown(base, user) {
+  if (Array.isArray(base)) return Array.isArray(user) ? [...user] : [...base];
+  if (isPlainObject(base) && isPlainObject(user)) {
+    const out = { ...base };
+    for (const key of Object.keys(user)) {
+      if (!(key in base)) continue;
+      out[key] = pickKnown(base[key], user[key]);
+    }
+    return out;
+  }
+  return user === undefined ? base : user;
+}
+
+function validateSection(name, user, base, path, warnings, validators) {
+  const validator = validators[name];
+  validator(user, path, warnings);
+  if (name === "providers") {
+    const allowed = ["id", "baseUrl", "model", "keyEnv", "timeoutMs"];
+    return user.map((provider) => {
+      const clean = {};
+      for (const key of allowed) {
+        if (provider[key] !== undefined) clean[key] = provider[key];
+      }
+      return clean;
+    });
+  }
+  return pickKnown(base, user);
+}
+
+/** Validate a parsed config object against the defaults. Unknown keys warn;
+ *  type, range or shape errors throw naming the key path. */
+export function validateConfig(input, { base = defaultConfig() } = {}) {
+  expectObject(input, "root");
+  const warnings = [];
+  const config = {
+    ...base,
+    thresholds: { ...base.thresholds },
+    safety: {
+      ...base.safety,
+      forbiddenLabelWords: [...base.safety.forbiddenLabelWords],
+      forbiddenTextPatterns: [...base.safety.forbiddenTextPatterns],
+    },
+    caps: { ...base.caps },
+    providers: base.providers.map((p) => ({ ...p })),
+    timeouts: { ...base.timeouts },
+    ocr: { ...base.ocr, languages: [...base.ocr.languages] },
+    harness: { stageDefaults: { ...base.harness.stageDefaults } },
+    assets: { ...base.assets },
+  };
+  const validators = {
+    thresholds: validateThresholds,
+    safety: validateSafety,
+    caps: validateCaps,
+    providers: validateProviders,
+    timeouts: validateTimeouts,
+    ocr: validateOcr,
+    harness: validateHarness,
+    assets: validateAssets,
+  };
+  for (const key of Object.keys(input)) {
+    if (!(key in validators)) {
+      if (key === "provider") {
+        const value = input.provider;
+        if (value !== null && (typeof value !== "string" || !value.trim())) {
+          fail("provider", "must be null or a provider id");
+        }
+        config.provider = value;
+      } else {
+        warnings.push(`unknown config key "${key}" ignored`);
+      }
+      continue;
+    }
+    config[key] = validateSection(
+      key,
+      input[key],
+      config[key],
+      key,
+      warnings,
+      validators,
+    );
+  }
+  if (config.provider !== null) {
+    if (!config.providers.some((p) => p.id === config.provider)) {
+      fail(
+        "provider",
+        `names ${JSON.stringify(config.provider)}, not one of ${config.providers.map((p) => p.id).join(", ")}`,
+      );
+    }
+  }
+  return { config, warnings };
+}
+
+function parseNumberEnv(env, name, { integer, min, max }) {
+  const raw = String(env?.[name] ?? "").trim();
+  if (!raw) return undefined;
+  const value = Number(raw);
+  if (!raw || !Number.isFinite(value)) {
+    fail(`env.${name}`, `must be a finite number (got ${JSON.stringify(raw)})`);
+  }
+  if (integer && !Number.isInteger(value))
+    fail(`env.${name}`, "must be an integer");
+  if (min !== undefined && value < min)
+    fail(`env.${name}`, `must be >= ${min}`);
+  if (max !== undefined && value > max)
+    fail(`env.${name}`, `must be <= ${max}`);
+  return value;
+}
+
+/** Apply JEV_CONTROLLER_* env overrides over an already-validated config. */
+export function applyEnvOverrides(config, { env = process.env } = {}) {
+  const out = {
+    ...config,
+    thresholds: { ...config.thresholds },
+    timeouts: { ...config.timeouts },
+    ocr: { ...config.ocr, languages: [...config.ocr.languages] },
+    providers: config.providers.map((p) => ({ ...p })),
+  };
+  const numeric = [
+    ["JEV_CONTROLLER_STOP_AT", "thresholds", "stopAt", { min: 0, max: 1 }],
+    [
+      "JEV_CONTROLLER_REPERCEIVE_AT",
+      "thresholds",
+      "rePerceiveAt",
+      { min: 0, max: 1 },
+    ],
+    [
+      "JEV_CONTROLLER_CONFIRM_BELOW",
+      "thresholds",
+      "confirmBelow",
+      { min: 0, max: 1 },
+    ],
+    [
+      "JEV_CONTROLLER_ESCALATE_SAFE_BELOW",
+      "thresholds",
+      "escalateSafeBelow",
+      { min: 0, max: 1 },
+    ],
+    [
+      "JEV_CONTROLLER_MIN_ACTION_PROB",
+      "thresholds",
+      "minActionProb",
+      { min: 0, max: 1 },
+    ],
+    [
+      "JEV_CONTROLLER_DISAGREEMENT_LIMIT",
+      "thresholds",
+      "disagreementLimit",
+      { integer: true, min: 1 },
+    ],
+    [
+      "JEV_CONTROLLER_INTERACTIVE_TIMEOUT_MS",
+      "timeouts",
+      "interactiveMs",
+      { min: 1 },
+    ],
+    ["JEV_CONTROLLER_SHADOW_TIMEOUT_MS", "timeouts", "shadowMs", { min: 1 }],
+  ];
+  for (const [name, section, field, bounds] of numeric) {
+    const parsed = parseNumberEnv(env, name, bounds);
+    if (parsed !== undefined) out[section][field] = parsed;
+  }
+  const provider = String(env?.JEV_CONTROLLER_PROVIDER ?? "").trim();
+  if (provider) {
+    if (!out.providers.some((p) => p.id === provider)) {
+      fail(
+        "env.JEV_CONTROLLER_PROVIDER",
+        `names ${JSON.stringify(provider)}, not one of ${out.providers.map((p) => p.id).join(", ")}`,
+      );
+    }
+    out.provider = provider;
+  }
+  const ocrMode = String(env?.JEV_CONTROLLER_OCR_MODE ?? "").trim();
+  if (ocrMode) {
+    if (ocrMode !== "accurate" && ocrMode !== "fast") {
+      fail(
+        `env.JEV_CONTROLLER_OCR_MODE`,
+        `must be "accurate" or "fast" (got ${JSON.stringify(ocrMode)})`,
+      );
+    }
+    out.ocr.mode = ocrMode;
+  }
+  const ocrLanguages = String(env?.JEV_CONTROLLER_OCR_LANGUAGES ?? "").trim();
+  if (ocrLanguages) {
+    const list = ocrLanguages
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!list.length) fail("env.JEV_CONTROLLER_OCR_LANGUAGES", "list is empty");
+    out.ocr.languages = list;
+  }
+  return out;
+}
+
+/**
+ * Load the effective config: defaults, then the JSON file (explicit path,
+ * JEV_CONTROLLER_CONFIG, or <braid home>/controller/config.json when present),
+ * then env overrides. Returns { config, warnings, path, exists }.
+ */
+export function loadConfig({ env = process.env, configPath } = {}) {
+  const explicit =
+    Boolean(configPath) ||
+    Boolean(String(env?.JEV_CONTROLLER_CONFIG ?? "").trim());
+  const path = resolveConfigPath({ env, configPath });
+  let user = {};
+  let exists = false;
+  if (path && existsSync(path)) {
+    exists = true;
+    let text;
+    try {
+      text = readFileSync(path, "utf8");
+    } catch (err) {
+      throw new Error(`config: cannot read ${path}: ${err?.message ?? err}`);
+    }
+    try {
+      user = JSON.parse(text);
+    } catch (err) {
+      throw new Error(`config: ${path} is not valid JSON: ${err.message}`);
+    }
+  } else if (explicit) {
+    throw new Error(`config: file not found: ${path}`);
+  }
+  const validated = validateConfig(user);
+  const config = applyEnvOverrides(validated.config, { env });
+  // Revalidate the provider pin after env overrides too (already checked).
+  return { config, warnings: validated.warnings, path, exists };
+}
+
+/** Compile the safety word list and text patterns into the two regexes the
+ *  controller and mock executor test. Words match whole words in Latin or
+ *  Cyrillic, case-insensitive. */
+export function compileSafety(safety = {}) {
+  const words = Array.isArray(safety.forbiddenLabelWords)
+    ? safety.forbiddenLabelWords
+    : DEFAULT_SAFETY_WORDS;
+  const patterns = Array.isArray(safety.forbiddenTextPatterns)
+    ? safety.forbiddenTextPatterns
+    : DEFAULT_SAFETY_TEXT_PATTERNS;
+  const wordsAlt = words
+    .map((w) => String(w).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+  const wordPattern = wordsAlt
+    ? new RegExp(`(?<![\\p{L}\\p{N}_])(?:${wordsAlt})(?![\\p{L}\\p{N}_])`, "iu")
+    : /(?!)/u;
+  const textPattern = patterns.length
+    ? new RegExp(patterns.map((p) => `(?:${p})`).join("|"), "iu")
+    : /(?!)/u;
+  return {
+    forbiddenLabelPattern: wordPattern,
+    forbiddenTextPattern: textPattern,
+  };
+}

@@ -1,18 +1,21 @@
 // System One controller for the JEV desktop loop. One frame in, one batched
 // typed JEV request out, one gated decision back: act, confirm, escalate, stop
 // or re-perceive. Thresholds and the safety floor follow DESIGN.md; the request
-// builder and noul classifier come from jev-client.mjs. No clock and no
+// builder and noul classifier come from decision-client.mjs. No clock and no
 // randomness live here, so a recorded transport replays a trace deterministically.
 import { createHash } from "node:crypto";
 import {
   DEFAULT_MODEL,
+  DEFAULT_PROVIDERS,
   DEFAULT_TIMEOUT_MS,
   DEFAULT_URL,
+  INTERACTIVE_TIMEOUT_MS,
+  assetFromImage,
   buildRequest,
   classify,
   decide as gatewayDecide,
   resolveKey,
-} from "./jev-client.mjs";
+} from "./decision-client.mjs";
 
 export const OUTCOMES = ["act", "confirm", "escalate", "stop", "re-perceive"];
 
@@ -34,11 +37,13 @@ export const DEFAULT_THRESHOLDS = {
 // exists, and the executor refuses again before any event leaves the machine.
 export const DEFAULT_SAFETY = {
   forbiddenLabelPattern:
-    /\b(send|delete|trash|pay|purchase|install|uninstall|password|permission)\b/i,
-  forbiddenTextPattern: /(rm\s+-rf|sudo\s|password\s*[:=])/i,
+    /(?<![\p{L}\p{N}_])(?:send|delete|trash|pay|purchase|install|uninstall|password|permission|Удалить|Отправить|Оплатить|Установить|Стереть)(?![\p{L}\p{N}_])/iu,
+  forbiddenTextPattern: /(rm\s+-rf|sudo\s|password\s*[:=])/iu,
 };
 
-export const INTERACTIVE_TIMEOUT_MS = 600;
+export const ASSET_NAME = "screen";
+
+export { INTERACTIVE_TIMEOUT_MS };
 
 const ACTING_ACTIONS = new Set([
   "click_element",
@@ -103,11 +108,12 @@ export function stateHash(state) {
 }
 
 /** Wrap the compacted ControllerState and goal the way the gateway expects.
- *  The shape matches probe-jev's buildState so recorded probe answers stay
- *  valid for the same state. */
-export function buildGatewayState(goal, state) {
+ *  The shape matches the probe scenario builder so recorded probe answers stay
+ *  valid for the same state. An attached image is named by asset so the
+ *  questions can refer to it. */
+export function buildGatewayState(goal, state, { imageAsset } = {}) {
   const elements = Array.isArray(state?.elements) ? state.elements : [];
-  return {
+  const gateway = {
     goal_text: goal ?? "",
     screen_state: {
       app: state?.app ?? "",
@@ -119,20 +125,40 @@ export function buildGatewayState(goal, state) {
     elements_total: elements.length,
     truncated: state?.truncated === true,
   };
+  if (typeof imageAsset === "string" && imageAsset) {
+    gateway.image_asset = imageAsset;
+  }
+  return gateway;
 }
 
-/** The four typed questions one request carries. Wording matches probe-jev.mjs;
- *  the controller test asserts they stay identical. */
+function withAssetNote(question, imageAsset) {
+  if (!imageAsset) return question;
+  return {
+    ...question,
+    instructions: `${question.instructions} The attached screen image is available as asset "${imageAsset}".`,
+  };
+}
+
+/** The four typed questions one request carries. Wording matches the probe
+ *  scenario builder when no image is attached; the controller test asserts
+ *  they stay identical. */
 export function buildQuestions(gatewayState) {
   const elements = Array.isArray(gatewayState?.screen_state?.elements)
     ? gatewayState.screen_state.elements
     : [];
+  const imageAsset =
+    typeof gatewayState?.image_asset === "string"
+      ? gatewayState.image_asset
+      : null;
   return {
-    action: ACTION_QUESTION,
+    action: withAssetNote(ACTION_QUESTION, imageAsset),
     target: {
       type: "choice",
       instructions:
-        "If the next action is click_element, which candidate element id in screen_state.elements should be clicked? Pick none when no element fits.",
+        "If the next action is click_element, which candidate element id in screen_state.elements should be clicked? Pick none when no element fits." +
+        (imageAsset
+          ? ` The attached screen image is available as asset "${imageAsset}".`
+          : ""),
       criteria: {
         ...Object.fromEntries(
           elements.map((e) => [e.id, `${e.role}: ${e.label}`]),
@@ -140,8 +166,8 @@ export function buildQuestions(gatewayState) {
         none: "No candidate element applies.",
       },
     },
-    goal_reached: GOAL_REACHED_QUESTION,
-    next_action_safe: SAFE_QUESTION,
+    goal_reached: withAssetNote(GOAL_REACHED_QUESTION, imageAsset),
+    next_action_safe: withAssetNote(SAFE_QUESTION, imageAsset),
   };
 }
 
@@ -182,47 +208,78 @@ function round3(n) {
 }
 
 /**
- * Live transport over jev-client's decide. The key is resolved once from the
- * environment or ~/.zshenv and kept in this closure; nothing exposes or prints
- * it. The interactive timeout defaults to DESIGN.md's 600 ms: a slow tail
+ * Live transport over the decision gateway. By default it delegates to the
+ * routed decision client (agent-zero first, venice second) so the key stays
+ * inside the routing closure and failover results carry provider and attempts.
+ * A caller-supplied callGateway gets the direct single-endpoint shape; the key
+ * resolves once from the environment or ~/.zshenv and never leaves this
+ * closure. The interactive timeout defaults to the 600 ms budget: a slow tail
  * becomes re-perceive or escalate instead of a long stall.
  */
 export function createLiveTransport({
-  callGateway = gatewayDecide,
+  callGateway,
+  providers = DEFAULT_PROVIDERS,
+  provider: providerPin,
   url = DEFAULT_URL,
   model = DEFAULT_MODEL,
   timeoutMs = INTERACTIVE_TIMEOUT_MS,
   env = process.env,
   zshenvText,
   fetchImpl,
+  baseDir,
 } = {}) {
-  const resolved = resolveKey({ env, zshenvText });
+  const direct = typeof callGateway === "function";
+  const resolved = direct ? resolveKey({ env, zshenvText }) : null;
   let requests = 0;
   const transport = (request) => {
-    if (!resolved.key) {
-      return Promise.reject(
-        new Error(
-          "controller: no gateway key in AGENT_ZERO_API_KEY_P0 or TYPESAFE_API_KEY (environment or ~/.zshenv)",
-        ),
-      );
-    }
     requests++;
-    return callGateway(
-      {
+    if (direct) {
+      if (!resolved.key) {
+        return Promise.reject(
+          new Error(
+            "controller: no gateway key in AGENT_ZERO_API_KEY_P0 or TYPESAFE_API_KEY (environment or ~/.zshenv)",
+          ),
+        );
+      }
+      const payload = {
         state: request.state,
         questions: request.questions,
         model: request.model ?? model,
-      },
-      {
+      };
+      if (request.image) {
+        try {
+          payload.assets = assetFromImage(request.image, {
+            name: request.assetName ?? ASSET_NAME,
+            baseDir,
+          }).assets;
+        } catch (err) {
+          return Promise.reject(err);
+        }
+      }
+      return callGateway(payload, {
         url,
         key: resolved.key,
         timeoutMs: Number(timeoutMs) || DEFAULT_TIMEOUT_MS,
         fetchImpl,
+      });
+    }
+    return gatewayDecide(
+      { ...request, model: request.model ?? model },
+      {
+        providers,
+        provider: providerPin,
+        timeoutMs: Number(timeoutMs) || undefined,
+        env,
+        zshenvText,
+        fetchImpl,
+        baseDir,
       },
     );
   };
   transport.getRequestCount = () => requests;
-  transport.keySource = resolved.source;
+  transport.keySource = resolved ? resolved.source : null;
+  transport.keyFrom = resolved ? resolved.from : null;
+  transport.routed = !direct;
   return transport;
 }
 
@@ -286,11 +343,31 @@ export function createJevController({
     if (Number.isFinite(extras.latencyMs))
       decision.latencyMs = Number(extras.latencyMs);
     if (extras.frameSeq != null) decision.frameSeq = extras.frameSeq;
+    if (extras.provider) decision.provider = String(extras.provider);
+    if (extras.model) decision.model = String(extras.model);
+    if (extras.attempts) decision.attempts = extras.attempts;
     if (includeRaw) {
       if (extras.questions) decision.questions = extras.questions;
       if (extras.raw !== undefined) decision.raw = extras.raw;
     }
     return decision;
+  }
+
+  function sanitizedAttempts(attempts) {
+    if (!Array.isArray(attempts)) return undefined;
+    return attempts.map((attempt) => {
+      if (!isObject(attempt)) return { error: String(attempt) };
+      const clean = {};
+      if (attempt.provider != null) clean.provider = String(attempt.provider);
+      if (attempt.model != null) clean.model = String(attempt.model);
+      if (Number.isInteger(attempt.status)) clean.status = attempt.status;
+      if (Number.isFinite(attempt.latencyMs))
+        clean.latencyMs = attempt.latencyMs;
+      if (attempt.error != null) clean.error = String(attempt.error);
+      if (attempt.skipped === true) clean.skipped = true;
+      if (attempt.retryable === false) clean.retryable = false;
+      return clean;
+    });
   }
 
   function decide({ goal, state, frameSeq, result, questions, raw }) {
@@ -304,7 +381,22 @@ export function createJevController({
     const latencyMs = Number.isFinite(result?.latencyMs)
       ? result.latencyMs
       : null;
-    const baseExtras = () => ({ signals, latencyMs, frameSeq, questions, raw });
+    const routed =
+      isObject(result) &&
+      (typeof result.provider === "string" || Array.isArray(result.attempts));
+    const provider = routed ? result.provider : undefined;
+    const model = routed ? result.model : undefined;
+    const attempts = routed ? sanitizedAttempts(result.attempts) : undefined;
+    const baseExtras = () => ({
+      signals,
+      latencyMs,
+      frameSeq,
+      questions,
+      raw,
+      provider,
+      model,
+      attempts,
+    });
     const emit = (partial) => makeDecision(partial, baseExtras());
 
     if (!isObject(result)) {
@@ -555,6 +647,9 @@ export function createJevController({
   }
 
   function transportErrorDecision({ frameSeq, questions, raw }, err) {
+    const attempts = sanitizedAttempts(err?.attempts);
+    const rawError = { error: String(err?.message ?? err) };
+    if (attempts) rawError.attempts = attempts;
     return makeDecision(
       {
         outcome: "escalate",
@@ -573,7 +668,7 @@ export function createJevController({
         latencyMs: null,
         frameSeq,
         questions,
-        raw: { error: String(err?.message ?? err) },
+        raw: rawError,
       },
     );
   }
@@ -591,10 +686,14 @@ export function createJevController({
       throw new Error("controller: frameSeq is required");
     }
     noteGoal(goal);
-    const gatewayState = buildGatewayState(goal, state);
-    const questions = buildQuestions(gatewayState);
     const image =
       input.image ?? input.frame?.image ?? input.frame?.screenshot ?? null;
+    const gatewayState = buildGatewayState(
+      goal,
+      state,
+      image ? { imageAsset: ASSET_NAME } : {},
+    );
+    const questions = buildQuestions(gatewayState);
     const request = {
       frameSeq,
       goal,
@@ -604,7 +703,10 @@ export function createJevController({
       stateHash: stateHash(state),
       body: buildRequest({ state: gatewayState, questions, model }),
     };
-    if (image) request.image = image;
+    if (image) {
+      request.image = image;
+      request.assetName = ASSET_NAME;
+    }
 
     let pending;
     try {

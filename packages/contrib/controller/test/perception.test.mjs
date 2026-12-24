@@ -212,11 +212,12 @@ test("ocr.swift exits 2 with a clear stderr message for an unreadable file", (t)
 test("perception CLI exits 0 on the Settings fixture with state and timing", (t) => {
   const binary = ocrBinaryOrSkip(t);
   if (!binary) return;
-  const cli = join(PERCEPTION_DIR, "perception.mjs");
+  const cli = join(PERCEPTION_DIR, "..", "cli.mjs");
   const result = spawnSync(
     process.execPath,
     [
       cli,
+      "perceive",
       "--image",
       join(FIXTURE_DIR, "settings-640x400.png"),
       "--ax",

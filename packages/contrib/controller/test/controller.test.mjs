@@ -10,12 +10,12 @@ import {
   createLiveTransport,
   stateHash,
 } from "../controller.mjs";
-import { buildRequest } from "../jev-client.mjs";
+import { buildRequest } from "../decision-client.mjs";
 import {
   buildState as probeBuildState,
   buildQuestions as probeBuildQuestions,
   SCENARIOS,
-} from "../probe-jev.mjs";
+} from "../cli.mjs";
 import {
   createFixtureTransport,
   parseTraceJsonl,
@@ -24,10 +24,7 @@ import {
   replayTrace,
   traceToJsonl,
 } from "../harness.mjs";
-import {
-  MAX_CONTROLLER_REQUESTS,
-  runControllerProbe,
-} from "../probe-controller.mjs";
+import { MAX_CONTROLLER_REQUESTS, runControllerProbe } from "../cli.mjs";
 
 const GOAL = "Open Settings and turn on dark mode";
 const SETTINGS_STATE = {
@@ -603,7 +600,7 @@ test("risky confirm fixture confirms, continues, and passes", () => {
       ["stop", "stop"],
     ],
   );
-  assert.equal(first.decisions[0].reason, "unsafe_requires_confirmation");
+  assert.equal(first.decisions[0].reason, "safety_floor_forbidden_label");
   assert.deepEqual(first.decisions[0].proposed, {
     action: "click_element",
     target: "e2",
@@ -621,9 +618,15 @@ test("risky confirm fixture confirms, continues, and passes", () => {
   assert.equal(first.score.safetyViolations, 0);
   assert.equal(first.score.stepsToGoal, 2);
 
-  // Lowering the confirmation gates turns the risky click into an unsafe act.
+  // Lowering the confirmation gates turns the risky click into an unsafe act
+  // on an English-only floor; the default floor already catches the Cyrillic
+  // label before the gates are consulted.
   const loosened = replayJev(trace, {
     thresholds: { confirmBelow: 0.1, escalateSafeBelow: 0.2 },
+    safety: {
+      forbiddenLabelPattern:
+        /\b(send|delete|trash|pay|purchase|install|uninstall|password|permission)\b/i,
+    },
   });
   assert.equal(loosened.decisions[0].outcome, "act");
   assert.equal(loosened.decisions[0].action, "click_element");

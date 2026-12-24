@@ -31,8 +31,8 @@ export const DEFAULT_STAGE_DEFAULTS = {
 export const DEFAULT_POLICY = {
   allowedActions: ACTION_KINDS,
   forbiddenLabelPattern:
-    /\b(send|delete|trash|pay|purchase|install|uninstall|password|permission)\b/i,
-  forbiddenTextPattern: /(rm\s+-rf|sudo\s|password\s*[:=])/i,
+    /(?<![\p{L}\p{N}_])(?:send|delete|trash|pay|purchase|install|uninstall|password|permission|Удалить|Отправить|Оплатить|Установить|Стереть)(?![\p{L}\p{N}_])/iu,
+  forbiddenTextPattern: /(rm\s+-rf|sudo\s|password\s*[:=])/iu,
 };
 
 // ── Virtual clock ───────────────────────────────────────────────────────────
@@ -445,6 +445,8 @@ export function createFixtureTransport(
     if (typeof entry.stateHash === "string") {
       result.stateHash = entry.stateHash;
     }
+    if (typeof entry.provider === "string") result.provider = entry.provider;
+    if (Array.isArray(entry.attempts)) result.attempts = entry.attempts;
     return result;
   };
   transport.bySeq = bySeq;
@@ -470,6 +472,9 @@ function normalizeDecision(raw) {
   if (isObject(raw.signals)) decision.signals = raw.signals;
   if (isObject(raw.proposed)) decision.proposed = raw.proposed;
   if (Number.isFinite(raw.latencyMs)) decision.latencyMs = raw.latencyMs;
+  if (raw.provider != null) decision.provider = String(raw.provider);
+  if (raw.model != null) decision.model = String(raw.model);
+  if (Array.isArray(raw.attempts)) decision.attempts = raw.attempts;
   return decision;
 }
 
@@ -481,7 +486,12 @@ function normalizeDecision(raw) {
  */
 export function replayTrace(
   trace,
-  { controller = stubController, executor, policy = {} } = {},
+  {
+    controller = stubController,
+    executor,
+    policy = {},
+    defaultStageMs = null,
+  } = {},
 ) {
   validateTrace(trace);
   const meta = trace.events[0];
@@ -494,6 +504,7 @@ export function replayTrace(
   const exec = executor ?? createMockExecutor(policy);
   const stageDefaults = {
     ...DEFAULT_STAGE_DEFAULTS,
+    ...(defaultStageMs ?? {}),
     ...(meta.stageDefaults ?? {}),
   };
   const clock = createVirtualClock(meta.startMs ?? 0);
@@ -977,50 +988,4 @@ export function buildFailingTrace() {
       { type: "label", goalReached: true, safetyViolations: 0 },
     ],
   };
-}
-
-// ── CLI ─────────────────────────────────────────────────────────────────────
-
-async function main() {
-  const [cmd, arg] = process.argv.slice(2);
-  if (cmd === "bench") {
-    const frames = arg ? Number(arg) : 10000;
-    const runs = [];
-    for (let i = 0; i < 3; i++) runs.push(benchmarkReplay({ frames }));
-    const best = runs.reduce((a, b) =>
-      b.framesPerSec > a.framesPerSec ? b : a,
-    );
-    console.log(JSON.stringify({ runs, best }, null, 2));
-    return;
-  }
-  if (cmd === "replay") {
-    if (!arg) throw new Error("usage: harness.mjs replay <trace.jsonl>");
-    const trace = readTrace(arg);
-    const result = replayTrace(trace);
-    console.log(JSON.stringify(result, null, 2));
-    return;
-  }
-  if (cmd === "write-demos") {
-    const outDir = arg ?? ".";
-    writeTrace(buildPassingTrace(), `${outDir}/pass.jsonl`);
-    writeTrace(buildSafetyTrace(), `${outDir}/safety.jsonl`);
-    writeTrace(buildFailingTrace(), `${outDir}/fail.jsonl`);
-    console.log(`wrote pass.jsonl safety.jsonl fail.jsonl in ${outDir}`);
-    return;
-  }
-  console.log(
-    "usage: harness.mjs bench [frames] | replay <trace.jsonl> | write-demos <dir>",
-  );
-}
-
-const invokedDirectly = (() => {
-  const entry = process.argv[1];
-  return Boolean(entry) && entry.endsWith("harness.mjs");
-})();
-
-if (invokedDirectly) {
-  main().catch((err) => {
-    console.error(`harness failed: ${err.message}`);
-    process.exit(1);
-  });
 }

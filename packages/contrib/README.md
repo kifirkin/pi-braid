@@ -33,6 +33,13 @@ pi install npm:pi-braid-contrib
 
 `/voice` starts and stops the bridge. It needs macOS, `ffmpeg` with `avfoundation` input, and a Fish API key via `FISH_API_KEY` or `$HOME/.zshenv`; `FISH_VOICE_ECHO_GATE=0` disables microphone gating while the assistant speaks. Headphones are advised to avoid echo. While a session runs, a live panel above the editor shows the speaker gate, mic level, turn phase, Jev decision, latest exchange and connection state; `/voice panel` turns the panel off and on.
 
+## Library module
+
+`controller/` is a library and CLI module with no `pi.extensions` entry: a JEV desktop
+controller with agent-zero and venice provider routing, image assets, config, replay
+harness, perception state builder and OCR helper. See
+[`controller/README.md`](controller/README.md) for its API, CLI, config and tests.
+
 ## Configuration
 
 The package declares all 15 entry files in `pi.extensions`, so pi discovers them once the package is

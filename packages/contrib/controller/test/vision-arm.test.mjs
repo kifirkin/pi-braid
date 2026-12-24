@@ -39,11 +39,11 @@ import {
   MAX_SYSTEMONE_REQUESTS,
   loadVisionFrames,
   runVisionProbe,
-} from "../probe-vision.mjs";
+} from "../cli.mjs";
 import { renderImages } from "../fixtures/images/generate-images.mjs";
 
 const CONTROLLER_DIR = fileURLToPath(new URL("../", import.meta.url));
-const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const IMAGE_DIR = join(CONTROLLER_DIR, "fixtures", "images");
 const MANIFEST = JSON.parse(
   readFileSync(join(IMAGE_DIR, "manifest.json"), "utf8"),
@@ -1328,7 +1328,9 @@ test("probe-vision CLI exits 0 with skip lines when no key and no reachable serv
     const run = spawnSync(
       process.execPath,
       [
-        join(REPO_ROOT, "scripts/jev-controller/probe-vision.mjs"),
+        join(CONTROLLER_DIR, "cli.mjs"),
+        "probe",
+        "--vision",
         "--systemone",
         "http://127.0.0.1:9/v1/systemone",
         "d1-3b",

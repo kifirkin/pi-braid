@@ -1,7 +1,9 @@
 # pi-braid-contrib
 
-Standalone contrib extensions for pi. Each top-level directory is an extension module;
+Standalone contrib extensions for pi. Each extension top-level directory is an extension module;
 all 15 are listed individually in `package.json` → `pi.extensions` for native pi loading.
+`controller/` is a library and CLI module with no `pi.extensions` entry and no `index.ts`
+extension surface; it is imported or run through its own CLI.
 
 **Loading methods:**
 
@@ -25,6 +27,7 @@ all 15 are listed individually in `package.json` → `pi.extensions` for native 
 | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `browser/`                                                            | headless browser automation; **split into core (4 tools + the `/browser` manager, always) + advanced (7 tools, opt-in via `braid.contrib.browserAdvanced`)**                                                                                                                                                                                          |
 | `codebase/`                                                           | consolidated repo explorer: tree + dependency graph + impact analysis                                                                                                                                                                                                                                                                                 |
+| `controller/`                                                         | JEV desktop controller library and CLI (not an extension entry): provider routing (agent-zero primary, venice fallback), image assets, config, replay harness, perception state builder and OCR helper; see `controller/README.md`                                                                                                                       |
 | `design/`                                                             | design audit: pure measurement over a recorded DOM snapshot, plus a thin CDP adapter that records one; and the vision judge, which sends the same full-page PNGs to an image-capable model and reports what it said. Its three tools carry `codemodeExposure()`: declared as usual while braid's `codemode` module is off, script-only while it is on |
 | `diff/`                                                               | file diffing                                                                                                                                                                                                                                                                                                                                          |
 | `git/`                                                                | one git subcommand from an argv array, read-only by default                                                                                                                                                                                                                                                                                           |
