@@ -90,5 +90,13 @@
       "no_sender_configured"
     ],
     "dryRunSender": true
+  },
+  "live": {
+    "enabled": false,
+    "captureMaxEdge": 1280,
+    "jpegQuality": 80,
+    "axMaxDepth": 8,
+    "axMaxNodes": 200,
+    "ocrFallbackBelow": 5
   }
 }

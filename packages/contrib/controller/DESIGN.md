@@ -259,6 +259,7 @@ module root mirrors the defaults.
 | `harness.stageDefaults`        | `stateBuildMs 8`, `decisionMs 80`, `actionMs 6`                                                                                                             | replay defaults when a trace meta lacks them                |
 | `assets`                       | `minShortSide 320`, `maxBytes 2097152`                                                                                                                      | image asset guards                                          |
 | `executor`                     | `enabled true`, `confirmationTtlMs 120000`, `auditDir "controller/runs"`, `auditTypedText false`, `refusalCodes [...]`, `dryRunSender true`                 | auditDir resolves under the braid home when relative; dryRunSender is the only sender class shipped |
+| `live`                         | `enabled false`, `captureMaxEdge 1280`, `jpegQuality 80`, `axMaxDepth 8`, `axMaxNodes 200`, `ocrFallbackBelow 5`                                            | macOS live adapters: off by default, preflight-only status checks, never prompts |
 
 `loadConfig()` returns `{ config, warnings, path, exists }`. Unknown keys warn and are
 ignored; a wrong type or out-of-range value throws with the full key path (for example
@@ -268,7 +269,7 @@ apply after the file: `JEV_CONTROLLER_PROVIDER`, `JEV_CONTROLLER_STOP_AT`,
 `JEV_CONTROLLER_ESCALATE_SAFE_BELOW`, `JEV_CONTROLLER_MIN_ACTION_PROB`,
 `JEV_CONTROLLER_DISAGREEMENT_LIMIT`, `JEV_CONTROLLER_INTERACTIVE_TIMEOUT_MS`,
 `JEV_CONTROLLER_SHADOW_TIMEOUT_MS`, `JEV_CONTROLLER_OCR_MODE`,
-`JEV_CONTROLLER_OCR_LANGUAGES`. `compileSafety()` turns the word list and text
+`JEV_CONTROLLER_OCR_LANGUAGES`, `JEV_CONTROLLER_LIVE_ENABLED`. `compileSafety()` turns the word list and text
 patterns into the two regexes the controller and mock executor test, so the floor
 catches Cyrillic destructive labels (`Удалить`, `Отправить`, `Оплатить`, `Установить`,
 `Стереть`) as well as the English words.
@@ -286,6 +287,11 @@ One entry: `node packages/contrib/controller/cli.mjs <command>`.
 | `config check [--config <path>] [--json]`                                                | validates the effective config and prints the path, existence, warnings and effective config                                                                                                                                                |
 | `probe [--live] [--image <path>] [--provider id] [--json]`                               | without `--live` prints the plan and spends no call; `--live` runs one text decision and one image-asset decision with the 640x400 fixture screen (or `--image`), budget 4 gateway calls total, falling over per leg and recording failures |
 | `probe --vision [--systemone <url> <model>] [--json <path>]`                             | the legacy vision probe legs with their own budgets and skip conditions                                                                                                                                                                     |
+| `live status [--json]`                                                                   | prints capture/ax/input helper availability and the permission booleans from each `--status` preflight; never prompts                                                                                                                       |
+| `live transform --input <png\|jpg> --out <png\|jpg> [--max-edge N] [--jpeg-quality N]`   | runs capture.swift in file mode on an existing image and verifies the printed dims/bytes/sha256                                                                                                                                            |
+| `live capture [--out <path>] [--enable]`                                                 | live ScreenCaptureKit capture; refuses `live_disabled` unless the config or `--enable` opts in and the screen-recording preflight is true                                                                                                   |
+| `live ax [--enable]`                                                                     | live accessibility tree dump; refuses `live_disabled` unless opted in and the accessibility preflight is true                                                                                                                               |
+| `live send --action <json\|@file> [--enable]`                                            | live CGEvent input through the input helper; refuses `live_disabled` unless opted in and both input preflights are true                                                                                                                     |
 
 `probe --live` uses the shadow timeout (8000 ms) by default so a slow gateway tail is
 measured instead of cut at 600 ms; `decide --live` uses the interactive timeout
@@ -438,6 +444,106 @@ implement one function `sender(intent)`: read `intent.kind` and `intent.params`,
 the matching OS event, and return `{ ok: true, effect }` or `{ ok: false, reason }`. It
 must not retry, must not read or write the safety floor, and every OS event it can
 produce must correspond to an intent kind in the table above.
+
+## Live adapters (macOS)
+
+Three Swift helpers live in `adapters/` and are compiled by `swiftc` into a temp
+cache keyed by the source sha (`<tmp>/jev-controller-adapters/<tool>-<sha16>`);
+no binary is committed. `adapters.mjs` wraps them, and every live call stays behind
+`live.enabled: false` plus a preflight check that never raises a permission dialog.
+
+### Swift helper contracts
+
+- `capture.swift`
+  - `--status` prints `{ "screenRecording": bool }` via `CGPreflightScreenCaptureAccess()`
+    and exits 0. It never calls `screencapture` or ScreenCaptureKit.
+  - File mode `--input <png|jpg> --out <png|jpg> [--max-edge 1280] [--jpeg-quality 80]`
+    decodes the image, downscales so the longest edge is at most `maxEdge` while the
+    short side stays at least 320 (the short side wins when both cannot hold), and
+    encodes PNG or JPEG (quality 80) by the output extension. It prints
+    `{ width, height, bytes, ms, sha256, path, mode: "file" }` and exits 0.
+  - Live mode (no `--input`, `--out <png|jpg>`) checks `CGPreflightScreenCaptureAccess()`
+    first: false prints `{ "error": "screen_recording_not_granted" }` and exits 3
+    before any capture call. True captures the main display with
+    `SCScreenshotManager.captureImage` (ScreenCaptureKit), applies the same downscale
+    and encode, and prints the same JSON with `mode: "live"`. Input errors exit 2
+    with `{ "error": code }`.
+- `ax.swift`
+  - `--status` prints `{ "accessibilityTrusted": bool }` via `AXIsProcessTrusted()`
+    only (`AXIsProcessTrustedWithOptions` is never called, so no prompt).
+  - Default mode requires trust, else prints `{ "error": "accessibility_not_granted" }`
+    and exits 3. It reads the frontmost application through
+    `AXUIElementCreateApplication` and walks `AXRole`, `AXTitle`, `AXValue`,
+    `AXDescription`, `AXEnabled`, `AXFocused`, `AXPosition` and `AXSize` up to
+    `--max-depth` 8, `--max-nodes` 200 and `--timeout-ms` 2000. Bounds are global
+    top-left points. Roles are normalized to the perception vocabulary (`button`,
+    `checkbox`, `switch`, `text`, `textbox`, `window`, ...). It prints
+    `{ app, windowTitle, width, height, nodes: [ { role, label, value, bbox: [x, y, w, h],
+    focused, enabled } ] }`; `width` and `height` are the main screen point size.
+- `input.swift`
+  - `--status` prints `{ "accessibilityTrusted": bool, "postEventAccess": bool }` from
+    `AXIsProcessTrusted()` and `CGPreflightPostEventAccess()`, never prompting.
+  - A request is one JSON action read from `--json <json>`, a positional argument or
+    stdin. Before reading it the helper checks both preflights; either false prints
+    `{ "error": "accessibility_not_granted" }` and exits 3. Kinds: `click_point`
+    (move, left down, left up at global top-left), `click_element` (center of
+    `[x, y, w, h]`, or explicit `x`/`y`), `type_text`
+    (`CGEventKeyboardSetUnicodeString` in chunks of at most 20 UTF-16 units, 8 ms
+    delay), `key` (modifier plus key table for letters, digits, arrows, `esc`, `tab`,
+    `return`, `space`, ...; an unknown chord returns `unknown_key_chord`), `scroll`
+    (pixel wheel, `wheel1 = dy`, `wheel2 = dx`), `open_app` (resolves `path` or an
+    application name in `/Applications`, `/System/Applications` and
+    `~/Applications`, then `NSWorkspace.openApplication`), `focus_window`
+    (`NSRunningApplication.activate` plus `AXRaise` on the matching window) and
+    `read_screen` (no event). It prints `{ ok, kind, ms, error? }`.
+
+### JS adapter layer (`adapters.mjs`)
+
+- `createCaptureAdapter({ run, maxEdge, jpegQuality })` exposes `status()`,
+  `transformFile(input, out)` and `capture({ outPath? })`. It parses the helper JSON,
+  enforces a short side of at least 320, recomputes the output file sha256 and byte
+  count and compares them with the printed values, and returns `{ image: { path,
+  sha256, mime, width, height } }` for a live capture. Helper exit 3 throws a
+  `LiveAdapterError` with code `screen_recording_not_granted`; other codes are
+  `short_side_below_minimum`, `sha_mismatch`, `bytes_mismatch` and the helper error.
+- `createAxAdapter({ run, maxDepth, maxNodes })` exposes `status()` and `dump()`.
+  `mapAxNode` converts helper bbox arrays into perception's `{ x, y, w, h }` shape and
+  turns a checkbox or switch value of `"1"`/`"0"` into `checked`. Exit 3 becomes
+  `accessibility_not_granted`.
+- `createInputAdapter({ run })` exposes `status()` and `sendPayload(payload)`.
+- `createLiveSender({ run, enabled = false, safety })` implements the executor's
+  `sender(intent)`. Disabled returns `{ ok: false, refused: true, reason:
+  "live_disabled" }` without invoking a helper. Enabled re-checks the executor safety
+  floor on the intent with the same config patterns (dangerous target, forbidden
+  label, text and name) before mapping the intent to one input.swift JSON action on
+  stdin and reports `{ ok, error? }`; helper exit 3 becomes
+  `accessibility_not_granted`. The sender never retries.
+- `perceiveLive({ capture, ax, ocr, app, windowTitle })` runs capture, then AX dump,
+  then `buildState` with AX nodes and the screenshot ref. OCR runs only when the AX
+  node count is below `config.live.ocrFallbackBelow` (default 5) through the existing
+  perception helper; `ocr` is a perception `runOcr`-shaped runner. It returns
+  `{ state, frame, timing }`.
+
+### Permission mapping
+
+| need                     | permission                                   | preflight                                      | a false preflight |
+| ------------------------ | -------------------------------------------- | ---------------------------------------------- | ----------------- |
+| `capture.swift` live     | Screen Recording                             | `CGPreflightScreenCaptureAccess()`             | `screen_recording_not_granted`, exit 3, no prompt |
+| `ax.swift` dump          | Accessibility                                | `AXIsProcessTrusted()`                         | `accessibility_not_granted`, exit 3, no prompt |
+| `input.swift` events     | Accessibility and post-event access          | `AXIsProcessTrusted() && CGPreflightPostEventAccess()` | `accessibility_not_granted`, exit 3, no prompt |
+
+Owner permission steps, to run by hand before the first live call:
+
+1. System Settings -> Privacy & Security -> Screen Recording: add the terminal or the
+   application that runs the controller CLI/plugin and turn it on.
+2. System Settings -> Privacy & Security -> Accessibility: add the same application and
+   turn it on.
+3. Restart that terminal or plugin process so the preflights see the new grants.
+4. Run `node packages/contrib/controller/cli.mjs live status`. After a grant the JSON
+   prints `capture.available` and `capture.screenRecording` true, `ax.available` and
+   `ax.accessibilityTrusted` true, and `input.available`, `input.accessibilityTrusted`
+   and `input.postEventAccess` true, while `enabled` stays false until the config or
+   `--enable` opts in.
 
 ## Voice seat
 

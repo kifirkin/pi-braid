@@ -19,6 +19,7 @@ a pi extension.
 | `harness.mjs`                                       | trace schema and validation, virtual clock, stub controller, mock executor, fixture transport, replay scoring, bench |
 | `vision-transport.mjs`                              | System One and vision-chat transports for the vision arm (image data URI path)                                       |
 | `perception/perception.mjs`, `perception/ocr.swift` | Vision OCR helper wrapper and `buildState` compaction from AX nodes and OCR lines                                    |
+| `adapters.mjs`, `adapters/*.swift`                  | live capture, accessibility tree and input helpers compiled with `swiftc`, adapters, the gated live sender and `perceiveLive` |
 | `cli.mjs`                                           | one CLI entry: `perceive`, `decide`, `replay`, `bench`, `config check`, `probe`                                      |
 | `fixtures/`, `perception/fixtures/`                 | traces, synthetic images and screens with manifests                                                                  |
 | `test/`                                             | node:test suites; `node --test packages/contrib/controller/test/`                                                    |
@@ -49,6 +50,9 @@ a pi extension.
   `buildVisionChatPrompt`, `parseVisionChatReply`, `VISION_CHAT_PRESETS`.
 - `perception/perception.mjs`: `perceive`, `buildState`, `stateHash`, `runOcr`,
   `ensureOcrBinary`, `loadAxFixture`, `parseCliArgs`.
+- `adapters.mjs`: `createCaptureAdapter`, `createAxAdapter`, `createInputAdapter`,
+  `createLiveSender`, `perceiveLive`, `mapAxNode`, `ensureAdapterBinary`,
+  `adapterBinaryPath`, `LiveAdapterError`.
 
 ## Provider routing and image assets
 
@@ -80,6 +84,8 @@ node packages/contrib/controller/cli.mjs replay packages/contrib/controller/fixt
 node packages/contrib/controller/cli.mjs executor plan --decision-json '{"outcome":"act","action":"click_element","target":"e1"}'
 node packages/contrib/controller/cli.mjs bench 10000
 node packages/contrib/controller/cli.mjs probe --live --json
+node packages/contrib/controller/cli.mjs live status
+node packages/contrib/controller/cli.mjs live transform --input packages/contrib/controller/perception/fixtures/dense-1280x800.png --out /tmp/frame.jpg
 ```
 
 `decide` without `--live` prints the dry-run request preview and spends no network
@@ -87,7 +93,11 @@ call; `--live` sends one routed decision over at most two gateway calls. `probe`
 without `--live` prints the plan; `probe --live` runs one text decision and one
 640x400 asset decision with the budget of four gateway calls total, falling over per
 leg and recording any failure. `probe --vision` keeps the legacy vision-probe legs
-with their own budgets and skip conditions. Keys are never printed.
+with their own budgets and skip conditions. `live status` prints helper
+availability and permission booleans from preflight checks only; `live transform`
+runs the capture helper in file mode; `live capture`, `live ax`, `live send` and
+`perceive --live` refuse `live_disabled` unless the config or `--enable` opts in
+and the preflight booleans are true. Keys are never printed.
 
 ## Configuration
 
@@ -98,10 +108,11 @@ defaults: thresholds, safety forbidden words including Cyrillic `Удалить`
 `Отправить`, `Оплатить`, `Установить`, `Стереть`, caps, providers, timeouts, OCR
 languages and mode, harness stage defaults, asset guards, and the executor section
 (`enabled`, `confirmationTtlMs`, `auditDir`, `auditTypedText`, `refusalCodes`,
-`dryRunSender`). Unknown keys warn;
+`dryRunSender`), and the `live` section (`enabled`, `captureMaxEdge`, `jpegQuality`,
+`axMaxDepth`, `axMaxNodes`, `ocrFallbackBelow`, disabled by default). Unknown keys warn;
 wrong types or out-of-range values fail naming the key path. `JEV_CONTROLLER_*`
-environment variables override thresholds, timeouts, OCR mode/languages and the
-provider pin. See `DESIGN.md` for the full table.
+environment variables override thresholds, timeouts, OCR mode/languages, the
+provider pin and `JEV_CONTROLLER_LIVE_ENABLED`. See `DESIGN.md` for the full table.
 
 ## Tests
 
@@ -112,5 +123,7 @@ node --test packages/contrib/controller/test/
 The suites cover the controller gates and safety floor, the executor intents, floor,
 confirmations, ledger, effect verification and audit log, harness determinism and
 scoring, vision transports and fixtures, perception OCR and state compaction,
-configuration defaults and validation, provider routing and asset guards, and the
-CLI commands. No test touches the network or a real screen.
+configuration defaults and validation, provider routing and asset guards, the live
+capture/AX/input adapters (Swift compile, `--status` preflights and the file capture
+transform, plus injected-runner adapter tests), and the CLI commands. No test touches
+the network, a real screen or a live input event.

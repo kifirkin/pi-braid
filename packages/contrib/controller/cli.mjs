@@ -34,6 +34,13 @@ import {
   createLiveTransport,
 } from "./controller.mjs";
 import { compileSafety, loadConfig } from "./config.mjs";
+import {
+  createAxAdapter,
+  createCaptureAdapter,
+  createInputAdapter,
+  createLiveSender,
+  perceiveLive,
+} from "./adapters.mjs";
 import { plan as planExecutor } from "./executor.mjs";
 import {
   benchmarkReplay,
@@ -75,6 +82,12 @@ export const CONTROLLER_DIR = dirname(fileURLToPath(import.meta.url));
 export const USAGE = `usage: cli.mjs <command> [options]
 
   perceive --image <path> [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]
+  perceive --live [--enable] [--app X] [--title Y] [--fast] [--languages a,b]
+  live status [--json]
+  live transform --input <png|jpg> --out <png|jpg> [--max-edge N] [--jpeg-quality N]
+  live capture [--out <path>] [--enable]
+  live ax [--enable]
+  live send --action <json|@file> [--enable]
   decide --state <json|@file> [--goal X] [--image <path>] [--provider id] [--live] [--json]
   replay <trace.jsonl> [--json]
   executor plan --decision-json <json|@file>
@@ -1146,12 +1159,18 @@ function parsePerceiveArgs(argv) {
     ax: null,
     fast: false,
     languages: null,
+    live: false,
+    enable: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--image") {
       options.image = takeValue(argv, i, arg);
       i++;
+    } else if (arg === "--live") {
+      options.live = true;
+    } else if (arg === "--enable") {
+      options.enable = true;
     } else if (arg === "--app") {
       options.app = takeValue(argv, i, arg);
       i++;
@@ -1175,7 +1194,7 @@ function parsePerceiveArgs(argv) {
       throw new Error(`perception: unknown argument ${arg}`);
     }
   }
-  if (!options.image) {
+  if (!options.image && !options.live) {
     throw new Error(
       "usage: cli.mjs perceive --image <png> [--app X] [--title Y] [--ax fixture.json] [--fast]",
     );
@@ -1183,7 +1202,14 @@ function parsePerceiveArgs(argv) {
   return options;
 }
 
-/** perceive subcommand: OCR helper (or injected runner) plus buildState. */
+function liveDisabled(config, enable) {
+  if (config.live.enabled === true || enable === true) return null;
+  return { ok: false, refused: true, reason: "live_disabled" };
+}
+
+/** perceive subcommand: OCR helper (or injected runner) plus buildState.
+ *  `--live` composes the live capture/AX adapters behind the explicit live
+ *  opt-in and both permission preflights. */
 export function runPerceive(
   argv,
   {
@@ -1191,22 +1217,81 @@ export function runPerceive(
     log = console.log,
     runOcr,
     baseDir = process.cwd(),
+    run = null,
+    capture = null,
+    ax = null,
   } = {},
 ) {
   const options = parsePerceiveArgs(argv);
-  const config = loadConfig({ env }).config;
-  const ax = options.ax ? loadAxFixture(options.ax) : null;
+  const config = loadConfig({ env, configPath: undefined }).config;
   const fast = options.fast || config.ocr.mode === "fast";
   const languages = options.languages?.length
     ? options.languages
     : config.ocr.languages?.length
       ? config.ocr.languages
       : DEFAULT_LANGUAGES;
+  if (options.live) {
+    const disabled = liveDisabled(config, options.enable);
+    if (disabled) {
+      log(JSON.stringify(disabled, null, 2));
+      return disabled;
+    }
+    const captureAdapter =
+      capture ??
+      createCaptureAdapter({
+        run,
+        maxEdge: config.live.captureMaxEdge,
+        jpegQuality: config.live.jpegQuality,
+      });
+    const axAdapter =
+      ax ??
+      createAxAdapter({
+        run,
+        maxDepth: config.live.axMaxDepth,
+        maxNodes: config.live.axMaxNodes,
+      });
+    const captureStatus = captureAdapter.status();
+    if (!captureStatus.screenRecording) {
+      const refusal = {
+        ok: false,
+        refused: true,
+        reason: "screen_recording_not_granted",
+        status: captureStatus,
+      };
+      log(JSON.stringify(refusal, null, 2));
+      return refusal;
+    }
+    const axStatus = axAdapter.status();
+    if (!axStatus.accessibilityTrusted) {
+      const refusal = {
+        ok: false,
+        refused: true,
+        reason: "accessibility_not_granted",
+        status: axStatus,
+      };
+      log(JSON.stringify(refusal, null, 2));
+      return refusal;
+    }
+    const result = perceiveLive({
+      capture: captureAdapter,
+      ax: axAdapter,
+      ocr: runOcr,
+      app: options.app,
+      windowTitle: options.windowTitle,
+      ocrFallbackBelow: config.live.ocrFallbackBelow,
+      caps: config.caps,
+      languages,
+      fast,
+    });
+    log(JSON.stringify(result, null, 2));
+    return result;
+  }
+  const axFixture = options.ax ? loadAxFixture(options.ax) : null;
   const result = perceive({
     image: options.image,
     app: options.app,
     windowTitle: options.windowTitle,
-    ax,
+    ax: axFixture,
     fast,
     languages,
     caps: config.caps,
@@ -1214,6 +1299,205 @@ export function runPerceive(
   });
   log(JSON.stringify(result, null, 2));
   return result;
+}
+
+function parseLiveArgs(argv) {
+  const [sub, ...rest] = argv;
+  const options = {
+    sub: sub ?? null,
+    input: null,
+    out: null,
+    maxEdge: null,
+    jpegQuality: null,
+    action: null,
+    enable: false,
+    json: false,
+  };
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg === "--input") {
+      options.input = takeValue(rest, i, arg);
+      i++;
+    } else if (arg === "--out") {
+      options.out = takeValue(rest, i, arg);
+      i++;
+    } else if (arg === "--max-edge") {
+      options.maxEdge = Number(takeValue(rest, i, arg));
+      i++;
+    } else if (arg === "--jpeg-quality") {
+      options.jpegQuality = Number(takeValue(rest, i, arg));
+      i++;
+    } else if (arg === "--action") {
+      options.action = takeValue(rest, i, arg);
+      i++;
+    } else if (arg === "--enable") {
+      options.enable = true;
+    } else if (arg === "--json") {
+      options.json = true;
+    } else {
+      throw new Error(`live: unknown argument ${arg}`);
+    }
+  }
+  if (
+    options.maxEdge !== null &&
+    (!Number.isInteger(options.maxEdge) || options.maxEdge < 320)
+  ) {
+    throw new Error("live: --max-edge must be an integer >= 320");
+  }
+  if (
+    options.jpegQuality !== null &&
+    (!Number.isInteger(options.jpegQuality) ||
+      options.jpegQuality < 1 ||
+      options.jpegQuality > 100)
+  ) {
+    throw new Error("live: --jpeg-quality must be an integer 1..100");
+  }
+  return options;
+}
+
+/** live subcommand family: `status` and `transform` are safe preflight/file
+ *  operations; `capture`, `ax` and `send` refuse live_disabled unless the
+ *  config or --enable opts in AND the helper permission booleans are true. */
+export function runLive(
+  argv,
+  {
+    env = process.env,
+    log = console.log,
+    run = null,
+    capture = null,
+    ax = null,
+    input = null,
+  } = {},
+) {
+  const options = parseLiveArgs(argv);
+  if (!options.sub) {
+    throw new Error(
+      "live: usage is `live status|transform|capture|ax|send ...`",
+    );
+  }
+  const config = loadConfig({ env }).config;
+  const captureAdapter =
+    capture ??
+    createCaptureAdapter({
+      run,
+      maxEdge: config.live.captureMaxEdge,
+      jpegQuality: config.live.jpegQuality,
+    });
+  const axAdapter =
+    ax ??
+    createAxAdapter({
+      run,
+      maxDepth: config.live.axMaxDepth,
+      maxNodes: config.live.axMaxNodes,
+    });
+  const inputAdapter = input ?? createInputAdapter({ run });
+  if (options.sub === "status") {
+    const summary = {
+      enabled: config.live.enabled === true,
+      config: { ...config.live },
+      capture: captureAdapter.status(),
+      ax: axAdapter.status(),
+      input: inputAdapter.status(),
+    };
+    log(JSON.stringify(summary, null, 2));
+    return summary;
+  }
+  if (options.sub === "transform") {
+    if (!options.input || !options.out) {
+      throw new Error("live transform: --input and --out are required");
+    }
+    const result = captureAdapter.transformFile(options.input, options.out, {
+      maxEdge: options.maxEdge ?? undefined,
+      jpegQuality: options.jpegQuality ?? undefined,
+    });
+    log(JSON.stringify(result, null, 2));
+    return result;
+  }
+  if (
+    options.sub === "capture" ||
+    options.sub === "ax" ||
+    options.sub === "send"
+  ) {
+    const disabled = liveDisabled(config, options.enable);
+    if (disabled) {
+      log(JSON.stringify(disabled, null, 2));
+      return disabled;
+    }
+    if (options.sub === "capture") {
+      const status = captureAdapter.status();
+      if (!status.screenRecording) {
+        const refusal = {
+          ok: false,
+          refused: true,
+          reason: "screen_recording_not_granted",
+          status,
+        };
+        log(JSON.stringify(refusal, null, 2));
+        return refusal;
+      }
+      const result = captureAdapter.capture({
+        outPath: options.out ?? undefined,
+        maxEdge: options.maxEdge ?? undefined,
+        jpegQuality: options.jpegQuality ?? undefined,
+      });
+      log(JSON.stringify(result, null, 2));
+      return result;
+    }
+    if (options.sub === "ax") {
+      const status = axAdapter.status();
+      if (!status.accessibilityTrusted) {
+        const refusal = {
+          ok: false,
+          refused: true,
+          reason: "accessibility_not_granted",
+          status,
+        };
+        log(JSON.stringify(refusal, null, 2));
+        return refusal;
+      }
+      const result = axAdapter.dump();
+      log(JSON.stringify(result, null, 2));
+      return result;
+    }
+    if (!options.action) {
+      throw new Error("live send: --action <json|@file> is required");
+    }
+    const rawText = options.action.startsWith("@")
+      ? readFileSync(options.action.slice(1), "utf8")
+      : options.action;
+    const rawAction = JSON.parse(rawText);
+    const status = inputAdapter.status();
+    if (!(status.accessibilityTrusted && status.postEventAccess)) {
+      const refusal = {
+        ok: false,
+        refused: true,
+        reason: "accessibility_not_granted",
+        status,
+      };
+      log(JSON.stringify(refusal, null, 2));
+      return refusal;
+    }
+    const sender = createLiveSender({
+      run,
+      enabled: true,
+      safety: compileSafety(config.safety),
+    });
+    const intent = {
+      kind:
+        typeof rawAction.kind === "string" ? rawAction.kind : rawAction.action,
+      params:
+        rawAction.params && typeof rawAction.params === "object"
+          ? rawAction.params
+          : rawAction,
+      target: rawAction.target ?? null,
+      text: rawAction.text ?? null,
+      dangerous: rawAction.dangerous === true,
+    };
+    const result = sender(intent);
+    log(JSON.stringify(result, null, 2));
+    return result;
+  }
+  throw new Error(`live: unknown subcommand ${options.sub}`);
 }
 
 /** config check subcommand: validate the effective config and print warnings. */
@@ -1482,7 +1766,8 @@ async function main(argv = process.argv.slice(2)) {
   }
   if (cmd === "perceive") {
     try {
-      runPerceive(rest);
+      const result = runPerceive(rest);
+      if (result && result.refused === true) process.exitCode = 1;
     } catch (err) {
       console.error(err.message);
       process.exit(err.status === 2 ? 2 : 1);
@@ -1495,6 +1780,11 @@ async function main(argv = process.argv.slice(2)) {
   }
   if (cmd === "replay") {
     runReplay(rest);
+    return;
+  }
+  if (cmd === "live") {
+    const result = runLive(rest);
+    if (result && result.refused === true) process.exitCode = 1;
     return;
   }
   if (cmd === "executor") {

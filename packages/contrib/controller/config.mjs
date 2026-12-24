@@ -50,6 +50,15 @@ export const DEFAULT_ASSETS = {
   maxBytes: ASSET_MAX_BYTES,
 };
 
+export const DEFAULT_LIVE = {
+  enabled: false,
+  captureMaxEdge: 1280,
+  jpegQuality: 80,
+  axMaxDepth: 8,
+  axMaxNodes: 200,
+  ocrFallbackBelow: 5,
+};
+
 export const DEFAULT_EXECUTOR = {
   enabled: true,
   confirmationTtlMs: 120000,
@@ -84,6 +93,7 @@ export function defaultConfig() {
       ...DEFAULT_EXECUTOR,
       refusalCodes: [...DEFAULT_EXECUTOR.refusalCodes],
     },
+    live: { ...DEFAULT_LIVE },
   };
 }
 
@@ -321,6 +331,32 @@ function validateAssets(user, path, warnings) {
   }
 }
 
+function validateLive(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(Object.keys(DEFAULT_LIVE));
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    const value = user[key];
+    if (key === "enabled") {
+      if (typeof value !== "boolean") fail(at, "must be a boolean");
+    } else if (key === "captureMaxEdge") {
+      expectFiniteNumber(value, at, { integer: true, min: 320, max: 8192 });
+    } else if (key === "jpegQuality") {
+      expectFiniteNumber(value, at, { integer: true, min: 1, max: 100 });
+    } else if (key === "axMaxDepth") {
+      expectFiniteNumber(value, at, { integer: true, min: 1, max: 32 });
+    } else if (key === "axMaxNodes") {
+      expectFiniteNumber(value, at, { integer: true, min: 1, max: 10000 });
+    } else if (key === "ocrFallbackBelow") {
+      expectFiniteNumber(value, at, { integer: true, min: 0 });
+    }
+  }
+}
+
 function validateExecutor(user, path, warnings) {
   expectObject(user, path);
   const allowed = new Set(Object.keys(DEFAULT_EXECUTOR));
@@ -400,6 +436,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
       ...base.executor,
       refusalCodes: [...base.executor.refusalCodes],
     },
+    live: { ...base.live },
   };
   const validators = {
     thresholds: validateThresholds,
@@ -411,6 +448,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
     harness: validateHarness,
     assets: validateAssets,
     executor: validateExecutor,
+    live: validateLive,
   };
   for (const key of Object.keys(input)) {
     if (!(key in validators)) {
@@ -469,6 +507,7 @@ export function applyEnvOverrides(config, { env = process.env } = {}) {
     timeouts: { ...config.timeouts },
     ocr: { ...config.ocr, languages: [...config.ocr.languages] },
     providers: config.providers.map((p) => ({ ...p })),
+    live: { ...config.live },
   };
   const numeric = [
     ["JEV_CONTROLLER_STOP_AT", "thresholds", "stopAt", { min: 0, max: 1 }],
@@ -542,6 +581,19 @@ export function applyEnvOverrides(config, { env = process.env } = {}) {
       .filter(Boolean);
     if (!list.length) fail("env.JEV_CONTROLLER_OCR_LANGUAGES", "list is empty");
     out.ocr.languages = list;
+  }
+  const liveEnabled = String(env?.JEV_CONTROLLER_LIVE_ENABLED ?? "")
+    .trim()
+    .toLowerCase();
+  if (liveEnabled) {
+    if (liveEnabled === "1" || liveEnabled === "true") out.live.enabled = true;
+    else if (liveEnabled === "0" || liveEnabled === "false")
+      out.live.enabled = false;
+    else
+      fail(
+        "env.JEV_CONTROLLER_LIVE_ENABLED",
+        `must be true or false (got ${JSON.stringify(liveEnabled)})`,
+      );
   }
   return out;
 }
