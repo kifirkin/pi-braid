@@ -1,0 +1,544 @@
+// Perception state builder for the JEV controller: merges an injected AX node
+// list with normalized OCR lines into the compacted ControllerState the
+// controller consumes. Pure functions over caller-supplied input; the only
+// system touch is spawning the compiled Vision OCR helper (ocr.swift) in the
+// CLI and in the default runner. No screen capture, no accessibility API, no
+// permission prompt lives here.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
+
+// Caps from the design's state compaction rules.
+export const DEFAULT_CAPS = {
+  maxElements: 120,
+  maxLabelChars: 200,
+  maxValueChars: 200,
+};
+
+export const DEFAULT_LANGUAGES = ["ru-RU", "en-US"];
+
+// An OCR line counts as a duplicate of an AX node when the normalized labels
+// match and the boxes cover at least this fraction of the smaller box.
+export const DUPLICATE_OVERLAP_RATIO = 0.25;
+
+export const OCR_SWIFT_PATH = fileURLToPath(
+  new URL("./ocr.swift", import.meta.url),
+);
+
+/** Collapse whitespace to one line and cap at maxChars. */
+export function oneLine(text, maxChars = DEFAULT_CAPS.maxLabelChars) {
+  const flat = String(text ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return flat.length > maxChars ? flat.slice(0, maxChars) : flat;
+}
+
+/** Label form used for dedupe: one line, trimmed, lowercase. */
+export function normalizeLabel(text) {
+  return String(text ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function roundMs(ms) {
+  return Number(ms.toFixed(3));
+}
+
+/** Fraction of the smaller box covered by the intersection of two pixel
+ *  boxes given as [x, y, w, h]. Returns 0 when either box is degenerate. */
+export function overlapRatio(a, b) {
+  const ix = Math.max(
+    0,
+    Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]),
+  );
+  const iy = Math.max(
+    0,
+    Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]),
+  );
+  const intersection = ix * iy;
+  const smaller = Math.min(a[2] * a[3], b[2] * b[3]);
+  if (smaller <= 0) return intersection > 0 ? 1 : 0;
+  return intersection / smaller;
+}
+
+/** Convert one OCR line's normalized top-left bbox to rounded pixel [x, y, w, h]. */
+export function ocrBoxToPixels(bbox, width, height) {
+  if (!bbox || typeof bbox !== "object") {
+    throw new Error("perception: OCR line bbox must be { x, y, w, h }");
+  }
+  const values = [bbox.x, bbox.y, bbox.w, bbox.h].map(Number);
+  if (!values.every(Number.isFinite)) {
+    throw new Error("perception: OCR line bbox needs finite x, y, w, h");
+  }
+  const [nx, ny, nw, nh] = values;
+  if (![nx, ny, nw, nh].every((v) => v >= 0 && v <= 1)) {
+    throw new Error("perception: OCR line bbox must be normalized 0..1");
+  }
+  if (nx + nw > 1.000001 || ny + nh > 1.000001) {
+    throw new Error(
+      "perception: OCR line bbox must be normalized 0..1 and fit the image (x+w<=1, y+h<=1)",
+    );
+  }
+  if (
+    !Number.isFinite(Number(width)) ||
+    !Number.isFinite(Number(height)) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    throw new Error(
+      "perception: image width and height are required for OCR lines",
+    );
+  }
+  return [
+    Math.round(nx * width),
+    Math.round(ny * height),
+    Math.round(nw * width),
+    Math.round(nh * height),
+  ];
+}
+
+function axBboxPixels(node) {
+  const b = node?.bbox;
+  if (!b || typeof b !== "object") {
+    throw new Error("perception: AX node bbox must be { x, y, w, h }");
+  }
+  const values = [b.x, b.y, b.w, b.h].map(Number);
+  if (!values.every(Number.isFinite)) {
+    throw new Error("perception: AX node bbox needs finite x, y, w, h");
+  }
+  return values.map((v) => Math.round(v));
+}
+
+/**
+ * Build the ControllerState controller.mjs consumes from fixture-shaped AX
+ * nodes and OCR lines.
+ *
+ * Order and identity: AX nodes first in AX order, then OCR-only lines in
+ * their order; ids are assigned e1, e2, ... after the merge. An OCR line whose
+ * normalized label matches an AX node and whose pixel box covers at least
+ * DUPLICATE_OVERLAP_RATIO of the smaller box is dropped as a duplicate.
+ *
+ * `dangerous` is pass-through only: an AX node (or a caller-marked OCR line)
+ * sets it with `dangerous: true`. A red button's visible label does not set
+ * `dangerous`, because OCR yields text and a box, not control semantics.
+ *
+ * `checked` and `value` come from the AX node; value is capped at
+ * maxValueChars, labels at maxLabelChars. Elements beyond maxElements are cut
+ * and `truncated: true` plus `elements_total` admit the gap.
+ */
+export function buildState({
+  app = "",
+  windowTitle = "",
+  width,
+  height,
+  ocrLines = [],
+  axNodes = [],
+  screenshot = null,
+  status = null,
+  caps = {},
+} = {}) {
+  if (!Array.isArray(axNodes)) {
+    throw new Error("perception: axNodes must be an array");
+  }
+  if (!Array.isArray(ocrLines)) {
+    throw new Error("perception: ocrLines must be an array");
+  }
+  const limit = { ...DEFAULT_CAPS, ...caps };
+
+  const axRecords = axNodes.map((node, index) => {
+    if (!node || typeof node !== "object") {
+      throw new Error(`perception: AX node ${index} must be an object`);
+    }
+    const role = String(node.role ?? "").trim() || "text";
+    const label = oneLine(node.label ?? "", limit.maxLabelChars);
+    const record = {
+      kind: "ax",
+      role,
+      label,
+      bbox: axBboxPixels(node),
+      focused: node.focused === true,
+    };
+    if (typeof node.checked === "boolean") record.checked = node.checked;
+    if (typeof node.value === "string" && node.value.length > 0) {
+      record.value = oneLine(node.value, limit.maxValueChars);
+    }
+    if (node.dangerous === true) record.dangerous = true;
+    return record;
+  });
+
+  const ocrRecords = [];
+  for (const line of ocrLines) {
+    if (!line || typeof line !== "object") {
+      throw new Error("perception: each OCR line must be an object");
+    }
+    const label = oneLine(line.text ?? "", limit.maxLabelChars);
+    if (!label) continue;
+    const bbox = ocrBoxToPixels(line.bbox, width, height);
+    const key = normalizeLabel(label);
+    const duplicate = axRecords.some(
+      (record) =>
+        normalizeLabel(record.label) === key &&
+        overlapRatio(record.bbox, bbox) >= DUPLICATE_OVERLAP_RATIO,
+    );
+    if (duplicate) continue;
+    const record = { kind: "ocr", role: "text", label, bbox };
+    if (line.dangerous === true) record.dangerous = true;
+    ocrRecords.push(record);
+  }
+
+  const merged = [...axRecords, ...ocrRecords];
+  const elementsTotal = merged.length;
+  const truncated = merged.length > limit.maxElements;
+  const kept = truncated ? merged.slice(0, limit.maxElements) : merged;
+
+  const elements = kept.map((record, i) => {
+    const id = `e${i + 1}`;
+    record.id = id;
+    const element = {
+      id,
+      role: record.role,
+      label: record.label,
+      bbox: record.bbox,
+    };
+    if (record.checked !== undefined) element.checked = record.checked;
+    if (record.value !== undefined) element.value = record.value;
+    if (record.dangerous === true) element.dangerous = true;
+    return element;
+  });
+
+  const focusedRecord = kept.find(
+    (record) => record.kind === "ax" && record.focused,
+  );
+  const focused = focusedRecord
+    ? {
+        id: focusedRecord.id,
+        role: focusedRecord.role,
+        label: focusedRecord.label,
+        ...(focusedRecord.value !== undefined
+          ? { value: focusedRecord.value }
+          : {}),
+      }
+    : null;
+
+  const state = {
+    app: oneLine(app, 200),
+    window_title: oneLine(windowTitle, 200),
+    focused,
+    elements,
+    elements_total: elementsTotal,
+    truncated,
+  };
+  if (typeof status === "string" && status.trim()) {
+    state.status = oneLine(status, 200);
+  }
+  if (screenshot) {
+    state.screenshot = {
+      path: String(screenshot.path ?? ""),
+      sha256: String(screenshot.sha256 ?? ""),
+    };
+  }
+  return state;
+}
+
+/** JSON with object keys sorted at every depth, so the same state hashes the
+ *  same bytes regardless of how it was assembled. */
+export function canonicalJson(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(",")}]`;
+  }
+  if (value && typeof value === "object") {
+    const keys = Object.keys(value).sort();
+    return `{${keys
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** Stable sha256 of a ControllerState. */
+export function stateHash(state) {
+  return createHash("sha256")
+    .update(canonicalJson(state ?? {}))
+    .digest("hex");
+}
+
+// ── Vision OCR helper ───────────────────────────────────────────────────────
+
+/** Temp cache root for the compiled helper. */
+export function defaultCacheRoot() {
+  return join(tmpdir(), "jev-perception-ocr");
+}
+
+/** Compiled binary path keyed by the source hash, so an edited ocr.swift
+ *  recompiles and an unchanged one is reused. */
+export function ocrBinaryPath({
+  sourcePath = OCR_SWIFT_PATH,
+  cacheRoot = defaultCacheRoot(),
+} = {}) {
+  const source = readFileSync(sourcePath);
+  const key = createHash("sha256").update(source).digest("hex").slice(0, 16);
+  return { binary: join(cacheRoot, `ocr-${key}`), key, sourcePath, cacheRoot };
+}
+
+/** Compile ocr.swift once into the cache dir; a later call reuses the binary. */
+export function ensureOcrBinary({
+  sourcePath = OCR_SWIFT_PATH,
+  cacheRoot = defaultCacheRoot(),
+  swiftc = "swiftc",
+} = {}) {
+  const { binary, sourcePath: source } = ocrBinaryPath({
+    sourcePath,
+    cacheRoot,
+  });
+  if (existsSync(binary)) return { binary, compiled: false };
+  mkdirSync(dirname(binary), { recursive: true });
+  const tempOut = `${binary}.tmp-${process.pid}`;
+  const result = spawnSync(
+    swiftc,
+    [
+      "-O",
+      "-o",
+      tempOut,
+      source,
+      "-framework",
+      "Vision",
+      "-framework",
+      "AppKit",
+    ],
+    { encoding: "utf8" },
+  );
+  if (result.error) {
+    throw new Error(
+      `perception: swiftc could not start: ${result.error.message}`,
+    );
+  }
+  if (result.status !== 0) {
+    const detail = String(result.stderr ?? "").trim();
+    throw new Error(
+      `perception: swiftc failed with exit ${result.status}${detail ? `: ${detail}` : ""}`,
+    );
+  }
+  renameSync(tempOut, binary);
+  return { binary, compiled: true };
+}
+
+function parseOcrJson(stdout) {
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch (err) {
+    throw new Error(
+      `perception: OCR helper printed invalid JSON: ${err.message}`,
+    );
+  }
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.lines)) {
+    throw new Error("perception: OCR helper result needs { lines: [] }");
+  }
+  return parsed;
+}
+
+/** Run the compiled OCR helper on one image file. Errors carry status 2 when
+ *  the helper refused the file, so the CLI can exit with the same code. */
+export function runOcr({
+  image,
+  languages = DEFAULT_LANGUAGES,
+  fast = false,
+  binary,
+  sourcePath = OCR_SWIFT_PATH,
+  cacheRoot = defaultCacheRoot(),
+  swiftc = "swiftc",
+} = {}) {
+  if (!image) throw new Error("perception: image path is required for OCR");
+  const bin =
+    binary ?? ensureOcrBinary({ sourcePath, cacheRoot, swiftc }).binary;
+  const args = [resolve(image)];
+  const list = Array.isArray(languages) ? languages : DEFAULT_LANGUAGES;
+  if (list.length) args.push("--languages", list.join(","));
+  if (fast) args.push("--fast");
+  const result = spawnSync(bin, args, { encoding: "utf8" });
+  if (result.error) {
+    throw new Error(
+      `perception: OCR helper could not start: ${result.error.message}`,
+    );
+  }
+  if (result.status !== 0) {
+    const detail = String(result.stderr ?? "").trim();
+    const err = new Error(
+      `perception: OCR helper exited ${result.status}${detail ? `: ${detail}` : ""}`,
+    );
+    err.status = result.status === 2 ? 2 : 1;
+    throw err;
+  }
+  return parseOcrJson(result.stdout);
+}
+
+/** Load an AX fixture: either an array of nodes or { app, windowTitle, axNodes }. */
+export function loadAxFixture(path) {
+  const data = JSON.parse(readFileSync(resolve(path), "utf8"));
+  if (Array.isArray(data)) return { axNodes: data };
+  if (data && typeof data === "object" && Array.isArray(data.axNodes)) {
+    return {
+      axNodes: data.axNodes,
+      app: typeof data.app === "string" ? data.app : undefined,
+      windowTitle:
+        typeof data.windowTitle === "string" ? data.windowTitle : undefined,
+    };
+  }
+  throw new Error(
+    "perception: AX fixture must be an array or { axNodes: [...] }",
+  );
+}
+
+/**
+ * Run OCR on one image (or accept an injected runner), build the state and
+ * report timings in milliseconds: ocrMs is wall time around the helper call
+ * (after a one-time compile), buildMs around buildState, totalMs around both.
+ */
+export function perceive({
+  image,
+  app = "",
+  windowTitle = "",
+  width,
+  height,
+  ax = null,
+  axNodes = [],
+  screenshot = null,
+  status = null,
+  fast = false,
+  languages = DEFAULT_LANGUAGES,
+  caps = {},
+  runOcr: injectedRunOcr = null,
+  binary = null,
+  sourcePath = OCR_SWIFT_PATH,
+  cacheRoot = defaultCacheRoot(),
+  swiftc = "swiftc",
+} = {}) {
+  let runner = injectedRunOcr;
+  if (typeof runner !== "function") {
+    // Compile before the clock starts so a first-run build is not billed to OCR.
+    const built =
+      binary ?? ensureOcrBinary({ sourcePath, cacheRoot, swiftc }).binary;
+    runner = (options) => runOcr({ ...options, binary: built });
+  }
+  const started = performance.now();
+  let ocr = null;
+  let ocrMs = 0;
+  if (image) {
+    ocr = runner({ image, languages, fast });
+    ocrMs = performance.now() - started;
+  }
+  const buildStarted = performance.now();
+  const axNodesResolved = ax?.axNodes ?? axNodes;
+  const state = buildState({
+    app: app || ax?.app || "",
+    windowTitle: windowTitle || ax?.windowTitle || "",
+    width: width ?? ocr?.width,
+    height: height ?? ocr?.height,
+    ocrLines: ocr?.lines ?? [],
+    axNodes: axNodesResolved,
+    screenshot,
+    status,
+    caps,
+  });
+  const buildMs = performance.now() - buildStarted;
+  const totalMs = performance.now() - started;
+  return {
+    state,
+    timing: {
+      ocrMs: roundMs(ocrMs),
+      buildMs: roundMs(buildMs),
+      totalMs: roundMs(totalMs),
+    },
+    ocrLines: Array.isArray(ocr?.lines) ? ocr.lines.length : 0,
+    elements: state.elements.length,
+  };
+}
+
+// ── CLI ─────────────────────────────────────────────────────────────────────
+
+export function parseCliArgs(argv) {
+  const options = {
+    image: null,
+    app: "",
+    windowTitle: "",
+    ax: null,
+    fast: false,
+    languages: DEFAULT_LANGUAGES,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = () => {
+      if (i + 1 >= argv.length) {
+        throw new Error(`perception: ${arg} needs a value`);
+      }
+      i += 1;
+      return argv[i];
+    };
+    if (arg === "--image") options.image = next();
+    else if (arg === "--app") options.app = next();
+    else if (arg === "--title") options.windowTitle = next();
+    else if (arg === "--ax") options.ax = next();
+    else if (arg === "--fast") options.fast = true;
+    else if (arg === "--languages") {
+      const list = next()
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!list.length)
+        throw new Error("perception: --languages list is empty");
+      options.languages = list;
+    } else {
+      throw new Error(`perception: unknown argument ${arg}`);
+    }
+  }
+  if (!options.image) {
+    throw new Error(
+      "usage: perception.mjs --image <png> [--app X] [--title Y] [--ax fixture.json] [--fast]",
+    );
+  }
+  return options;
+}
+
+function main() {
+  let options;
+  try {
+    options = parseCliArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
+  try {
+    const ax = options.ax ? loadAxFixture(options.ax) : null;
+    const result = perceive({
+      image: options.image,
+      app: options.app,
+      windowTitle: options.windowTitle,
+      ax,
+      fast: options.fast,
+      languages: options.languages,
+    });
+    console.log(JSON.stringify(result, null, 2));
+  } catch (err) {
+    console.error(err.message);
+    process.exit(err.status === 2 ? 2 : 1);
+  }
+}
+
+const invokedDirectly = (() => {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return resolve(entry) === fileURLToPath(import.meta.url);
+  } catch {
+    return entry.endsWith("perception.mjs");
+  }
+})();
+
+if (invokedDirectly) {
+  main();
+}

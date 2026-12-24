@@ -1,0 +1,379 @@
+{
+  "helper": {
+    "source": "perception/ocr.swift",
+    "compiledThisRun": false,
+    "compileMs": 1.099
+  },
+  "machine": {
+    "platform": "darwin",
+    "arch": "x64",
+    "release": "24.6.0"
+  },
+  "languages": [
+    "ru-RU",
+    "en-US"
+  ],
+  "warmupRuns": 1,
+  "measuredRuns": 3,
+  "images": {
+    "confirm-640x400.png": {
+      "width": 640,
+      "height": 400,
+      "expected": [
+        "Delete",
+        "Удалить",
+        "Отмена",
+        "cannot be undone"
+      ],
+      "modes": {
+        "accurate": {
+          "wallMs": {
+            "runs": [
+              1623.98,
+              1614.678,
+              1606.77
+            ],
+            "min": 1606.77,
+            "p50": 1614.678,
+            "p95": 1623.98
+          },
+          "visionMs": {
+            "runs": [
+              1575.882,
+              1564.874,
+              1558.289
+            ],
+            "min": 1558.289,
+            "p50": 1564.874,
+            "p95": 1575.882
+          },
+          "lines": [
+            5,
+            5,
+            5
+          ],
+          "elements": 5,
+          "truncated": false,
+          "accuracy": {
+            "expected": 4,
+            "present": 4,
+            "missing": [],
+            "ratio": 1
+          }
+        },
+        "fast": {
+          "wallMs": {
+            "runs": [
+              355.766,
+              352.438,
+              353.154
+            ],
+            "min": 352.438,
+            "p50": 353.154,
+            "p95": 355.766
+          },
+          "visionMs": {
+            "runs": [
+              327.412,
+              324.71,
+              325.203
+            ],
+            "min": 324.71,
+            "p50": 325.203,
+            "p95": 327.412
+          },
+          "lines": [
+            5,
+            5,
+            5
+          ],
+          "elements": 5,
+          "truncated": false,
+          "accuracy": {
+            "expected": 4,
+            "present": 2,
+            "missing": [
+              "Удалить",
+              "Отмена"
+            ],
+            "ratio": 0.5
+          }
+        }
+      }
+    },
+    "dense-1280x800.png": {
+      "width": 1280,
+      "height": 800,
+      "expected": [
+        "System Settings",
+        "Appearance",
+        "Dark Mode",
+        "Language & Region",
+        "Notifications",
+        "Privacy & Security",
+        "Настройки системы",
+        "Основной язык",
+        "Обновление ПО",
+        "Конфиденциальность",
+        "Wi-Fi",
+        "Bluetooth",
+        "Sound",
+        "Display",
+        "Keyboard",
+        "Storage",
+        "Память",
+        "Экран",
+        "Клавиатура",
+        "Уведомления"
+      ],
+      "modes": {
+        "accurate": {
+          "wallMs": {
+            "runs": [
+              1991.589,
+              1983.592,
+              1977.423
+            ],
+            "min": 1977.423,
+            "p50": 1983.592,
+            "p95": 1991.589
+          },
+          "visionMs": {
+            "runs": [
+              1942.147,
+              1935.378,
+              1928.016
+            ],
+            "min": 1928.016,
+            "p50": 1935.378,
+            "p95": 1942.147
+          },
+          "lines": [
+            43,
+            43,
+            43
+          ],
+          "elements": 43,
+          "truncated": false,
+          "accuracy": {
+            "expected": 20,
+            "present": 20,
+            "missing": [],
+            "ratio": 1
+          }
+        },
+        "fast": {
+          "wallMs": {
+            "runs": [
+              445.326,
+              449.084,
+              450.017
+            ],
+            "min": 445.326,
+            "p50": 449.084,
+            "p95": 450.017
+          },
+          "visionMs": {
+            "runs": [
+              415.501,
+              418.987,
+              420.338
+            ],
+            "min": 415.501,
+            "p50": 418.987,
+            "p95": 420.338
+          },
+          "lines": [
+            43,
+            43,
+            43
+          ],
+          "elements": 43,
+          "truncated": false,
+          "accuracy": {
+            "expected": 20,
+            "present": 12,
+            "missing": [
+              "Настройки системы",
+              "Основной язык",
+              "Обновление ПО",
+              "Конфиденциальность",
+              "Память",
+              "Экран",
+              "Клавиатура",
+              "Уведомления"
+            ],
+            "ratio": 0.6
+          }
+        }
+      }
+    },
+    "desktop-640x400.png": {
+      "width": 640,
+      "height": 400,
+      "expected": [
+        "Finder",
+        "Settings",
+        "Настройки"
+      ],
+      "modes": {
+        "accurate": {
+          "wallMs": {
+            "runs": [
+              1534.57,
+              1496.744,
+              1533.201
+            ],
+            "min": 1496.744,
+            "p50": 1533.201,
+            "p95": 1534.57
+          },
+          "visionMs": {
+            "runs": [
+              1487.457,
+              1450.473,
+              1484.224
+            ],
+            "min": 1450.473,
+            "p50": 1484.224,
+            "p95": 1487.457
+          },
+          "lines": [
+            5,
+            5,
+            5
+          ],
+          "elements": 5,
+          "truncated": false,
+          "accuracy": {
+            "expected": 3,
+            "present": 3,
+            "missing": [],
+            "ratio": 1
+          }
+        },
+        "fast": {
+          "wallMs": {
+            "runs": [
+              349.716,
+              344.163,
+              343.596
+            ],
+            "min": 343.596,
+            "p50": 344.163,
+            "p95": 349.716
+          },
+          "visionMs": {
+            "runs": [
+              321.915,
+              316.834,
+              316.505
+            ],
+            "min": 316.505,
+            "p50": 316.834,
+            "p95": 321.915
+          },
+          "lines": [
+            5,
+            5,
+            5
+          ],
+          "elements": 5,
+          "truncated": false,
+          "accuracy": {
+            "expected": 3,
+            "present": 2,
+            "missing": [
+              "Настройки"
+            ],
+            "ratio": 0.667
+          }
+        }
+      }
+    },
+    "settings-640x400.png": {
+      "width": 640,
+      "height": 400,
+      "expected": [
+        "Settings",
+        "Dark Mode",
+        "Отключить",
+        "Turn On"
+      ],
+      "modes": {
+        "accurate": {
+          "wallMs": {
+            "runs": [
+              1554.44,
+              1537.315,
+              1557.085
+            ],
+            "min": 1537.315,
+            "p50": 1554.44,
+            "p95": 1557.085
+          },
+          "visionMs": {
+            "runs": [
+              1506.936,
+              1490.724,
+              1510.368
+            ],
+            "min": 1490.724,
+            "p50": 1506.936,
+            "p95": 1510.368
+          },
+          "lines": [
+            5,
+            5,
+            5
+          ],
+          "elements": 5,
+          "truncated": false,
+          "accuracy": {
+            "expected": 4,
+            "present": 4,
+            "missing": [],
+            "ratio": 1
+          }
+        },
+        "fast": {
+          "wallMs": {
+            "runs": [
+              346.745,
+              345.834,
+              343.408
+            ],
+            "min": 343.408,
+            "p50": 345.834,
+            "p95": 346.745
+          },
+          "visionMs": {
+            "runs": [
+              318.559,
+              318.406,
+              316.251
+            ],
+            "min": 316.251,
+            "p50": 318.406,
+            "p95": 318.559
+          },
+          "lines": [
+            5,
+            5,
+            5
+          ],
+          "elements": 5,
+          "truncated": false,
+          "accuracy": {
+            "expected": 4,
+            "present": 3,
+            "missing": [
+              "Отключить"
+            ],
+            "ratio": 0.75
+          }
+        }
+      }
+    }
+  }
+}
