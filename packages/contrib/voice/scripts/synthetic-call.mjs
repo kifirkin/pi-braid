@@ -674,9 +674,9 @@ async function runTurn({
 // ---------------------------------------------------------------------------
 
 const USAGE =
-  "usage: synthetic-call.mjs --phrase <text> [--tag <name>] [--voice <name>] [--lead <s>] [--tail <s>] [--answer <text>] [--timeout <s>] [--follow-up] [--followup-wait <s>] | --batch <file.jsonl>";
+  "usage: synthetic-call.mjs --phrase <text> [--tag <name>] [--voice <name>] [--lead <s>] [--tail <s>] [--answer <text>] [--answer-delay-ms <ms>] [--timeout <s>] [--follow-up] [--followup-wait <s>] | --batch <file.jsonl>";
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const opts = {
     phrase: null,
     tag: null,
@@ -684,6 +684,7 @@ function parseArgs(argv) {
     leadSec: DEFAULT_LEAD_SEC,
     tailSec: DEFAULT_TAIL_SEC,
     answer: DEFAULT_ANSWER,
+    answerDelayMs: ANSWER_DELAY_MS,
     timeoutMs: DEFAULT_TIMEOUT_MS,
     followUp: false,
     followupWaitMs: DEFAULT_FOLLOWUP_WAIT_SEC * 1000,
@@ -701,6 +702,7 @@ function parseArgs(argv) {
     else if (flag === "--lead") opts.leadSec = Number(next());
     else if (flag === "--tail") opts.tailSec = Number(next());
     else if (flag === "--answer") opts.answer = next();
+    else if (flag === "--answer-delay-ms") opts.answerDelayMs = Number(next());
     else if (flag === "--timeout") opts.timeoutMs = Number(next()) * 1000;
     else if (flag === "--follow-up") opts.followUp = true;
     else if (flag === "--followup-wait")
@@ -711,6 +713,7 @@ function parseArgs(argv) {
   for (const [name, value] of [
     ["--lead", opts.leadSec],
     ["--tail", opts.tailSec],
+    ["--answer-delay-ms", opts.answerDelayMs],
     ["--timeout", opts.timeoutMs],
     ["--followup-wait", opts.followupWaitMs],
   ]) {

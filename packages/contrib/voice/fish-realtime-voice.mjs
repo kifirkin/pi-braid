@@ -935,6 +935,11 @@ let pendingPromiseCheck = null;
 // second checking line. A status notice or the hold timeout releases it.
 const heldAskCalls = new Map();
 const ASK_TOOL_HOLD_MS = 8000;
+// A caller turn committed while an ask_braid tool result is still held: Fish
+// does not start a reply while that tool result is pending, so the turn's
+// response.create waits until the release continuation has finished.
+let deferredTurnItemId = null;
+let deferredTurnTimer = null;
 const ASK_TOOL_STILL_WORKING =
   "Braid is still working on the answer; the final answer will arrive in a follow-up message. Briefly tell the caller you are still checking and do not invent details.";
 let pendingFollowup = null;
@@ -1793,7 +1798,37 @@ function releaseHeldAskCall(callId, reason, text = null) {
   if (!sent) return false;
   // The response the server starts next relays this tool result to the caller.
   if (text !== null) heldRelayPending = true;
+  if (deferredTurnItemId) scheduleDeferredTurnFlush();
   return true;
+}
+
+function clearDeferredTurnTimer() {
+  if (!deferredTurnTimer) return;
+  clearTimeout(deferredTurnTimer);
+  deferredTurnTimer = null;
+}
+
+function scheduleDeferredTurnFlush() {
+  if (!deferredTurnItemId || deferredTurnTimer) return;
+  deferredTurnTimer = setTimeout(() => {
+    deferredTurnTimer = null;
+    flushDeferredTurnResponse();
+  }, RELAY_ITEM_GRACE_MS);
+  deferredTurnTimer.unref?.();
+}
+
+function flushDeferredTurnResponse() {
+  if (!deferredTurnItemId) return;
+  if (heldAskCalls.size > 0) return;
+  if (!sessionReady || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (responseActive || awaitingFollowup || pendingFollowup || callerSpeaking)
+    return;
+  const itemId = deferredTurnItemId;
+  deferredTurnItemId = null;
+  clearDeferredTurnTimer();
+  pendingTurnItemId = itemId;
+  sendJson({ type: "response.create" });
+  log("turn_response_requested", { item_id: itemId, deferred: true });
 }
 
 function flushFollowups() {
@@ -2216,9 +2251,14 @@ function handleEvent(raw) {
       turnCommitted = true;
       if (awaitingCommitResponse) {
         awaitingCommitResponse = false;
-        pendingTurnItemId = itemId;
-        sendJson({ type: "response.create" });
-        log("turn_response_requested", { item_id: itemId });
+        if (heldAskCalls.size > 0) {
+          deferredTurnItemId = itemId;
+          log("turn_response_deferred", { item_id: itemId });
+        } else {
+          pendingTurnItemId = itemId;
+          sendJson({ type: "response.create" });
+          log("turn_response_requested", { item_id: itemId });
+        }
       }
     } else if (event.item_id) {
       pendingTurnItemId = event.item_id;
@@ -2563,6 +2603,7 @@ function handleEvent(raw) {
       }
     }
     flushFollowups();
+    flushDeferredTurnResponse();
   } else if (type === "error") {
     log("fish_error", {
       code: event.error?.code ?? null,
@@ -2622,6 +2663,8 @@ function connect() {
   relayItemsAwaitingAdd = 0;
   heldRelayPending = false;
   heldRelayResponseId = null;
+  deferredTurnItemId = null;
+  clearDeferredTurnTimer();
   askItemById.clear();
   answeredItemId = null;
   if (relayItemTimer) {
@@ -2763,6 +2806,8 @@ function shutdown(reason) {
   followups.length = 0;
   pendingFollowup = null;
   relayItemsAwaitingAdd = 0;
+  deferredTurnItemId = null;
+  clearDeferredTurnTimer();
   askItemById.clear();
   answeredItemId = null;
   for (const held of heldAskCalls.values()) clearTimeout(held.timer);

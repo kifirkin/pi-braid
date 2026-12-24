@@ -22,6 +22,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const CALLER_TEXT = "Бри, напомни, что мы делали вчера.";
 const ASK_REQUEST = "Напомни, что мы делали вчера.";
 const ANSWER_TEXT = "Проверила, всё в порядке.";
+const SECOND_CALLER_TEXT = "Бри, который час?";
+const SECOND_ANSWER_TEXT = "Сейчас полдень.";
+const CHECKING_TEXT = "Проверяю у Braid.";
 
 /** 0.2 s lead-in silence, then one 0.45 s tone and 0.9 s silence. */
 function makeTurnInput(file) {
@@ -35,6 +38,27 @@ function makeTurnInput(file) {
   writeFileSync(file, Buffer.concat([silence(0.2), tone(0.45), silence(0.9)]));
 }
 
+/** The same single tone twice, separated by enough silence for a commit. */
+function makeTwoTurnInput(file) {
+  const rate = 24000;
+  const silence = (s) => Buffer.alloc(Math.round(rate * 2 * s));
+  const tone = (s) => {
+    const buf = Buffer.alloc(Math.round(rate * 2 * s));
+    for (let i = 0; i < buf.length / 2; i++) buf.writeInt16LE(4000, i * 2);
+    return buf;
+  };
+  writeFileSync(
+    file,
+    Buffer.concat([
+      silence(0.2),
+      tone(0.45),
+      silence(1.0),
+      tone(0.45),
+      silence(0.9),
+    ]),
+  );
+}
+
 /**
  * One child process and a mock Fish WebSocket. `mode` selects the model's
  * first turn: "tool-ask" calls ask_braid beside a promise line, "promise-only"
@@ -46,10 +70,13 @@ async function startHarness({
   mode,
   continuationText = ANSWER_TEXT,
   relayText = ANSWER_TEXT,
+  twoTurns = false,
+  ignoreWhileToolPending = false,
 } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "voice-answer-delivery-"));
   const inputFile = join(tmp, "input.raw");
-  makeTurnInput(inputFile);
+  if (twoTurns) makeTwoTurnInput(inputFile);
+  else makeTurnInput(inputFile);
   const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
   await new Promise((resolve) => wss.once("listening", resolve));
   const port = wss.address().port;
@@ -63,6 +90,9 @@ async function startHarness({
   let itemCount = 0;
   let relayCount = 0;
   let continuationCount = 0;
+  let toolResultPending = false;
+  let turnCommitCount = 0;
+  const ignoredResponseCreates = [];
 
   const sendOn = (s, event) => s.send(JSON.stringify(event));
 
@@ -124,14 +154,27 @@ async function startHarness({
           },
         });
       } else if (event.type === "input_audio_buffer.commit") {
-        pendingTurnItems.push(`item_turn_${pendingTurnItems.length + 1}`);
+        turnCommitCount += 1;
+        pendingTurnItems.push({
+          id: `item_turn_${turnCommitCount}`,
+          text: turnCommitCount === 1 ? CALLER_TEXT : SECOND_CALLER_TEXT,
+        });
         sendOn(s, {
           type: "input_audio_buffer.committed",
-          item_id: pendingTurnItems[pendingTurnItems.length - 1],
+          item_id: pendingTurnItems[pendingTurnItems.length - 1].id,
         });
       } else if (event.type === "response.create") {
         if (pendingTurnItems.length > 0) {
-          const itemId = pendingTurnItems.shift();
+          if (ignoreWhileToolPending && toolResultPending) {
+            // Fish ignores a reply request while a tool call's result is
+            // still pending; the committed item stays in the conversation.
+            ignoredResponseCreates.push(event);
+            order.push("ignored_response_create");
+            return;
+          }
+          const turn = pendingTurnItems.shift();
+          const itemId = turn.id;
+          const firstTurn = itemId === "item_turn_1";
           const rid = `resp_${itemId}`;
           sendOn(s, {
             type: "response.created",
@@ -146,11 +189,16 @@ async function startHarness({
             sendOn(s, {
               type: "conversation.item.input_audio_transcription.completed",
               item_id: itemId,
-              transcript: CALLER_TEXT,
+              transcript: turn.text,
             });
           }, 40).unref?.();
           setTimeout(() => {
-            if (mode === "tool-ask") {
+            let spoken = mode === "plain" ? "Здравствуйте." : CHECKING_TEXT;
+            if (!firstTurn) spoken = SECOND_ANSWER_TEXT;
+            let hasCall = false;
+            if (mode === "tool-ask" && firstTurn) {
+              hasCall = true;
+              toolResultPending = true;
               sendOn(s, {
                 type: "response.function_call_arguments.done",
                 response_id: rid,
@@ -159,23 +207,22 @@ async function startHarness({
                 arguments: JSON.stringify({ request: ASK_REQUEST }),
               });
             }
-            sendSpoken(s, rid, "Проверяю у Braid.");
+            sendSpoken(s, rid, spoken);
             sendOn(s, {
               type: "response.done",
               response: {
                 id: rid,
                 status: "completed",
-                output:
-                  mode === "tool-ask"
-                    ? [
-                        { type: "message" },
-                        {
-                          type: "function_call",
-                          name: "ask_braid",
-                          call_id: "call_ask_1",
-                        },
-                      ]
-                    : [{ type: "message" }],
+                output: hasCall
+                  ? [
+                      { type: "message" },
+                      {
+                        type: "function_call",
+                        name: "ask_braid",
+                        call_id: "call_ask_1",
+                      },
+                    ]
+                  : [{ type: "message" }],
               },
             });
           }, 120).unref?.();
@@ -204,6 +251,7 @@ async function startHarness({
       } else if (event.type === "conversation.item.create") {
         const item = event.item ?? {};
         if (item.type === "function_call_output") {
+          if (item.call_id === "call_ask_1") toolResultPending = false;
           sendItemDone(s, {
             type: "function_call_output",
             call_id: item.call_id,
@@ -295,6 +343,7 @@ async function startHarness({
   return {
     ipcSeen,
     serverSeen,
+    ignoredResponseCreates,
     order,
     readLog,
     asks: () => ipcSeen.filter((m) => m.type === "ask"),
@@ -527,6 +576,94 @@ test("a first-turn promise with no tool call still asks once, and the answer rel
       "only the first-turn promise is checked, not the answer relay",
     );
     assert.equal(h.asks().length, 1, "no second ask after the answer");
+  } finally {
+    await h.close();
+  }
+});
+
+test("a second caller turn committed while ask_braid's tool result is held is answered after the release", async () => {
+  const h = await startHarness({
+    mode: "tool-ask",
+    twoTurns: true,
+    ignoreWhileToolPending: true,
+  });
+  try {
+    await h.waitFor(
+      () => h.asks().some((m) => m.id === "call_ask_1"),
+      "the ask forwarded for the first tool call",
+    );
+    await h.waitFor(
+      () =>
+        h.serverSeen.filter((e) => e.type === "input_audio_buffer.commit")
+          .length === 2,
+      "the second caller turn committed inside the hold",
+    );
+    assert.match(h.readLog(), /ask_tool_output_held/);
+    h.sendParent({ type: "answer", id: "call_ask_1", text: ANSWER_TEXT });
+    await h.waitFor(
+      () =>
+        h
+          .logLines("assistant_transcript")
+          .some((line) => line.includes(SECOND_ANSWER_TEXT)),
+      "the second caller turn's answer",
+      4000,
+    );
+    await sleep(200);
+    const transcripts = h
+      .logLines("assistant_transcript")
+      .map((line) => JSON.parse(line.slice(line.indexOf("{"))).text);
+    assert.ok(
+      transcripts.some((text) => text.includes(ANSWER_TEXT)),
+      "the continuation spoke the held answer",
+    );
+    assert.equal(
+      transcripts.filter((text) => text === SECOND_ANSWER_TEXT).length,
+      1,
+      "the second caller turn was answered exactly once",
+    );
+    assert.equal(
+      h.ignoredResponseCreates.length,
+      0,
+      "no reply request was sent while the tool result was held",
+    );
+    assert.equal(
+      h.logLines("turn_response_requested").length,
+      2,
+      "one reply request per caller turn",
+    );
+    assert.equal(h.asks().length, 1, "no extra ask for the second turn");
+  } finally {
+    await h.close();
+  }
+});
+
+test("two caller turns answered normally each request one response and none is duplicated", async () => {
+  const h = await startHarness({ mode: "plain", twoTurns: true });
+  try {
+    await h.waitFor(
+      () =>
+        h
+          .logLines("assistant_transcript")
+          .some((line) => line.includes(SECOND_ANSWER_TEXT)),
+      "the second caller turn's answer",
+    );
+    await sleep(200);
+    assert.equal(
+      h.serverSeen.filter((e) => e.type === "response.create").length,
+      2,
+      "one response.create per committed caller turn",
+    );
+    assert.equal(
+      h.logLines("turn_response_requested").length,
+      2,
+      "one reply request per caller turn",
+    );
+    assert.equal(
+      h.logLines("turn_response_deferred").length,
+      0,
+      "nothing was deferred when no tool result was held",
+    );
+    assert.equal(h.asks().length, 0, "no ask for plain answers");
   } finally {
     await h.close();
   }

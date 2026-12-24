@@ -17,6 +17,7 @@ import {
   buildChildEnv,
   buildInputPcm,
   normalizeTokens,
+  parseArgs,
   parseLogLines,
   silenceBytes,
   summarizeRun,
@@ -596,4 +597,20 @@ test("the child env drops ambient FISH_VOICE_* names and sets its own", () => {
   assert.equal("FISH_VOICE_EXIT_AFTER_TURN" in followUpEnv, false);
   const { FISH_VOICE_EXIT_AFTER_TURN: _dropped, ...defaultRest } = env;
   assert.deepEqual(followUpEnv, defaultRest);
+});
+
+test("the answer delay flag defaults to ANSWER_DELAY_MS and accepts an override", () => {
+  assert.equal(
+    parseArgs(["--phrase", "привет"]).answerDelayMs,
+    ANSWER_DELAY_MS,
+  );
+  assert.equal(
+    parseArgs(["--phrase", "привет", "--answer-delay-ms", "2500"])
+      .answerDelayMs,
+    2500,
+  );
+  assert.throws(
+    () => parseArgs(["--phrase", "привет", "--answer-delay-ms", "0"]),
+    /--answer-delay-ms must be a positive number/,
+  );
 });
