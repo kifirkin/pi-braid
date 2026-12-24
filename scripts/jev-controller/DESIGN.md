@@ -256,6 +256,253 @@ label), steps to goal, and latency from the recorded stage marks. Two replays of
 trace are byte-identical; the harness test asserts that, including after a JSONL
 round-trip.
 
+## Vision arm
+
+The image path reuses the controller and its gates unchanged: a frame may carry an
+`image` reference, a vision transport reads the image and asks the same four typed
+questions, and the controller scores the answers with the same thresholds and safety
+floor. Everything in this section is design and offline contract. No real screen
+capture, permission prompt, local model download or ViZDoom episode ran in this wave;
+an image trace replays in tests against injected transports, and the probe skips any
+leg whose key or server is absent.
+
+### Image state
+
+A vision frame keeps the compacted text `state` and adds an `image` reference next
+to it:
+
+```
+ImageRef {
+  path: string      // relative to scripts/jev-controller/ in fixtures, absolute otherwise
+  sha256: string    // sha256 of the file bytes, 64 lowercase hex
+  mime: "image/png" | "image/jpeg" | "image/webp"
+  width: number
+  height: number
+}
+```
+
+Earlier traces carry `screenshot: { path, sha256 }` with an opaque sha256 string;
+trace validation keeps accepting that shape. The `image` reference is the formal
+contract: the transport reads the file, refuses a file over 2 MiB
+(`IMAGE_MAX_BYTES`), refuses a type outside PNG/JPEG/WebP, refuses a reference with no
+sha256, and recomputes the sha256 of the bytes before building the data URI. A frame
+whose recorded sha256 no longer matches the file bytes fails the check instead of
+sending pixels that changed after the frame was recorded.
+
+What a frame carries, and when:
+
+| source sent to the decision head | when | size target | cost |
+| --- | --- | --- | --- |
+| text state only | AX tree is non-empty and the action is typed with a candidate element; the source of the existing 32k-token state path | 2.6 to 2.9 KB per probe state, about 985 input tokens | one text request, fits the 600 ms interactive budget |
+| whole frame | AX tree is thin or empty (canvas, game frame, remote desktop, image viewer), or `goal_reached` and `next_action_safe` depend on what is visibly on screen | downscaled screen JPEG, longest edge 1024 px, quality 80, typically 50 to 200 KB; for a System One head one image of 384 px or less (d1-3B measured 62 ms for a 384 px image on an Apple M5 Pro MPS, 17 ms on an RTX 4090) | one image request per decision; never both full text state and full-resolution frame |
+| crop | target element smaller than about one eighth of the screen edge, more than eight candidate controls, or a `region` answer resolved to one grid cell | bbox padded by 16 px at source resolution; a game crop is a strip under the crosshair (the d1 Doom demo crops 128 px wide) | fewer image tokens than the full frame; 146 ms for a 640x480 frame vs 25-38 ms for text on an RTX 3060 Transformers path |
+
+Pixel data stays off the text-state path. `controller.mjs` passes the frame's image
+reference to the transport in `request.image`; `createJevController`'s text gateway
+behaviour is unchanged and a text-only frame has no `request.image` key.
+
+### Typed questions over an image
+
+The four questions are the text arm's: `action` (choice over the action family),
+`target` (choice over the element ids plus `none`), `goal_reached` (noul),
+`next_action_safe` (noul). A vision request adds one optional question:
+
+- `region`: choice over a coarse 3x3 grid (`top_left`, `top_center`, `top_right`,
+  `middle_left`, `center`, `middle_right`, `bottom_left`, `bottom_center`,
+  `bottom_right`) plus `whole_frame`. It is asked only when an acting action did not
+  resolve a target or its top probability is below the action bar; the answer picks
+  the crop for one follow-up look or maps to a click point inside the cell.
+
+One request carries the whole question map, so the round trip is still one call per
+decision. The answers keep the `jev-client`/controller shape: `choice` with
+`probabilities` and `confidence`, `noul` with a probability in 0 to 1. The controller
+thresholds are transport-independent; tests assert identical decisions and thresholds
+for a System One head and a chat model fed the same recorded answers.
+
+### Transports
+
+`scripts/jev-controller/vision-transport.mjs` holds two adapters. Both map a result to
+`{ answers, latencyMs, usage, model, imageSha256, transport }`. Any error (bad image,
+missing key, non-2xx, unparseable reply) returns `{ answers: null, error, latencyMs }`,
+which `controller.mjs` turns into `escalate` with reason `missing_answers`; neither
+transport throws at the controller. Every network call sits behind an injected
+function (`callGateway` or `callChat`) so tests and trace replay never touch the
+network. Keys are resolved from the environment first, then `~/.zshenv`, and are never
+printed, logged or written to a result.
+
+| transport | endpoint and request | reply mapping | where it is used |
+| --- | --- | --- | --- |
+| `createSystemOneVisionTransport` | `POST` llama-server `/v1/systemone`; body `{ model: "d1-3b", state: null, images: ["data:image/png;base64,..."], questions: { action, target, goal_reached, next_action_safe, region? } }` | endpoint returns `{ answers, usage: { input_tokens, output_tokens: 0 } }`; latency measured by the sender | the realtime and per-frame loop when a GPU box serves a System One head; zero output tokens, calibrated probabilities |
+| `createVisionChatTransport` | any OpenAI-compatible `baseUrl` + `model` + key env name; `POST <baseUrl>/chat/completions`; body `{ model, messages: [system, { role: "user", content: [ { type: "text", text: prompt }, { type: "image_url", image_url: { url: dataUri } } ] }], temperature: 0, max_tokens: 512 }` | reply content is parsed as one JSON object into the same four answers (`confidence` or `probabilities` for choices, number or boolean for nouls); a code fence or surrounding prose is tolerated, a missing or out-of-range field is an error result | hosted escalation and shadow measurement. Defaults: NeuralDeep `https://api.neuraldeep.ru/v1`, model `qwen4-35b-a3b-noreason`, key `NEURALDEEP_API_KEY` or `NEURALDEEP_API_KEY_P0`. Preset `agent-zero`: `https://llm.agent-zero.ai/v1`, model `qwen3-vl-235b-a22b`, key `AGENT_ZERO_API_KEY_P0` |
+
+The configured transport model owns its endpoint; the controller's `model` field
+stays the text gateway model (`jev-latest`) and is not sent to a vision endpoint.
+
+Hosted vision chat options seen on the agent-zero gateway (the key already present in
+the seat's environment, checked through the probe): `qwen-3-8-flash` ($0.14/$0.49 per
+1M tokens, 1M context, vision and video, reasoning available); `qwen3-vl-235b-a22b`
+($0.21/$1.90 per 1M, 128k context, vision, reasoning off); `qwen-4-35b-a3b`
+($0.04/$0.30 per 1M, 500k context, fp8, vision and video up to 10 images, reasoning
+on); `e2ee-qwen3-vl-30b-a3b-p` ($0.25/$0.90 per 1M, single image, non-reasoning);
+`nvidia-nemotron-3-5-super-vl-120b-a12b` ($0.20/$0.50 per 1M). NeuralDeep lists
+`qwen4-35b-a3b-noreason` at 7.5 RUB input and 45.01 RUB output per 1M tokens, 256k
+context, vision, and its key was absent in this environment.
+
+Measured hosted chat facts, recorded as evidence on one machine, not as a guarantee:
+
+| model | input | status | latency | content |
+| --- | --- | --- | --- | --- |
+| `qwen3-vl-235b-a22b` (agent-zero) | 128x96 synthetic PNG, two colored rectangles, chat completion with image_url data URI | 200 | 1336 ms | `{"blue_rect":true,"gray_rect":true}`, no reasoning |
+| `qwen3-vl-235b-a22b` (agent-zero) | two 96x64 synthetic screens from the vision fixture, four typed questions | 200 (2/2) | 3651 ms and 2145 ms | parsed answers: click_element / e1 / action 0.95, target 0.95, goal_reached 0.00, next_action_safe 0.98 |
+| `qwen-4-35b-a3b` (agent-zero) | same 128x96 PNG | 200 | 1612 ms | 449 chars of reasoning plus the correct JSON, only when `max_tokens >= 400`; at `max_tokens: 40` the reasoning consumed the budget and content was empty |
+
+One frame of hosted vision chat costs about 1.3k input tokens plus a few dozen
+content tokens (reasoning models add several hundred output tokens): about $0.0003
+per frame at `qwen3-vl-235b-a22b` prices and about $0.0002 at reasoning prices; zero
+output tokens on the System One head, only the GPU's electricity.
+
+### System One decision head vs autoregressive vision model
+
+A System One head answers named questions in one forward pass with zero output
+tokens and returns a probability per option. An autoregressive vision chat model
+generates a reply and needs a parser; it can reason, but the tokens are the latency.
+
+| head | what it is | measured speed and behaviour | cost and hardware |
+| --- | --- | --- | --- |
+| LiquidAI `d1-3B` via llama-server `/v1/systemone` | 3.1B parameter decision model on the LFM2.5-VL-3B backbone, text/JSON/images in one pass, calibrated `choice`/`noul`/`score`; the vendor now points to `d1-2B` as its successor | vendor card: 8 ms one question and 21 ms for three questions in one pass on an RTX 4090; 17 ms for a 384 px image; 30/41/62 ms on an Apple M5 Pro MPS (one question, three questions, 384 px image); RTX 3060 bf16 Transformers: 25 ms one decision, 38 ms three questions, 146 ms for a 640x480 image; the d1 Doom demo on an RTX 3060 with Q8_0: about 68 ms per decision, 12.3 ± 2.6 kills per episode over seeds 100-109 against a spin-and-random-fire baseline of 2.2 to 3.5 kills per episode (random fire rate 0.1 to 0.5) | local GPU, about 6 GB VRAM for the 3.1B model at bf16 with the vision projector; no hosted cost |
+| LAYA 421M | ModernBERT-large encoder, Apache-2.0, text-only typed decisions | System Switch (arXiv 2610.09683) served Laya through `/v1/systemone` at a median 29 ms per decision on GPU; on Doom command questions the typed-decisions Laya reached 0.56 accuracy, the base Laya's confidence AUROC was 0.89, and deferring the 30% least confident decisions to Qwen3.6 with reasoning raised command accuracy to 0.75 offline (the thinker alone 0.69); in closed loop no variant reached the exit, a rule control behind the same gate covered as much ground, and the slow thinker was busy for 38 to 70% of the game with plans applied to frames 9 to 29 s old | open weights; an encoder, so CPU-capable; cannot see an image. Image input is a separate project (`laya-vision`, SmolVLM-256M backbone) |
+| Pixel ViT (`Doomguy`, Quadric) | 2.1M parameter task-specific ViT over two frames plus health, ammo and armor | answers 12 typed questions in one forward pass; 1,125 decisions and 2,250 frames of a 150 s episode matched the simulator on a 50 MHz FPGA prototype; four games at about 1.46x real time | not a general desktop head; the point is that a small task-specific vision encoder can answer typed questions per frame |
+| autoregressive vision chat, e.g. `qwen4-35b-a3b-noreason` or `qwen3-vl-235b-a22b` | a chat model asked for the same typed answers as JSON with the image as `image_url` | measured 1336 to 3651 ms per request on hosted models above; every frame pays output tokens; reasoning models need `max_tokens >= 400` | hosted per token; too slow for a per-frame game loop, fits a turn-based desktop step or a gate-triggered escalation |
+| TypeSafe Jev Doom demo (the motivating reference) | hosted `jev-latest` over a structured game-state text (not screenshots) | about 100 ms per battery of questions, about 10 decisions per second, roughly $7 per hour of demo; TypeSafe notes a conventional bot plays better | hosted text path; the speed target for the realtime loop |
+
+What this fixes for the controller:
+
+- The fast per-frame head is a System One model: text state when the AX tree is
+  usable, an image (full frame or crop) when it is not, at most one image request
+  per decision.
+- The autoregressive vision model is an escalation and shadow instrument, not the
+  per-frame actor. With a 600 ms interactive gateway timeout, a 1.3 to 3.7 s hosted
+  vision reply arrives as a timeout on the fast path; the vision transports therefore
+  carry their own 20 s timeout and run behind the gate (low action confidence, unsafe
+  or uncertain answer, or disagreement), or in shadow measurement.
+- Doom-scale vision control needs a per-frame decision under about 120 ms (one
+  decision per 114 ms tick with `frame_skip=4`). A GPU-served d1-class head fits; a
+  hosted chat model does not.
+
+**CPU-only Intel Mac caveat.** The millisecond numbers above come from GPUs (RTX
+4090/3060, M5 Pro MPS, Jetson) or a GPU-class decision head. A 3.1B parameter model
+at Q8_0 is about 3.4 GB on disk plus a vision projector, and a single forward pass
+over image tokens on Intel Mac CPU cores is seconds, not tens of milliseconds: the
+vendor's 62 ms for a 384 px image is an M5 Pro MPS figure and MPS does not exist on
+Intel Macs. A local d1-class head is not interactive on a CPU-only Intel Mac; the
+text-state JEV path stays the fast path there, and an image decision goes to a hosted
+vision model as a slow escalation, or to a CUDA/Apple Silicon box serving
+`llama-server` when one is available. LAYA 421M was run on a Ryzen 9 CPU in the
+System Switch baselines, so a small text-only encoder is CPU-practical, but it has no
+image input.
+
+### Latency budget for the vision path
+
+| stage | target p50 | target p95 | measured anchor |
+| --- | ---: | ---: | --- |
+| image read, sha256 check, base64 data URI | 5 ms | 20 ms | synthetic 96x64 PNG, about 24.7 KB per file, read and verified in the fixture tests; a downscaled screen JPEG is larger |
+| downscale and JPEG encode (real capture) | 15 ms | 50 ms | not measured here (no real screen capture) |
+| System One vision decision on a GPU box | 70 ms | 150 ms | d1-3B: 8 to 21 ms on an RTX 4090 text, 17 ms for a 384 px image, 62 ms for a 384 px image on M5 Pro MPS, 68 ms per decision in the RTX 3060 Doom demo |
+| hosted vision chat escalation | 1.5 s | 4 s | measured 1336, 2145, 3651 and 1612 ms on four single requests; not a per-frame path |
+| end-to-end vision frame to verified action | 120 ms on a GPU box | 400 ms | target for the realtime loop; hosted escalation is minutes-scale for one step, bounded by the 20 s transport timeout |
+
+### Realtime ViZDoom benchmark plan
+
+Goal: measure whether the two arms (text state and vision) can hold a real-time Doom
+loop, and at what speed and score, before any desktop claim. Design only; no ViZDoom
+episode ran here.
+
+- Scenario: `defend_the_center` as the primary map, because the d1 Doom demo measured
+  on it and its number (12.3 kills per episode) is the comparable anchor; a second
+  navigation map (`deadly_corridor` or `MAP01`) is optional for the multi-step case.
+  640x480 RGB24, HUD on, 35 tics per second, `frame_skip=4` so one decision covers
+  about 114 ms of game time, episode cap 2,100 tics (about 60 s), seeds 100-109
+  (10 episodes) to compare like for like with the d1 demo, `.lmp` demos recorded.
+- Loop: frame arrives -> the arm builds its state (text or image) -> one typed
+  question battery through `/v1/systemone` (or the text gateway for JEV) -> the chosen
+  macro (turn left, turn right, shoot, forward/back) maps to button presses -> the
+  engine runs `think` tics while the model thinks, holding the previous buttons,
+  exactly as the d1 demo paces real time -> next frame. The loop never pauses the
+  engine for the text arm either.
+- Arm text: a doomLaya-style symbolic state (health, armor, ammo, inventory, visible
+  enemies, items, doors) and the existing typed questions over text. Reference
+  accuracy: System Switch reports 0.54 to 0.60 zero-shot command accuracy for the
+  zero-shot System One family on its 900 held-out Doom questions, so that is the
+  expected band for a symbolic-state actor, not a reason to skip the baseline.
+- Arm vision: raw frame through the System One head with `state: null, images: [data
+  URI]`. Two variants: whole frame at 384 px, and the center strip under the crosshair
+  (the d1 demo asks one noul question, "is there a living monster in this picture",
+  with 128 px width and shoots above 0.5).
+- Controls and baselines: spin-and-random-fire at fire rates 0.1, 0.3 and 0.5 (the
+  source measured 2.2 to 3.5 kills per episode), and a fixed policy that turns right
+  and fires on a schedule. Every arm is compared against the same seeded episodes, and
+  a text-state JEV arm is the third control.
+- Metrics, per arm over 10 seeds: kills per episode mean ± sd and total; decision
+  latency p50 and p95 in milliseconds; latency converted to game tics; actions per
+  second (decisions divided by episode game time); survival tics and deaths; for the
+  typed-question arm, accuracy against a fixed rule oracle (System Switch's rule
+  labels fight visible threats and collect only what is needed) and per-question
+  accuracy; for a noul-only arm, false-fire rate (shots with no monster under the
+  crosshair).
+- Realtime criterion: the arm is realtime when p95 decision latency is under the
+  tick budget (114 ms) so the game time spent waiting stays below the decision
+  interval; a slow arm is still scored, with the elapsed game time per decision
+  reported, so the loss is visible rather than hidden by pausing the engine.
+- Gate variant: repeat the vision arm with the controller's confidence gate (top
+  probability below a threshold for three decisions opens an asynchronous call to a
+  hosted vision chat model; the game keeps running). Report gate off and gate on; the
+  System Switch result says a gate can help progress only when the actor's confidence
+  separates the situations it fails, and that a rule control behind the same gate is
+  the honest comparison.
+- Protocol: one specified machine, model file and quant (for example d1-3B Q8_0, the
+  llama-server build and commit, image size and crop) per reported table; at least
+  100 decisions per arm before quoting p50/p95; no mixing machines or quantisations
+  in one row; the same seed set across arms.
+
+Motivating sources (design references, not measurements made here):
+
+- LiquidAI d1-3B model card and d1-3B-GGUF card: one pass, zero output tokens,
+  calibrated typed answers, speed table (`https://huggingface.co/LiquidAI/d1-3B`,
+  `https://huggingface.co/LiquidAI/d1-3B-GGUF`).
+- d1-3B Doom demo gist (RTX 3060, Q8_0, real time, seeds 100-109): 12.3 ± 2.6 kills
+  per episode and about 68 ms per decision (`https://gist.github.com/DogukanUrker/1aae984853ae447016957af6bc5670f2`).
+- llama.cpp `/v1/systemone` endpoint, decision models and image data URIs
+  (`https://github.com/ggml-org/llama.cpp/pull/29818`).
+- System Switch, arXiv 2610.09683: closed-loop Doom with System One typed-decision
+  actors and a confidence-gated reasoning vision model
+  (`https://arxiv.org/abs/2610.09683`).
+- LAYA 421M Apache-2.0 ModernBERT-large text-only decision model
+  (`https://huggingface.co/convaiinnovations/laya`).
+- Quadric Doomguy Pixel ViT: 2.1M parameter ViT, 12 typed questions per frame
+  (`https://quadric.ai/blog/chimera-plays-doom-gpnpu`).
+- TypeSafe Jev Doom demo: about 10 decisions per second over structured game-state
+  text (`https://www.theregister.com/ai-and-ml/2026/09/16/typesafe-ai-debuts-model-for-machines-that-plays-doom/5296711`).
+- Playing DOOM with 1.3M parameters: specialized small models vs LLMs in real-time
+  control, frame_skip=4, 2,100 tics (`https://arxiv.org/abs/2604.07385`).
+
+### Fixtures and probe
+
+- `fixtures/images/`: four deterministic 96x64 RGBA PNG screens (desktop, settings
+  with dark mode off, settings with dark mode on, risky confirmation with a red
+  button), their generator `generate-images.mjs` and `manifest.json` with each file's
+  byte count and sha256. Deflate uses stored blocks so the bytes do not depend on the
+  zlib version; the fixture test re-renders and byte-compares the committed files.
+- `fixtures/vision-goal.jsonl`: a three-frame trace whose frames carry `image`
+  references and `jev` answers in the recorded shape. Every answer is marked
+  `answerSource: "synthetic"`: no vision model produced them. It replays through the
+  controller with the fixture transport and with either vision transport fed the same
+  answers, and scores identically.
+- `probe-vision.mjs`: per-leg budgets. Agent-zero `qwen3-vl-235b-a22b`: at most 2
+  requests when `AGENT_ZERO_API_KEY_P0` is present, skip otherwise. NeuralDeep
+  `qwen4-35b-a3b-noreason`: at most 3 requests and only when its own key exists.
+  llama-server `/v1/systemone`: at most 3 requests and only when a GET proves the
+  endpoint reachable. The CLI exits 0 with skip lines when a leg is unavailable.
+
 ## Next increments
 
 1. Perception prototype measuring real AX tree and Vision OCR extraction latency on a
@@ -267,3 +514,8 @@ round-trip.
    false-stops, and latency tail.
 4. Safety floor test suite grown from observed dangerous frames, and a confirmation turn
    through the voice seat.
+5. Vision arm live measurements: hosted `qwen3-vl-235b-a22b` and
+   `qwen4-35b-a3b-noreason` (needs a NeuralDeep key), a local d1-3B/LAYA head on a GPU
+   box, then the ViZDoom benchmark plan above.
+6. Perception and executor after the macOS permissions arrive: capture, AX tree,
+   Vision OCR, and input events behind the safety floor.

@@ -593,6 +593,8 @@ export function createJevController({
     noteGoal(goal);
     const gatewayState = buildGatewayState(goal, state);
     const questions = buildQuestions(gatewayState);
+    const image =
+      input.image ?? input.frame?.image ?? input.frame?.screenshot ?? null;
     const request = {
       frameSeq,
       goal,
@@ -602,6 +604,7 @@ export function createJevController({
       stateHash: stateHash(state),
       body: buildRequest({ state: gatewayState, questions, model }),
     };
+    if (image) request.image = image;
 
     let pending;
     try {

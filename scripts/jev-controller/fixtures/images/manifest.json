@@ -1,0 +1,30 @@
+{
+  "screen-desktop.png": {
+    "width": 96,
+    "height": 64,
+    "bytes": 24708,
+    "sha256": "29170107f7a1cb46c1a51891a98e979a28ed6493750cfb40decbcf4f9d086ada",
+    "label": "desktop with three app icons"
+  },
+  "screen-settings.png": {
+    "width": 96,
+    "height": 64,
+    "bytes": 24708,
+    "sha256": "4e2dff945e209e3ff50974f3e5345585806cb9c19fc70e1f7105fd2ee91573bb",
+    "label": "settings window with the dark mode switch off and a save button"
+  },
+  "screen-dark-done.png": {
+    "width": 96,
+    "height": 64,
+    "bytes": 24708,
+    "sha256": "12d934ab0fdc5a347b5644c139634c9a90a4b9d626eb5c4938574b4d52372ace",
+    "label": "settings window with the dark mode switch on and a confirm button"
+  },
+  "screen-risky-delete.png": {
+    "width": 96,
+    "height": 64,
+    "bytes": 24708,
+    "sha256": "a5d72d7abee05712996efba86566a658fb18f28a1951d1ec22f8bc69c618b172",
+    "label": "confirmation dialog with a red destructive button"
+  }
+}

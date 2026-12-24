@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { stateHash } from "./controller.mjs";
+import { IMAGE_MIMES, SHA256_HEX } from "./vision-transport.mjs";
 
 export const ACTION_KINDS = [
   "click_element",
@@ -65,6 +66,51 @@ function isObject(v) {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
+// A screenshot reference from earlier traces: path and sha256 are strings and
+// the opaque sha256 placeholder is accepted as-is; mime and dimensions are
+// optional. A vision frame's image reference is held to the stricter
+// validateImageRef contract below.
+function validateScreenshotRef(ref, label) {
+  if (!isObject(ref)) throw new Error(`${label} must be an object`);
+  if (typeof ref.path !== "string" || !ref.path) {
+    throw new Error(`${label}.path must be a non-empty string`);
+  }
+  if (ref.sha256 != null && typeof ref.sha256 !== "string") {
+    throw new Error(`${label}.sha256 must be a string`);
+  }
+  if (ref.mime != null && !IMAGE_MIMES.has(ref.mime)) {
+    throw new Error(`${label}.mime is not an accepted image type`);
+  }
+  for (const dim of ["width", "height"]) {
+    if (ref[dim] != null && (!Number.isInteger(ref[dim]) || ref[dim] <= 0)) {
+      throw new Error(`${label}.${dim} must be a positive integer`);
+    }
+  }
+}
+
+// The image reference a vision frame carries: the file path, the sha256 of its
+// bytes, its mime type and its pixel dimensions.
+export function validateImageRef(ref, label = "image") {
+  if (!isObject(ref)) throw new Error(`${label} must be an object`);
+  if (typeof ref.path !== "string" || !ref.path) {
+    throw new Error(`${label}.path must be a non-empty string`);
+  }
+  if (typeof ref.sha256 !== "string" || !SHA256_HEX.test(ref.sha256)) {
+    throw new Error(`${label}.sha256 must be 64 lowercase hex`);
+  }
+  if (typeof ref.mime !== "string" || !IMAGE_MIMES.has(ref.mime)) {
+    throw new Error(
+      `${label}.mime must be one of ${[...IMAGE_MIMES].join(", ")}`,
+    );
+  }
+  for (const dim of ["width", "height"]) {
+    if (!Number.isInteger(ref[dim]) || ref[dim] <= 0) {
+      throw new Error(`${label}.${dim} must be a positive integer`);
+    }
+  }
+  return ref;
+}
+
 export function validateTrace(trace) {
   if (!isObject(trace) || !Array.isArray(trace.events)) {
     throw new Error("trace: expected { events: [] }");
@@ -102,6 +148,15 @@ export function validateTrace(trace) {
       lastFrameT = ev.tMs;
       if (!isObject(ev.state))
         throw new Error(`trace: frame ${ev.seq} state must be an object`);
+      if (ev.screenshot !== undefined) {
+        validateScreenshotRef(
+          ev.screenshot,
+          `trace: frame ${ev.seq} screenshot`,
+        );
+      }
+      if (ev.image !== undefined) {
+        validateImageRef(ev.image, `trace: frame ${ev.seq} image`);
+      }
     } else if (ev.type === "label") {
       if (typeof ev.goalReached !== "boolean") {
         throw new Error("trace: label.goalReached must be boolean");
