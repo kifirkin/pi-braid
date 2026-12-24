@@ -604,6 +604,7 @@ test("the child env drops ambient FISH_VOICE_* names and sets its own", () => {
   assert.equal(env.FISH_VOICE_TURN_MODE, "manual");
   assert.equal(env.FISH_VOICE_VAD_MIN_SPEECH_MS, "300");
   assert.equal(env.FISH_VOICE_VAD_SILENCE_MS, "900");
+  assert.equal(env.FISH_VOICE_THINKING, "1");
   assert.equal(env.FISH_VOICE_EXIT_AFTER_TURN, "1");
   assert.equal(env.FISH_API_KEY, "key-not-printed");
   assert.equal(env.PATH, "/usr/bin");
@@ -629,6 +630,16 @@ test("the child env drops ambient FISH_VOICE_* names and sets its own", () => {
   assert.equal("FISH_VOICE_EXIT_AFTER_TURN" in followUpEnv, false);
   const { FISH_VOICE_EXIT_AFTER_TURN: _dropped, ...defaultRest } = env;
   assert.deepEqual(followUpEnv, defaultRest);
+
+  const noThinking = buildChildEnv({
+    voiceDir: "/tmp/x/voice",
+    logFile: "/tmp/x/voice/fish-voice.log",
+    transcriptFile: "/tmp/x/voice/transcript.jsonl",
+    inputFile: "/tmp/x/caller.pcm",
+    thinking: false,
+    base: {},
+  });
+  assert.equal(noThinking.FISH_VOICE_THINKING, "0");
 });
 
 test("the answer delay flag defaults to ANSWER_DELAY_MS and accepts an override", () => {
@@ -644,6 +655,35 @@ test("the answer delay flag defaults to ANSWER_DELAY_MS and accepts an override"
   assert.throws(
     () => parseArgs(["--phrase", "привет", "--answer-delay-ms", "0"]),
     /--answer-delay-ms must be a positive number/,
+  );
+});
+
+test("the notice delay and thinking flags parse and validate", () => {
+  assert.equal(parseArgs(["--phrase", "привет"]).noticeMs, 0);
+  assert.equal(
+    parseArgs(["--phrase", "привет", "--notice-ms", "12000"]).noticeMs,
+    12000,
+  );
+  assert.throws(
+    () => parseArgs(["--phrase", "привет", "--notice-ms", "0"]),
+    /--notice-ms must be a positive number/,
+  );
+  assert.equal(parseArgs(["--phrase", "привет"]).thinking, true);
+  for (const value of ["off", "0", "false"]) {
+    assert.equal(
+      parseArgs(["--phrase", "привет", "--thinking", value]).thinking,
+      false,
+    );
+  }
+  for (const value of ["on", "1", "true"]) {
+    assert.equal(
+      parseArgs(["--phrase", "привет", "--thinking", value]).thinking,
+      true,
+    );
+  }
+  assert.throws(
+    () => parseArgs(["--phrase", "привет", "--thinking", "maybe"]),
+    /--thinking must be on or off/,
   );
 });
 

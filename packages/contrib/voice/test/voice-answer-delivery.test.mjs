@@ -105,6 +105,7 @@ async function startHarness({
   ignoreWhileToolPending = false,
   fillerAfterRelease = false,
   systemConfirmDelayMs = 0,
+  askHoldMs = null,
 } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "voice-answer-delivery-"));
   const inputFile = join(tmp, "input.raw");
@@ -347,29 +348,32 @@ async function startHarness({
 
   const logFile = join(tmp, "fish-voice.log");
   const transcriptFile = join(tmp, "transcript.jsonl");
+  const childEnv = {
+    ...process.env,
+    HOME: tmp,
+    FISH_VOICE_DIR: tmp,
+    FISH_VOICE_URL: `ws://127.0.0.1:${port}/v1/realtime?model=realtime-1-mini`,
+    FISH_API_KEY: "test-key",
+    FISH_VOICE_LOG: logFile,
+    FISH_VOICE_TRANSCRIPT: transcriptFile,
+    FISH_VOICE_NO_AUDIO: "1",
+    FISH_VOICE_UI: "off",
+    FISH_VOICE_TURN_MODE: "manual",
+    FISH_VOICE_INPUT_FILE: inputFile,
+    FISH_VOICE_INPUT_SPEED: "1.5",
+    FISH_VOICE_SPK: "0",
+    FISH_VOICE_SPK_OVERRIDE: "owner",
+    FISH_VOICE_VAD_MIN_SPEECH_MS: "300",
+    FISH_VOICE_VAD_SILENCE_MS: "700",
+    FISH_VOICE_SYSTEMONE: "off",
+    FISH_VOICE_ADDRESSEE: "off",
+    AGENT_ZERO_API_KEY_P0: "",
+    TYPESAFE_API_KEY: "",
+  };
+  if (askHoldMs == null) delete childEnv.FISH_VOICE_ASK_HOLD_MS;
+  else childEnv.FISH_VOICE_ASK_HOLD_MS = String(askHoldMs);
   const child = spawn(process.execPath, [CLIENT], {
-    env: {
-      ...process.env,
-      HOME: tmp,
-      FISH_VOICE_DIR: tmp,
-      FISH_VOICE_URL: `ws://127.0.0.1:${port}/v1/realtime?model=realtime-1-mini`,
-      FISH_API_KEY: "test-key",
-      FISH_VOICE_LOG: logFile,
-      FISH_VOICE_TRANSCRIPT: transcriptFile,
-      FISH_VOICE_NO_AUDIO: "1",
-      FISH_VOICE_UI: "off",
-      FISH_VOICE_TURN_MODE: "manual",
-      FISH_VOICE_INPUT_FILE: inputFile,
-      FISH_VOICE_INPUT_SPEED: "1.5",
-      FISH_VOICE_SPK: "0",
-      FISH_VOICE_SPK_OVERRIDE: "owner",
-      FISH_VOICE_VAD_MIN_SPEECH_MS: "300",
-      FISH_VOICE_VAD_SILENCE_MS: "700",
-      FISH_VOICE_SYSTEMONE: "off",
-      FISH_VOICE_ADDRESSEE: "off",
-      AGENT_ZERO_API_KEY_P0: "",
-      TYPESAFE_API_KEY: "",
-    },
+    env: childEnv,
     stdio: ["pipe", "pipe", "pipe"],
   });
   let stderr = "";
@@ -589,6 +593,54 @@ test("a status notice releases the held tool result as still working, and a late
     await sleep(150);
     assert.equal(h.asks().length, 1, "no second ask after the answer");
     assert.equal(h.logLines("fallback_ask").length, 0, "no fallback ask");
+  } finally {
+    await h.close();
+  }
+});
+
+test("the default ask hold clears the plugin's 12 s notice step", async () => {
+  const h = await startHarness({ mode: "tool-ask" });
+  try {
+    await h.waitFor(
+      () => h.asks().some((m) => m.id === "call_ask_1"),
+      "the ask forwarded for the tool call",
+    );
+    const heldLine = h.readLog().match(/ask_tool_output_held[^\n]*/)?.[0];
+    assert.ok(heldLine, "the tool result was held");
+    const held = JSON.parse(heldLine.slice(heldLine.indexOf("{")));
+    assert.ok(
+      held.hold_ms > 12000,
+      `the hold cap ${held.hold_ms} ms must leave room for the 12 s notice`,
+    );
+  } finally {
+    await h.close();
+  }
+});
+
+test("a notice releases the held tool result before a shorter hold cap fires", async () => {
+  const h = await startHarness({ mode: "tool-ask", askHoldMs: 600 });
+  try {
+    await h.waitFor(
+      () => h.asks().some((m) => m.id === "call_ask_1"),
+      "the ask forwarded for the tool call",
+    );
+    assert.match(h.readLog(), /"hold_ms":600/);
+    await sleep(250);
+    assert.doesNotMatch(
+      h.readLog(),
+      /ask_tool_output_released/,
+      "the hold is still open before its timeout",
+    );
+    h.sendParent({ type: "notice", id: "call_ask_1" });
+    await h.waitFor(
+      () => /ask_tool_output_released/.test(h.readLog()),
+      "the notice release",
+    );
+    await sleep(600);
+    const releases = h.readLog().match(/ask_tool_output_released[^\n]*/g) ?? [];
+    assert.equal(releases.length, 1, "exactly one release");
+    assert.match(releases[0], /"reason":"notice"/);
+    assert.doesNotMatch(releases[0], /"reason":"timeout"/);
   } finally {
     await h.close();
   }

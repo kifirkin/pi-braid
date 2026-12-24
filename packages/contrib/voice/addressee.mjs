@@ -32,14 +32,21 @@ export function failOpenDecision(arm = DEFAULT_ARM, error = null) {
 }
 
 // Address in the caller's text: the assistant's name, in the spellings speech
-// recognition produces (Bridget, Бриджет, the short Бри). The default list is
-// a starting point only: config.json addresseeCues extends it, and the client
-// re-reads the file when it changes.
+// recognition produces. Besides the literal Bridget / Бриджет / Бриджит and
+// the short Бри, Russian STT hears the English name as Брейд, Брайд, Брейт,
+// Брайт or Брей (the live transcript wrote "Брейд, как дела?"). The default
+// list is a starting point only: config.json addresseeCues extends it, and the
+// client re-reads the file when it changes.
 export const DEFAULT_NAME_CUES = Object.freeze([
   "bridget",
   "бриджет",
   "бриджит",
   "бри",
+  "брейд",
+  "брайд",
+  "брейт",
+  "брайт",
+  "брей",
 ]);
 
 export function normalizeCues(cues) {

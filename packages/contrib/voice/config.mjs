@@ -8,6 +8,10 @@
 // is reported (with source "env") and that key takes the file or default value.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  DEFAULT_COSINE_THRESHOLD,
+  DEFAULT_MARGIN_THRESHOLD,
+} from "./speaker-id.mjs";
 
 export const CONFIG_DEFAULTS = Object.freeze({
   addressee: "off",
@@ -15,6 +19,8 @@ export const CONFIG_DEFAULTS = Object.freeze({
   calibration: false,
   addresseeCues: Object.freeze([]),
   language: "auto",
+  speakerCosineThreshold: DEFAULT_COSINE_THRESHOLD,
+  speakerMarginThreshold: DEFAULT_MARGIN_THRESHOLD,
 });
 
 export const CONFIG_ENV_NAMES = Object.freeze({
@@ -23,6 +29,8 @@ export const CONFIG_ENV_NAMES = Object.freeze({
   calibration: "FISH_VOICE_CALIBRATION",
   addresseeCues: "FISH_VOICE_ADDRESSEE_CUES",
   language: "FISH_VOICE_LANGUAGE",
+  speakerCosineThreshold: "FISH_VOICE_SPK_THRESHOLD",
+  speakerMarginThreshold: "FISH_VOICE_SPK_MARGIN",
 });
 
 const CONFIG_KEYS = Object.keys(CONFIG_DEFAULTS);
@@ -31,12 +39,33 @@ const ADDRESSEE_ARMS = new Set(["jev", "rule"]);
 // An ISO 639 code (ru, en, ru-RU) or auto, the Fish language value.
 export const LANGUAGE_PATTERN = /^(?:auto|[a-z]{2,3}(?:-[a-z0-9]{2,4})?)$/;
 
+function validCosineThreshold(value) {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value > 0 &&
+    value <= 1
+  );
+}
+
+function validMarginThreshold(value) {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value > 0 &&
+    value <= 2
+  );
+}
+
 // addresseeCues is a list; the mapped environment carries it comma-separated.
 function fromEnv(key, raw) {
   if (key === "calibration") return raw === "1";
   if (key === "language") return String(raw).trim().toLowerCase();
   if (key === "addressee" || key === "addresseeArm") {
     return String(raw).trim().toLowerCase();
+  }
+  if (key === "speakerCosineThreshold" || key === "speakerMarginThreshold") {
+    return Number(String(raw).trim());
   }
   if (key === "addresseeCues") {
     return String(raw)
@@ -52,12 +81,17 @@ function validEnvValue(key, value) {
   if (key === "addressee") return ADDRESSEE_MODES.has(value);
   if (key === "addresseeArm") return ADDRESSEE_ARMS.has(value);
   if (key === "language") return LANGUAGE_PATTERN.test(value);
+  if (key === "speakerCosineThreshold") return validCosineThreshold(value);
+  if (key === "speakerMarginThreshold") return validMarginThreshold(value);
   return true;
 }
 
 function toEnv(key, value) {
   if (key === "calibration") return value ? "1" : "0";
   if (key === "addresseeCues") return (value ?? []).join(",");
+  if (key === "speakerCosineThreshold" || key === "speakerMarginThreshold") {
+    return String(value);
+  }
   return value;
 }
 
@@ -80,6 +114,12 @@ function fileValue(key, raw) {
   if (key === "language") {
     const language = typeof raw === "string" ? raw.trim().toLowerCase() : "";
     return LANGUAGE_PATTERN.test(language) ? language : null;
+  }
+  if (key === "speakerCosineThreshold") {
+    return validCosineThreshold(raw) ? raw : null;
+  }
+  if (key === "speakerMarginThreshold") {
+    return validMarginThreshold(raw) ? raw : null;
   }
   return null;
 }

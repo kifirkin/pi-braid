@@ -412,6 +412,12 @@ test("pure: the rule arm treats explicit address cues and direct replies as addr
     "Так, ну что, погнали проверять, как дела у Бриджет.",
     "Бриджит, проверь, какие задачи у нас в журнале на сегодня.",
     "Бри, ты тут?",
+    "Брейд, как дела?",
+    "Брейд, проверь почту",
+    "Брайд, ты слышишь?",
+    "Брейт, проверь, пожалуйста",
+    "Брайт, который час?",
+    "Брей, ты тут?",
     "Bridget, check the mail please",
   ]) {
     assert.equal(hasAddressCue(text), true, text);
@@ -423,7 +429,6 @@ test("pure: the rule arm treats explicit address cues and direct replies as addr
   // The old cues and the wake words are gone: nothing matches them, and the
   // short call name does not fire inside a longer word.
   for (const text of [
-    "Брейд, проверь почту",
     "ask braid please",
     "Эй, ты чё засихла?",
     "Милая, привет, как дела?",
@@ -676,7 +681,17 @@ test("pure: the addressee switch defaults to off and the Jev arm needs a key", (
 
   // The cue list defaults to the name cues and can be extended from the
   // environment (the config file maps onto it).
-  assert.deepEqual(off.cues, ["bridget", "бриджет", "бриджит", "бри"]);
+  assert.deepEqual(off.cues, [
+    "bridget",
+    "бриджет",
+    "бриджит",
+    "бри",
+    "брейд",
+    "брайд",
+    "брейт",
+    "брайт",
+    "брей",
+  ]);
   const extended = loadAddresseeConfig({
     env: {
       FISH_VOICE_ADDRESSEE: "shadow",

@@ -3,12 +3,14 @@
 // centroid match. The sherpa addon is optional and resolved from $VOICE_DIR by
 // the child client; when it or the model is absent the caller runs unlabelled.
 //
-// Matching thresholds were calibrated on the owner's enrolled recordings and
-// synthetic impostors (owner centroid 0.96+ self, synthetic impostors <=0.23,
-// thresholds 0.60 / margin 0.08). Shadow mode labels asks; it does not gate.
+// Matching thresholds sit between two measured populations: the owner's own
+// live turns scored 0.418, 0.52 and 0.676 against his enrolled centroid while
+// synthetic impostors stayed <= 0.23, so the cosine bar is 0.40: 0.17 above
+// the impostor ceiling and below the lowest live owner turn (0.418). Margin
+// stays 0.08. Shadow mode labels asks; it does not gate.
 
-const DEFAULT_COSINE_THRESHOLD = 0.6;
-const DEFAULT_MARGIN_THRESHOLD = 0.08;
+export const DEFAULT_COSINE_THRESHOLD = 0.4;
+export const DEFAULT_MARGIN_THRESHOLD = 0.08;
 const DEFAULT_MIN_DURATION_SEC = 1.5;
 const DEFAULT_MIN_RMS_DB = -45;
 
@@ -67,6 +69,12 @@ export function createSpeakerId({
   const loadMs = Date.now() - t0;
   const dim = extractor.dim;
   const enrolled = new Map(); // personId -> normalized centroid Float32Array
+  const limits = {
+    cosineThreshold,
+    marginThreshold,
+    minDurationSec,
+    minRmsDb,
+  };
 
   function embed(samples, sampleRate = 16000) {
     const stream = extractor.createStream();
@@ -119,7 +127,7 @@ export function createSpeakerId({
       gateOk: true,
       reason: null,
     };
-    if (rms < minRmsDb) {
+    if (rms < limits.minRmsDb) {
       quality.gateOk = false;
       quality.reason = "too_quiet";
       return {
@@ -157,7 +165,7 @@ export function createSpeakerId({
         embedding,
       };
     }
-    const tooShort = durSec < minDurationSec;
+    const tooShort = durSec < limits.minDurationSec;
     const scores = [...enrolled]
       .map(([id, centroid]) => ({ id, score: cos(embedding, centroid) }))
       .sort((a, b) => b.score - a.score);
@@ -172,7 +180,9 @@ export function createSpeakerId({
       quality.reason = "too_short";
     }
     const accepted =
-      !tooShort && best.score >= cosineThreshold && margin >= marginThreshold;
+      !tooShort &&
+      best.score >= limits.cosineThreshold &&
+      margin >= limits.marginThreshold;
     return {
       bestPerson: best.id,
       personId: accepted ? best.id : "unknown",
@@ -189,15 +199,25 @@ export function createSpeakerId({
     return [...enrolled.keys()];
   }
 
+  /** Update the live matching bars when config.json changes. */
+  function setThresholds({
+    cosineThreshold: cosine,
+    marginThreshold: margin,
+  } = {}) {
+    if (typeof cosine === "number" && Number.isFinite(cosine) && cosine > 0) {
+      limits.cosineThreshold = cosine;
+    }
+    if (typeof margin === "number" && Number.isFinite(margin) && margin > 0) {
+      limits.marginThreshold = margin;
+    }
+    return { ...limits };
+  }
+
   return {
     dim,
     loadMs,
-    thresholds: {
-      cosineThreshold,
-      marginThreshold,
-      minDurationSec,
-      minRmsDb,
-    },
+    thresholds: limits,
+    setThresholds,
     loadCentroids,
     enroll,
     resolve,

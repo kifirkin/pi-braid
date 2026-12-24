@@ -67,6 +67,7 @@ const EAGERNESS = process.env.FISH_VOICE_EAGERNESS || "auto";
 const INPUT_FILE = process.env.FISH_VOICE_INPUT_FILE || null;
 const INPUT_SPEED = envNumber("FISH_VOICE_INPUT_SPEED", 1);
 const EXIT_AFTER_TURN = process.env.FISH_VOICE_EXIT_AFTER_TURN === "1";
+const THINKING = process.env.FISH_VOICE_THINKING !== "0";
 const SPK_OVERRIDE = process.env.FISH_VOICE_SPK_OVERRIDE || null;
 const VOICE_CONFIG = loadVoiceConfig({ dir: VOICE_DIR });
 const CALIBRATION = VOICE_CONFIG.values.calibration === true;
@@ -109,11 +110,19 @@ function currentAddresseeConfig() {
       const next = loadVoiceConfig({ dir: VOICE_DIR });
       Object.assign(ADDRESSEE, loadAddresseeConfig({ env: next.env }));
       LANGUAGE = next.values.language;
+      if (speakerId) {
+        speakerId.setThresholds({
+          cosineThreshold: next.values.speakerCosineThreshold,
+          marginThreshold: next.values.speakerMarginThreshold,
+        });
+      }
       log("voice_config_reloaded", {
         addressee: ADDRESSEE.mode,
         arm: ADDRESSEE.arm,
         cues: ADDRESSEE.cues.length,
         language: LANGUAGE,
+        speakerCosineThreshold: next.values.speakerCosineThreshold,
+        speakerMarginThreshold: next.values.speakerMarginThreshold,
       });
     }
   } catch (err) {
@@ -512,18 +521,12 @@ function initSpeakerId() {
     }
   }
   try {
-    const threshold = Number(process.env.FISH_VOICE_SPK_THRESHOLD);
-    const margin = Number(process.env.FISH_VOICE_SPK_MARGIN);
     const active = createSpeakerId({
       sherpa,
       model: SPK_MODEL,
       threads: Number(process.env.FISH_VOICE_SPK_THREADS) || 2,
-      ...(Number.isFinite(threshold) && threshold > 0
-        ? { cosineThreshold: threshold }
-        : {}),
-      ...(Number.isFinite(margin) && margin > 0
-        ? { marginThreshold: margin }
-        : {}),
+      cosineThreshold: VOICE_CONFIG.values.speakerCosineThreshold,
+      marginThreshold: VOICE_CONFIG.values.speakerMarginThreshold,
     });
     const people = voiceMemory ? voiceMemory.people() : {};
     const loaded = active.loadCentroids(people);
@@ -934,7 +937,10 @@ let pendingPromiseCheck = null;
 // answer rides the continuation of the model's own tool call instead of a
 // second checking line. A status notice or the hold timeout releases it.
 const heldAskCalls = new Map();
-const ASK_TOOL_HOLD_MS = 8000;
+// Longer than the plugin's first progress notice (12 s), so the notice
+// releases the held tool result with a clean notice reason before the bare
+// timeout can fire; the timeout is the fallback when no notice arrives.
+const ASK_TOOL_HOLD_MS = envNumber("FISH_VOICE_ASK_HOLD_MS", 15000);
 // A released tool result's continuation answers well within this window; a
 // response created later is not that continuation.
 const HELD_RELAY_WINDOW_MS = 30000;
@@ -944,7 +950,7 @@ const HELD_RELAY_WINDOW_MS = 30000;
 let deferredTurnItemId = null;
 let deferredTurnTimer = null;
 const ASK_TOOL_STILL_WORKING =
-  "Braid is still working on the answer; the final answer will arrive in a follow-up message. Briefly tell the caller you are still checking and do not invent details.";
+  "Braid is still working on the answer; the final answer will arrive in a follow-up message. Tell the caller briefly, in their language, that the answer is not ready yet and will follow shortly. Do not promise to check again, do not call any tool, and do not invent details.";
 let pendingFollowup = null;
 let relayItemsAwaitingAdd = 0;
 let relayItemTimer = null;
@@ -1792,7 +1798,7 @@ function holdAskToolCall(callId) {
   }, ASK_TOOL_HOLD_MS);
   timer.unref?.();
   heldAskCalls.set(callId, { timer });
-  log("ask_tool_output_held", { call_id: callId });
+  log("ask_tool_output_held", { call_id: callId, hold_ms: ASK_TOOL_HOLD_MS });
 }
 
 function releaseHeldAskCall(callId, reason, text = null) {
@@ -2054,14 +2060,14 @@ function sendSessionUpdate() {
       fish: {
         language: LANGUAGE,
         clock: "wall",
-        thinking: true,
+        thinking: THINKING,
         include_reasoning: false,
         audio_lead_ms: 100,
         no_backchannel: false,
       },
     },
   });
-  log("session_update_sent");
+  log("session_update_sent", { thinking: THINKING });
 }
 
 function handleFunctionCall(event) {
@@ -3050,6 +3056,8 @@ log("voice_config", {
   addresseeArm: ADDRESSEE.arm,
   calibration: CALIBRATION,
   language: LANGUAGE,
+  speakerCosineThreshold: VOICE_CONFIG.values.speakerCosineThreshold,
+  speakerMarginThreshold: VOICE_CONFIG.values.speakerMarginThreshold,
   source: VOICE_CONFIG.sources,
   file: VOICE_CONFIG.present ? VOICE_CONFIG.path : null,
 });

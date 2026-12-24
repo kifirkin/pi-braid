@@ -33,6 +33,8 @@ function emptyEnv(extra = {}) {
     "FISH_VOICE_ADDRESSEE_CUES",
     "FISH_VOICE_CALIBRATION",
     "FISH_VOICE_LANGUAGE",
+    "FISH_VOICE_SPK_THRESHOLD",
+    "FISH_VOICE_SPK_MARGIN",
   ])
     delete env[name];
   return { ...env, ...extra };
@@ -120,6 +122,8 @@ test("config precedence: environment wins over the file, the file over the defau
       calibration: false,
       addresseeCues: [],
       language: "auto",
+      speakerCosineThreshold: 0.4,
+      speakerMarginThreshold: 0.08,
     });
     assert.deepEqual(missing.sources, {
       addressee: "default",
@@ -127,6 +131,8 @@ test("config precedence: environment wins over the file, the file over the defau
       calibration: "default",
       addresseeCues: "default",
       language: "default",
+      speakerCosineThreshold: "default",
+      speakerMarginThreshold: "default",
     });
     assert.deepEqual(missing.invalid, []);
     assert.equal(missing.present, false);
@@ -154,6 +160,8 @@ test("config precedence: environment wins over the file, the file over the defau
       calibration: "file",
       addresseeCues: "file",
       language: "file",
+      speakerCosineThreshold: "default",
+      speakerMarginThreshold: "default",
     });
     assert.deepEqual(fromFile.values.addresseeCues, [
       "bridget",
@@ -225,6 +233,8 @@ test("one invalid file value is reported and ignored while the other keys still 
       calibration: true,
       addresseeCues: ["бри"],
       language: "auto",
+      speakerCosineThreshold: 0.4,
+      speakerMarginThreshold: 0.08,
     });
     assert.deepEqual(partial.sources, {
       addressee: "file",
@@ -232,6 +242,8 @@ test("one invalid file value is reported and ignored while the other keys still 
       calibration: "file",
       addresseeCues: "file",
       language: "default",
+      speakerCosineThreshold: "default",
+      speakerMarginThreshold: "default",
     });
     const addressee = loadAddresseeConfig({
       env: partial.env,
@@ -340,6 +352,79 @@ test("config malformed or unknown keys report invalid and fall back to defaults"
   }
 });
 
+test("speaker thresholds come from config.json and the environment, and invalid values fall back", () => {
+  const dir = mkdtempSync(join(tmpdir(), "voice-config-speaker-"));
+  try {
+    writeFileSync(
+      join(dir, "config.json"),
+      JSON.stringify({
+        speakerCosineThreshold: 0.55,
+        speakerMarginThreshold: 0.12,
+      }),
+    );
+    const fromFile = loadVoiceConfig({ dir, env: {} });
+    assert.deepEqual(fromFile.invalid, []);
+    assert.equal(fromFile.values.speakerCosineThreshold, 0.55);
+    assert.equal(fromFile.values.speakerMarginThreshold, 0.12);
+    assert.equal(fromFile.sources.speakerCosineThreshold, "file");
+    assert.equal(fromFile.sources.speakerMarginThreshold, "file");
+    assert.equal(fromFile.env.FISH_VOICE_SPK_THRESHOLD, "0.55");
+    assert.equal(fromFile.env.FISH_VOICE_SPK_MARGIN, "0.12");
+
+    const overridden = loadVoiceConfig({
+      dir,
+      env: { FISH_VOICE_SPK_THRESHOLD: "0.35", FISH_VOICE_SPK_MARGIN: "0.2" },
+    });
+    assert.equal(overridden.values.speakerCosineThreshold, 0.35);
+    assert.equal(overridden.values.speakerMarginThreshold, 0.2);
+    assert.equal(overridden.sources.speakerCosineThreshold, "env");
+    assert.equal(overridden.sources.speakerMarginThreshold, "env");
+
+    const badEnv = loadVoiceConfig({
+      dir,
+      env: {
+        FISH_VOICE_SPK_THRESHOLD: "abc",
+        FISH_VOICE_SPK_MARGIN: "-1",
+      },
+    });
+    assert.deepEqual(badEnv.invalid, [
+      {
+        reason: "invalid_value",
+        key: "speakerCosineThreshold",
+        source: "env",
+      },
+      {
+        reason: "invalid_value",
+        key: "speakerMarginThreshold",
+        source: "env",
+      },
+    ]);
+    assert.equal(badEnv.values.speakerCosineThreshold, 0.55);
+    assert.equal(badEnv.values.speakerMarginThreshold, 0.12);
+    assert.equal(badEnv.sources.speakerCosineThreshold, "file");
+    assert.equal(badEnv.sources.speakerMarginThreshold, "file");
+
+    writeFileSync(
+      join(dir, "config.json"),
+      JSON.stringify({
+        speakerCosineThreshold: "low",
+        speakerMarginThreshold: 5,
+      }),
+    );
+    const badFile = loadVoiceConfig({ dir, env: {} });
+    assert.deepEqual(badFile.invalid, [
+      { reason: "invalid_value", key: "speakerCosineThreshold" },
+      { reason: "invalid_value", key: "speakerMarginThreshold" },
+    ]);
+    assert.equal(badFile.values.speakerCosineThreshold, 0.4);
+    assert.equal(badFile.values.speakerMarginThreshold, 0.08);
+    assert.equal(badFile.sources.speakerCosineThreshold, "default");
+    assert.equal(badFile.sources.speakerMarginThreshold, "default");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("client with an empty directory keeps today's defaults in the voice_config line", async () => {
   const dir = mkdtempSync(join(tmpdir(), "voice-config-default-"));
   const client = await startClient(dir);
@@ -351,12 +436,16 @@ test("client with an empty directory keeps today's defaults in the voice_config 
     assert.equal(config.data.addressee, "off");
     assert.equal(config.data.addresseeArm, "jev");
     assert.equal(config.data.calibration, false);
+    assert.equal(config.data.speakerCosineThreshold, 0.4);
+    assert.equal(config.data.speakerMarginThreshold, 0.08);
     assert.deepEqual(config.data.source, {
       addressee: "default",
       addresseeArm: "default",
       calibration: "default",
       addresseeCues: "default",
       language: "default",
+      speakerCosineThreshold: "default",
+      speakerMarginThreshold: "default",
     });
     assert.equal(config.data.file, null);
     const started = records.find((row) => row.kind === "started");
@@ -403,6 +492,8 @@ test("client reads the file, an environment variable wins per key, and a malform
         calibration: "file",
         addresseeCues: "default",
         language: "default",
+        speakerCosineThreshold: "default",
+        speakerMarginThreshold: "default",
       });
       const started = logRecords(fromFile.logFile).find(
         (row) => row.kind === "started",
@@ -436,6 +527,8 @@ test("client reads the file, an environment variable wins per key, and a malform
         calibration: "default",
         addresseeCues: "default",
         language: "default",
+        speakerCosineThreshold: "default",
+        speakerMarginThreshold: "default",
       });
     } finally {
       await malformed.stop();

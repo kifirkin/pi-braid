@@ -20,6 +20,7 @@ export const DEFAULT_TAIL_SEC = 2.5;
 export const DEFAULT_ANSWER = "Проверила, всё в порядке.";
 export const DEFAULT_TIMEOUT_MS = 90_000;
 export const ANSWER_DELAY_MS = 800;
+export const DEFAULT_NOTICE_MS = 0;
 export const DEFAULT_FOLLOWUP_WAIT_SEC = 20;
 export const STOP_GRACE_MS = 3000;
 export const DEFAULT_LANGUAGE = "ru";
@@ -504,6 +505,7 @@ export function buildChildEnv({
   transcriptFile,
   inputFile,
   followUp = false,
+  thinking = true,
   base = process.env,
 }) {
   const env = {};
@@ -525,6 +527,7 @@ export function buildChildEnv({
     FISH_VOICE_TURN_MODE: "manual",
     FISH_VOICE_VAD_MIN_SPEECH_MS: "300",
     FISH_VOICE_VAD_SILENCE_MS: "900",
+    FISH_VOICE_THINKING: thinking ? "1" : "0",
   };
   if (!followUp) childEnv.FISH_VOICE_EXIT_AFTER_TURN = "1";
   return childEnv;
@@ -539,6 +542,8 @@ async function runTurn({
   tailSec = DEFAULT_TAIL_SEC,
   answer = DEFAULT_ANSWER,
   answerDelayMs = ANSWER_DELAY_MS,
+  noticeMs = DEFAULT_NOTICE_MS,
+  thinking = true,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   followUp = false,
   followupWaitMs = DEFAULT_FOLLOWUP_WAIT_SEC * 1000,
@@ -576,6 +581,7 @@ async function runTurn({
       transcriptFile,
       inputFile,
       followUp,
+      thinking,
     }),
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -584,6 +590,7 @@ async function runTurn({
   let stderr = "";
   let timedOut = false;
   const replyTimers = [];
+  const noticeTimers = new Map();
   let answerWaitTimer = null;
   let stopKillTimer = null;
   let pollTimer = null;
@@ -644,7 +651,25 @@ async function runTurn({
         continue;
       }
       if (!message || message.type !== "ask") continue;
+      if (noticeMs > 0) {
+        const noticeTimer = setTimeout(() => {
+          noticeTimers.delete(message.id);
+          if (child.exitCode !== null || child.signalCode !== null) return;
+          if (followUp && stopSent) return;
+          try {
+            child.stdin.write(
+              JSON.stringify({ type: "notice", id: message.id }) + "\n",
+            );
+          } catch {}
+        }, noticeMs);
+        noticeTimers.set(message.id, noticeTimer);
+      }
       const timer = setTimeout(() => {
+        const pendingNotice = noticeTimers.get(message.id);
+        if (pendingNotice) {
+          clearTimeout(pendingNotice);
+          noticeTimers.delete(message.id);
+        }
         if (child.exitCode !== null || child.signalCode !== null) return;
         if (followUp && stopSent) return;
         try {
@@ -689,6 +714,8 @@ async function runTurn({
   });
   clearTimeout(killTimer);
   for (const timer of replyTimers) clearTimeout(timer);
+  for (const timer of noticeTimers.values()) clearTimeout(timer);
+  noticeTimers.clear();
   if (answerWaitTimer) clearTimeout(answerWaitTimer);
   if (stopKillTimer) clearTimeout(stopKillTimer);
   if (pollTimer) clearInterval(pollTimer);
@@ -717,7 +744,7 @@ async function runTurn({
 // ---------------------------------------------------------------------------
 
 const USAGE =
-  "usage: synthetic-call.mjs --phrase <text> [--tag <name>] [--voice <name>] [--language <code>] [--lead <s>] [--tail <s>] [--answer <text>] [--answer-delay-ms <ms>] [--timeout <s>] [--follow-up] [--followup-wait <s>] | --batch <file.jsonl>";
+  "usage: synthetic-call.mjs --phrase <text> [--tag <name>] [--voice <name>] [--language <code>] [--lead <s>] [--tail <s>] [--answer <text>] [--answer-delay-ms <ms>] [--notice-ms <ms>] [--thinking on|off] [--timeout <s>] [--follow-up] [--followup-wait <s>] | --batch <file.jsonl>";
 
 export function parseArgs(argv) {
   const opts = {
@@ -729,6 +756,8 @@ export function parseArgs(argv) {
     tailSec: DEFAULT_TAIL_SEC,
     answer: DEFAULT_ANSWER,
     answerDelayMs: ANSWER_DELAY_MS,
+    noticeMs: DEFAULT_NOTICE_MS,
+    thinking: true,
     timeoutMs: DEFAULT_TIMEOUT_MS,
     followUp: false,
     followupWaitMs: DEFAULT_FOLLOWUP_WAIT_SEC * 1000,
@@ -748,7 +777,17 @@ export function parseArgs(argv) {
     else if (flag === "--tail") opts.tailSec = Number(next());
     else if (flag === "--answer") opts.answer = next();
     else if (flag === "--answer-delay-ms") opts.answerDelayMs = Number(next());
-    else if (flag === "--timeout") opts.timeoutMs = Number(next()) * 1000;
+    else if (flag === "--notice-ms") {
+      const value = Number(next());
+      if (!Number.isFinite(value) || value <= 0)
+        throw new Error("--notice-ms must be a positive number");
+      opts.noticeMs = value;
+    } else if (flag === "--thinking") {
+      const value = String(next()).trim().toLowerCase();
+      if (["on", "1", "true"].includes(value)) opts.thinking = true;
+      else if (["off", "0", "false"].includes(value)) opts.thinking = false;
+      else throw new Error("--thinking must be on or off");
+    } else if (flag === "--timeout") opts.timeoutMs = Number(next()) * 1000;
     else if (flag === "--follow-up") opts.followUp = true;
     else if (flag === "--followup-wait")
       opts.followupWaitMs = Number(next()) * 1000;

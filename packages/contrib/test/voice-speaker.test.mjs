@@ -12,7 +12,7 @@ import {
   OWNER_ID,
 } from "../voice/voice-memory.mjs";
 
-function fakeSherpa() {
+function fakeSherpa(embedding = null) {
   class SpeakerEmbeddingExtractor {
     constructor(config) {
       if (!config?.model) throw new Error("model required");
@@ -28,6 +28,7 @@ function fakeSherpa() {
       };
     }
     compute(stream) {
+      if (embedding) return Float32Array.from(embedding);
       const first = stream.samples?.[0] ?? 0;
       if (first > 0.5) return Float32Array.from([1, 0, 0, 0]);
       if (first < -0.5) return Float32Array.from([0, 1, 0, 0]);
@@ -88,6 +89,49 @@ test("speaker-id matches enrolled centroids and gates short/quiet turns", () => 
   const quiet = speaker.resolve({ samples: constantClip(2, 0.001).samples });
   assert.equal(quiet.personId, "unknown");
   assert.equal(quiet.quality.reason, "too_quiet");
+});
+
+test("the default cosine threshold accepts the owner's live low scores and rejects a low impostor", () => {
+  const resolveAt = (cosine, options = {}) => {
+    const speaker = createSpeakerId({
+      sherpa: fakeSherpa([cosine, Math.sqrt(1 - cosine * cosine), 0, 0]),
+      model: "fake.onnx",
+      ...options,
+    });
+    speaker.loadCentroids({
+      owner: { centroid: [1, 0, 0, 0] },
+      guest: { centroid: [0, 0, 1, 0] },
+    });
+    return speaker.resolve({ samples: constantClip(2, 0.8).samples });
+  };
+  for (const cosine of [0.418, 0.42, 0.52, 0.676]) {
+    const turn = resolveAt(cosine);
+    assert.equal(turn.personId, "owner", `cosine ${cosine}`);
+    assert.ok(Math.abs(turn.bestScore - cosine) < 0.001);
+  }
+  const impostor = resolveAt(0.2);
+  assert.equal(impostor.personId, "unknown");
+  assert.equal(impostor.bestPerson, "owner");
+  assert.ok(Math.abs(impostor.confidence - 0.2) < 0.001);
+
+  assert.equal(resolveAt(0.52, { cosineThreshold: 0.6 }).personId, "unknown");
+  assert.equal(resolveAt(0.418, { cosineThreshold: 0.6 }).personId, "unknown");
+
+  const speaker = createSpeakerId({
+    sherpa: fakeSherpa([0.52, Math.sqrt(1 - 0.52 * 0.52), 0, 0]),
+    model: "fake.onnx",
+  });
+  speaker.loadCentroids({ owner: { centroid: [1, 0, 0, 0] } });
+  assert.equal(
+    speaker.resolve({ samples: constantClip(2, 0.8).samples }).personId,
+    "owner",
+  );
+  speaker.setThresholds({ cosineThreshold: 0.6 });
+  assert.equal(speaker.thresholds.cosineThreshold, 0.6);
+  assert.equal(
+    speaker.resolve({ samples: constantClip(2, 0.8).samples }).personId,
+    "unknown",
+  );
 });
 
 test("speaker-id can enroll a person from several clips", () => {
