@@ -13,6 +13,7 @@ test/runtime/results/
 
 # Session data
 *.jsonl
+!scripts/jev-controller/fixtures/*.jsonl
 
 # Archives
 .archive/

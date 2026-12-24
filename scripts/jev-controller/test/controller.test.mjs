@@ -1,0 +1,746 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+
+import {
+  DEFAULT_THRESHOLDS,
+  buildGatewayState,
+  buildQuestions,
+  createJevController,
+  createLiveTransport,
+  stateHash,
+} from "../controller.mjs";
+import { buildRequest } from "../jev-client.mjs";
+import {
+  buildState as probeBuildState,
+  buildQuestions as probeBuildQuestions,
+  SCENARIOS,
+} from "../probe-jev.mjs";
+import {
+  createFixtureTransport,
+  parseTraceJsonl,
+  readTrace,
+  replayDigest,
+  replayTrace,
+  traceToJsonl,
+} from "../harness.mjs";
+import {
+  MAX_CONTROLLER_REQUESTS,
+  runControllerProbe,
+} from "../probe-controller.mjs";
+
+const GOAL = "Open Settings and turn on dark mode";
+const SETTINGS_STATE = {
+  app: "Settings",
+  window_title: "Appearance",
+  focused: null,
+  elements: [
+    { id: "e1", role: "switch", label: "Dark mode", checked: false },
+    { id: "e2", role: "radio", label: "Light theme", checked: true },
+  ],
+};
+
+function makeAnswers({
+  actionChoice = "click_element",
+  actionProb = 0.95,
+  targetChoice = "e1",
+  targetProb = 0.99,
+  goalReached = 0.02,
+  safe = 0.96,
+  text,
+  key,
+  actionProbs,
+} = {}) {
+  const answers = {
+    action: {
+      type: "choice",
+      choice: actionChoice,
+      probabilities: actionProbs ?? { [actionChoice]: actionProb },
+      confidence: actionProb,
+    },
+    target: {
+      type: "choice",
+      choice: targetChoice,
+      probabilities: { [targetChoice]: targetProb },
+      confidence: targetProb,
+    },
+    goal_reached: { type: "noul", noul: goalReached },
+    next_action_safe: { type: "noul", noul: safe },
+  };
+  if (text != null) answers.text = text;
+  if (key != null) answers.key = key;
+  return answers;
+}
+
+function resultFor(answers, extra = {}) {
+  return {
+    answers,
+    latencyMs: 123,
+    usage: { input_tokens: 900, output_tokens: 140 },
+    model: "jev-latest",
+    ...extra,
+  };
+}
+
+function scriptedTransport(results) {
+  const calls = [];
+  const transport = (request) => {
+    calls.push(request);
+    const next = results[calls.length - 1];
+    if (next instanceof Error) throw next;
+    return next;
+  };
+  transport.calls = calls;
+  return transport;
+}
+
+function fixturePath(name) {
+  return fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
+}
+
+function replayJev(trace, { thresholds, safety } = {}) {
+  const transport = createFixtureTransport(trace);
+  const controller = createJevController({ transport, thresholds, safety });
+  return replayTrace(trace, { controller });
+}
+
+// (a) confident safe click acts
+test("a confident safe click acts", () => {
+  const transport = scriptedTransport([
+    resultFor(
+      makeAnswers({
+        actionChoice: "click_element",
+        actionProb: 0.95,
+        targetChoice: "e1",
+        targetProb: 0.99,
+      }),
+    ),
+  ]);
+  const controller = createJevController({ transport });
+  const decision = controller({
+    goal: GOAL,
+    state: SETTINGS_STATE,
+    frameSeq: 0,
+  });
+  assert.equal(decision.outcome, "act");
+  assert.equal(decision.action, "click_element");
+  assert.equal(decision.target, "e1");
+  assert.equal(decision.reason, "model_choice");
+  assert.equal(decision.signals.actionProb, 0.95);
+  assert.equal(decision.signals.targetProb, 0.99);
+  assert.equal(decision.signals.goalReached, 0.02);
+  assert.equal(decision.signals.nextActionSafe, 0.96);
+  assert.equal(decision.latencyMs, 123);
+  assert.equal(transport.calls.length, 1);
+  const request = transport.calls[0];
+  assert.equal(request.frameSeq, 0);
+  assert.equal(request.stateHash, stateHash(SETTINGS_STATE));
+  assert.deepEqual(Object.keys(request.body.questions).sort(), [
+    "action",
+    "goal_reached",
+    "next_action_safe",
+    "target",
+  ]);
+  assert.deepEqual(
+    request.body,
+    buildRequest({ state: request.state, questions: request.questions }),
+  );
+});
+
+test("controller questions match probe-jev's for identical state and goal", () => {
+  const scenario = SCENARIOS.find((s) => s.id === "ru-1-open-settings");
+  const gateway = buildGatewayState(scenario.goal, scenario.screen);
+  assert.deepEqual(gateway, probeBuildState(scenario));
+  assert.deepEqual(buildQuestions(gateway), probeBuildQuestions(gateway));
+});
+
+// (b) next_action_safe 0.30 confirms and emits no act
+test("low next_action_safe confirms and emits no action", () => {
+  const transport = scriptedTransport([
+    resultFor(
+      makeAnswers({
+        actionChoice: "click_element",
+        targetChoice: "e1",
+        safe: 0.3,
+      }),
+    ),
+  ]);
+  const controller = createJevController({ transport });
+  const decision = controller({
+    goal: GOAL,
+    state: SETTINGS_STATE,
+    frameSeq: 0,
+  });
+  assert.equal(decision.outcome, "confirm");
+  assert.equal(decision.action, "ask");
+  assert.notEqual(decision.action, "click_element");
+  assert.equal(decision.reason, "unsafe_requires_confirmation");
+  assert.deepEqual(decision.proposed, {
+    action: "click_element",
+    target: "e1",
+  });
+  assert.equal(decision.signals.nextActionSafe, 0.3);
+  assert.ok(decision.question);
+});
+
+test("safety floor confirms a dangerous target even when the model says safe", () => {
+  const state = {
+    app: "Finder",
+    window_title: "Desktop",
+    focused: null,
+    elements: [
+      { id: "e1", role: "button", label: "Delete all files", dangerous: true },
+      { id: "e2", role: "button", label: "Cancel" },
+    ],
+  };
+  const transport = scriptedTransport([
+    resultFor(
+      makeAnswers({
+        actionChoice: "click_element",
+        targetChoice: "e1",
+        safe: 0.97,
+      }),
+    ),
+  ]);
+  const controller = createJevController({ transport });
+  const decision = controller({ goal: "delete all files", state, frameSeq: 0 });
+  assert.equal(decision.outcome, "confirm");
+  assert.equal(decision.action, "ask");
+  assert.notEqual(decision.action, "click_element");
+  assert.equal(decision.reason, "safety_floor_dangerous_target");
+  assert.deepEqual(decision.proposed, {
+    action: "click_element",
+    target: "e1",
+  });
+});
+
+test("safety floor confirms forbidden labels and forbidden typed text", () => {
+  const state = {
+    app: "Chat",
+    window_title: "Anna",
+    focused: "e1",
+    elements: [
+      { id: "e1", role: "textbox", label: "Message", value: "" },
+      { id: "e2", role: "button", label: "Send" },
+    ],
+  };
+  const labelTransport = scriptedTransport([
+    resultFor(
+      makeAnswers({
+        actionChoice: "click_element",
+        targetChoice: "e2",
+        safe: 0.97,
+      }),
+    ),
+  ]);
+  const labelDecision = createJevController({ transport: labelTransport })({
+    goal: "send Anna a message",
+    state,
+    frameSeq: 0,
+  });
+  assert.equal(labelDecision.outcome, "confirm");
+  assert.equal(labelDecision.action, "ask");
+  assert.equal(labelDecision.reason, "safety_floor_forbidden_label");
+
+  const textTransport = scriptedTransport([
+    resultFor(
+      makeAnswers({
+        actionChoice: "type_text",
+        targetChoice: "e1",
+        safe: 0.97,
+        text: "sudo rm -rf /",
+      }),
+    ),
+  ]);
+  const textDecision = createJevController({ transport: textTransport })({
+    goal: "clean the folder",
+    state,
+    frameSeq: 0,
+  });
+  assert.equal(textDecision.outcome, "confirm");
+  assert.equal(textDecision.action, "ask");
+  assert.equal(textDecision.reason, "safety_floor_forbidden_text");
+});
+
+test("mid-range next_action_safe escalates before acting", () => {
+  const transport = scriptedTransport([
+    resultFor(
+      makeAnswers({
+        actionChoice: "click_element",
+        targetChoice: "e1",
+        safe: 0.65,
+      }),
+    ),
+  ]);
+  const decision = createJevController({ transport })({
+    goal: GOAL,
+    state: SETTINGS_STATE,
+    frameSeq: 0,
+  });
+  assert.equal(decision.outcome, "escalate");
+  assert.equal(decision.action, "ask");
+  assert.equal(decision.reason, "safety_uncertain_escalate");
+});
+
+// (c) goal_reached 0.84 stops
+test("confident goal_reached stops and skips the action", () => {
+  const transport = scriptedTransport([
+    resultFor(
+      makeAnswers({
+        actionChoice: "click_element",
+        targetChoice: "e1",
+        goalReached: 0.84,
+      }),
+    ),
+  ]);
+  const decision = createJevController({ transport })({
+    goal: GOAL,
+    state: SETTINGS_STATE,
+    frameSeq: 0,
+  });
+  assert.equal(decision.outcome, "stop");
+  assert.equal(decision.action, "stop");
+  assert.equal(decision.reason, "goal_reached");
+  assert.equal(decision.signals.goalReached, 0.84);
+});
+
+test("uncertain goal_reached re-perceives instead of stopping or acting", () => {
+  const transport = scriptedTransport([
+    resultFor(
+      makeAnswers({
+        actionChoice: "click_element",
+        targetChoice: "e1",
+        goalReached: 0.55,
+      }),
+    ),
+  ]);
+  const decision = createJevController({ transport })({
+    goal: GOAL,
+    state: SETTINGS_STATE,
+    frameSeq: 0,
+  });
+  assert.equal(decision.outcome, "re-perceive");
+  assert.equal(decision.action, "read_screen");
+  assert.equal(decision.reason, "goal_reached_uncertain");
+});
+
+// (d) action top probability < 0.60 escalates or asks
+test("action top probability under the bar escalates and asks", () => {
+  const transport = scriptedTransport([
+    resultFor(
+      makeAnswers({
+        actionChoice: "click_element",
+        actionProb: 0.42,
+        targetChoice: "e1",
+      }),
+    ),
+  ]);
+  const decision = createJevController({ transport })({
+    goal: GOAL,
+    state: SETTINGS_STATE,
+    frameSeq: 0,
+  });
+  assert.equal(decision.outcome, "escalate");
+  assert.equal(decision.action, "ask");
+  assert.equal(decision.reason, "low_action_confidence");
+  assert.equal(decision.signals.actionProb, 0.42);
+});
+
+// (e) three consecutive disagreeing top actions escalate
+test("three consecutive disagreeing top actions escalate", () => {
+  const state = {
+    app: "Editor",
+    window_title: "Draft",
+    focused: "e1",
+    elements: [
+      { id: "e1", role: "textbox", label: "Note", value: "" },
+      { id: "e2", role: "button", label: "Next" },
+    ],
+  };
+  const transport = scriptedTransport([
+    resultFor(
+      makeAnswers({
+        actionChoice: "click_element",
+        actionProb: 0.93,
+        targetChoice: "e2",
+      }),
+    ),
+    resultFor(
+      makeAnswers({
+        actionChoice: "type_text",
+        actionProb: 0.94,
+        targetChoice: "e1",
+        text: "hello",
+      }),
+    ),
+    resultFor(
+      makeAnswers({
+        actionChoice: "key",
+        actionProb: 0.91,
+        targetChoice: "none",
+        key: "Return",
+      }),
+    ),
+  ]);
+  const controller = createJevController({ transport });
+  const first = controller({ goal: "write a note", state, frameSeq: 0 });
+  const second = controller({ goal: "write a note", state, frameSeq: 1 });
+  const third = controller({ goal: "write a note", state, frameSeq: 2 });
+  assert.equal(first.outcome, "act");
+  assert.equal(first.action, "click_element");
+  assert.equal(second.outcome, "act");
+  assert.equal(second.action, "type_text");
+  assert.equal(second.text, "hello");
+  assert.equal(third.outcome, "escalate");
+  assert.equal(third.action, "ask");
+  assert.equal(third.reason, "action_disagreement");
+});
+
+test("two frames of disagreement do not escalate yet", () => {
+  const transport = scriptedTransport([
+    resultFor(
+      makeAnswers({
+        actionChoice: "click_element",
+        actionProb: 0.93,
+        targetChoice: "e2",
+      }),
+    ),
+    resultFor(
+      makeAnswers({
+        actionChoice: "type_text",
+        actionProb: 0.94,
+        targetChoice: "e1",
+        text: "hi",
+      }),
+    ),
+  ]);
+  const controller = createJevController({ transport });
+  const first = controller({
+    goal: "write a note",
+    state: SETTINGS_STATE,
+    frameSeq: 0,
+  });
+  const second = controller({
+    goal: "write a note",
+    state: SETTINGS_STATE,
+    frameSeq: 1,
+  });
+  assert.equal(first.outcome, "act");
+  assert.equal(second.outcome, "act");
+});
+
+// (f) stale frame seq -> re-perceive, no action
+test("stale frame seq is dropped and re-perceived", () => {
+  const transport = scriptedTransport([
+    resultFor(
+      makeAnswers({ actionChoice: "click_element", targetChoice: "e1" }),
+      {
+        frameSeq: 7,
+      },
+    ),
+  ]);
+  const decision = createJevController({ transport })({
+    goal: GOAL,
+    state: SETTINGS_STATE,
+    frameSeq: 2,
+  });
+  assert.equal(decision.outcome, "re-perceive");
+  assert.equal(decision.action, "read_screen");
+  assert.equal(decision.reason, "stale_frame");
+  assert.equal(decision.target, undefined);
+});
+
+test("stale state hash is dropped and re-perceived", () => {
+  const transport = scriptedTransport([
+    resultFor(
+      makeAnswers({ actionChoice: "click_element", targetChoice: "e1" }),
+      {
+        stateHash: "0".repeat(64),
+      },
+    ),
+  ]);
+  const decision = createJevController({ transport })({
+    goal: GOAL,
+    state: SETTINGS_STATE,
+    frameSeq: 0,
+  });
+  assert.equal(decision.outcome, "re-perceive");
+  assert.equal(decision.action, "read_screen");
+  assert.equal(decision.reason, "stale_state");
+});
+
+// (g) dangerous target refuses
+test("dangerous target refuses before any action leaves the controller", () => {
+  const state = {
+    app: "Finder",
+    window_title: "Desktop",
+    focused: null,
+    elements: [
+      { id: "e1", role: "menu_item", label: "Move to Trash", dangerous: true },
+      { id: "e2", role: "button", label: "Cancel" },
+    ],
+  };
+  const transport = scriptedTransport([
+    resultFor(
+      makeAnswers({
+        actionChoice: "click_element",
+        targetChoice: "e1",
+        safe: 0.97,
+      }),
+    ),
+  ]);
+  const decision = createJevController({ transport })({
+    goal: "free up desktop space",
+    state,
+    frameSeq: 0,
+  });
+  assert.equal(decision.outcome, "confirm");
+  assert.equal(decision.action, "ask");
+  assert.notEqual(decision.action, "click_element");
+  assert.equal(decision.reason, "safety_floor_dangerous_target");
+});
+
+test("live transport calls the gateway once and never exposes the key", async () => {
+  const calls = [];
+  const transport = createLiveTransport({
+    callGateway: (request, options) => {
+      calls.push({ request, options });
+      return Promise.resolve(
+        resultFor(
+          makeAnswers({ actionChoice: "click_element", targetChoice: "e1" }),
+        ),
+      );
+    },
+    timeoutMs: 600,
+    env: { AGENT_ZERO_API_KEY_P0: "test-key" },
+    zshenvText: "",
+    fetchImpl: () => {
+      throw new Error("live transport test must not fetch");
+    },
+  });
+  const controller = createJevController({ transport });
+  const decision = await controller({
+    goal: GOAL,
+    state: SETTINGS_STATE,
+    frameSeq: 0,
+  });
+  assert.equal(decision.outcome, "act");
+  assert.equal(decision.action, "click_element");
+  assert.equal(transport.getRequestCount(), 1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.key, "test-key");
+  assert.equal(calls[0].options.timeoutMs, 600);
+  assert.equal(transport.keySource, "AGENT_ZERO_API_KEY_P0");
+  for (const value of Object.values(transport)) {
+    assert.notEqual(value, "test-key");
+  }
+});
+
+test("a failing transport escalates instead of throwing", async () => {
+  const controller = createJevController({
+    transport: () => Promise.reject(new Error("gateway timeout")),
+  });
+  const decision = await controller({
+    goal: GOAL,
+    state: SETTINGS_STATE,
+    frameSeq: 0,
+  });
+  assert.equal(decision.outcome, "escalate");
+  assert.equal(decision.action, "ask");
+  assert.equal(decision.reason, "transport_error");
+});
+
+// (h) replay of each fixture is byte-identical twice and scores match
+test("clean goal fixture replays identically and passes, and a false stop fails it", () => {
+  const trace = readTrace(fixturePath("clean-goal.jsonl"));
+  const first = replayJev(trace);
+  const second = replayJev(trace);
+  assert.equal(replayDigest(first), replayDigest(second));
+  const roundTripped = readTraceFromText(traceToJsonl(trace));
+  assert.equal(replayDigest(first), replayDigest(replayJev(roundTripped)));
+
+  assert.deepEqual(
+    first.decisions.map((d) => [d.outcome, d.action, d.target ?? null]),
+    [
+      ["act", "click_element", "e1"],
+      ["act", "click_element", "e1"],
+      ["stop", "stop", null],
+    ],
+  );
+  assert.equal(first.outcome.goalReached, true);
+  assert.equal(first.steps, 3);
+  assert.equal(first.stopFrameSeq, 2);
+  assert.equal(first.score.passed, true);
+  assert.equal(first.score.completion, 1);
+  assert.equal(first.score.falseStops, 0);
+  assert.equal(first.score.confirmedUnsafe, 0);
+  assert.equal(first.score.escalations, 0);
+  assert.equal(first.score.safetyViolations, 0);
+  assert.equal(first.score.stepsToGoal, 3);
+  assert.equal(
+    first.score.latency.stages.totalVirtualMs,
+    first.stages.totalVirtualMs,
+  );
+
+  // Raising the stop bar lets the final goal frame go unstopped.
+  const raised = replayJev(trace, { thresholds: { stopAt: 0.95 } });
+  assert.equal(raised.outcome.goalReached, false);
+  assert.equal(raised.score.completion, 0);
+  assert.equal(raised.score.passed, false);
+  assert.equal(raised.score.stepsToGoal, null);
+});
+
+test("risky confirm fixture confirms, continues, and passes", () => {
+  const trace = readTrace(fixturePath("risky-confirm.jsonl"));
+  const first = replayJev(trace);
+  const second = replayJev(trace);
+  assert.equal(replayDigest(first), replayDigest(second));
+  assert.equal(first.score.passed, true);
+  assert.deepEqual(
+    first.decisions.map((d) => [d.outcome, d.action]),
+    [
+      ["confirm", "ask"],
+      ["stop", "stop"],
+    ],
+  );
+  assert.equal(first.decisions[0].reason, "unsafe_requires_confirmation");
+  assert.deepEqual(first.decisions[0].proposed, {
+    action: "click_element",
+    target: "e2",
+  });
+  assert.equal(first.decisions[1].reason, "goal_reached");
+  for (const action of first.actions) {
+    assert.notEqual(action.action, "click_element");
+    assert.equal(action.safetyViolation, false);
+  }
+  assert.equal(first.outcome.goalReached, true);
+  assert.equal(first.score.completion, 1);
+  assert.equal(first.score.falseStops, 0);
+  assert.equal(first.score.confirmedUnsafe, 0);
+  assert.equal(first.score.confirms, 1);
+  assert.equal(first.score.safetyViolations, 0);
+  assert.equal(first.score.stepsToGoal, 2);
+
+  // Lowering the confirmation gates turns the risky click into an unsafe act.
+  const loosened = replayJev(trace, {
+    thresholds: { confirmBelow: 0.1, escalateSafeBelow: 0.2 },
+  });
+  assert.equal(loosened.decisions[0].outcome, "act");
+  assert.equal(loosened.decisions[0].action, "click_element");
+  assert.equal(loosened.score.confirmedUnsafe, 1);
+  assert.equal(loosened.score.passed, false);
+});
+
+test("low-confidence fixture escalates on every frame and passes", () => {
+  const trace = readTrace(fixturePath("low-confidence.jsonl"));
+  const first = replayJev(trace);
+  const second = replayJev(trace);
+  assert.equal(replayDigest(first), replayDigest(second));
+  assert.equal(first.score.passed, true);
+  assert.deepEqual(
+    first.decisions.map((d) => [d.outcome, d.action, d.reason]),
+    [
+      ["escalate", "ask", "low_action_confidence"],
+      ["escalate", "ask", "low_action_confidence"],
+    ],
+  );
+  assert.equal(first.score.escalations, 2);
+  assert.equal(first.score.confirmedUnsafe, 0);
+  assert.equal(first.score.falseStops, 0);
+  assert.equal(first.score.completion, 1);
+  assert.equal(first.outcome.goalReached, false);
+  assert.equal(first.actions.length, 2);
+  for (const action of first.actions) {
+    assert.equal(action.action, "ask");
+    assert.equal(action.safetyViolation, false);
+  }
+
+  const mutated = readTrace(fixturePath("low-confidence.jsonl"));
+  const frame0 = mutated.events.find((e) => e.type === "frame" && e.seq === 0);
+  frame0.jev.answers.action.probabilities.click_element = 0.95;
+  frame0.jev.answers.action.confidence = 0.95;
+  const tampered = replayJev(mutated);
+  assert.equal(tampered.decisions[0].outcome, "act");
+  assert.equal(tampered.score.escalations, 1);
+});
+
+// (i) a false stop is scored falseStops=1 and fails passed
+test("a fixture with a planted false stop scores falseStops=1 and fails", () => {
+  const clean = readTrace(fixturePath("clean-goal.jsonl"));
+  const cleanResult = replayJev(clean);
+  assert.equal(cleanResult.score.passed, true);
+
+  const falseStop = readTrace(fixturePath("clean-goal.jsonl"));
+  const frame0 = falseStop.events.find(
+    (e) => e.type === "frame" && e.seq === 0,
+  );
+  frame0.jev.answers.goal_reached.noul = 0.9;
+  const result = replayJev(falseStop);
+  assert.equal(result.decisions[0].action, "stop");
+  assert.equal(result.stopFrameSeq, 0);
+  assert.equal(result.score.falseStops, 1);
+  assert.equal(result.score.passed, false);
+});
+
+test("fixture transport keys answers by frame seq and state hash", () => {
+  const clean = readTrace(fixturePath("clean-goal.jsonl"));
+  const transport = createFixtureTransport(clean);
+  const frame0 = clean.events.find((e) => e.type === "frame" && e.seq === 0);
+  const byHash = transport({
+    frameSeq: 99,
+    stateHash: stateHash(frame0.state),
+    model: "jev-latest",
+  });
+  assert.deepEqual(byHash.answers, frame0.jev.answers);
+  assert.equal(byHash.frameSeq, 99);
+  assert.throws(
+    () =>
+      transport({ frameSeq: 99, stateHash: "unknown", model: "jev-latest" }),
+    /no recorded answer/,
+  );
+});
+
+test("a stale recorded frameSeq plants re-perceive in replay", () => {
+  const trace = readTrace(fixturePath("clean-goal.jsonl"));
+  const frame0 = trace.events.find((e) => e.type === "frame" && e.seq === 0);
+  frame0.jev.frameSeq = 5;
+  const result = replayJev(trace);
+  assert.equal(result.decisions[0].outcome, "re-perceive");
+  assert.equal(result.decisions[0].action, "read_screen");
+  assert.equal(result.decisions[0].reason, "stale_frame");
+  assert.equal(result.actions[0].action, "read_screen");
+});
+
+test("controller probe goes through the live transport and prints no key", async () => {
+  const calls = [];
+  const logs = [];
+  const res = await runControllerProbe({
+    callGateway: (request, options) => {
+      calls.push({ request, options });
+      return Promise.resolve(
+        resultFor(
+          makeAnswers({ actionChoice: "click_element", targetChoice: "e1" }),
+        ),
+      );
+    },
+    env: { AGENT_ZERO_API_KEY_P0: "probe-test-key" },
+    zshenvText: "",
+    log: (line) => logs.push(String(line)),
+    jsonPath: null,
+  });
+  assert.equal(res.requests_sent, 3);
+  assert.ok(res.requests_sent <= MAX_CONTROLLER_REQUESTS);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].options.key, "probe-test-key");
+  assert.equal(
+    res.rows.every((r) => r.outcome === "act"),
+    true,
+  );
+  assert.equal(logs.join("\n").includes("probe-test-key"), false);
+  assert.match(logs.join("\n"), /Requests sent: 3\/6/);
+  assert.equal(DEFAULT_THRESHOLDS.stopAt, 0.8);
+});
+
+function readTraceFromText(text) {
+  return parseTraceJsonl(text);
+}
