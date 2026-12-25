@@ -2331,33 +2331,66 @@ export async function runVoice(
     log(JSON.stringify(refusal, null, 2));
     return refusal;
   }
-  const result = await runVoiceDriver({
-    env,
-    config: prepared.config,
-    voiceDir: prepared.voiceDir,
-    stateDir: prepared.stateDir,
-    runsDir: prepared.runsDir,
-    voiceClientPath: prepared.voiceClientPath,
-    enable: options.enable,
-    maxSteps: options.maxSteps,
-    keep: !options.noKeep,
-    zshenvText,
-    home,
-    childFactory,
-    sessionRunner,
-    sessionDeps,
-    logFile,
-    now,
-    pollMs,
-    installSignals,
-    watchParentStdin,
-    parentInput,
-    log: (kind, data) => {
-      log(
-        `voice ${kind}${data && Object.keys(data).length > 0 ? ` ${JSON.stringify(data)}` : ""}`,
-      );
-    },
-  });
+  if (!options.json) {
+    log(
+      "voice: starting controller voice driver: speak to steer, confirm or stop (Ctrl+C to exit)",
+    );
+  }
+  let statusTimer = null;
+  if (!options.json) {
+    statusTimer = setInterval(() => {
+      try {
+        const raw = JSON.parse(
+          readFileSync(join(prepared.stateDir, "voice-status.json"), "utf8"),
+        );
+        const goal = raw.activeSession?.goal
+          ? ` · goal: ${raw.activeSession.goal} (${raw.activeSession.steps ?? 0} steps)`
+          : "";
+        const heard = raw.lastAsk?.text
+          ? ` · heard: "${raw.lastAsk.text}"`
+          : "";
+        log(
+          `voice: ${raw.listening ? "listening" : raw.running ? "running" : "idle"}${goal}${heard}`,
+        );
+      } catch {
+        /* status file not written yet */
+      }
+    }, 4000);
+    statusTimer.unref?.();
+  }
+  let result;
+  try {
+    result = await runVoiceDriver({
+      env,
+      config: prepared.config,
+      voiceDir: prepared.voiceDir,
+      stateDir: prepared.stateDir,
+      runsDir: prepared.runsDir,
+      voiceClientPath: prepared.voiceClientPath,
+      enable: options.enable,
+      maxSteps: options.maxSteps,
+      keep: !options.noKeep,
+      zshenvText,
+      home,
+      childFactory,
+      sessionRunner,
+      sessionDeps,
+      logFile,
+      now,
+      pollMs,
+      installSignals,
+      watchParentStdin,
+      parentInput,
+      log: (kind, data) => {
+        if (options.json || kind === "voice_stderr") return;
+        log(
+          `voice ${kind}${data && Object.keys(data).length > 0 ? ` ${JSON.stringify(data)}` : ""}`,
+        );
+      },
+    });
+  } finally {
+    if (statusTimer) clearInterval(statusTimer);
+  }
   if (options.json) {
     log(
       JSON.stringify(

@@ -2191,3 +2191,24 @@ test("driver: tick heartbeat keeps voice-status.json updatedAt fresh while idle"
   const written = JSON.parse(readFileSync(h.statusFile, "utf8"));
   assert.equal(written.running, false, "status write is gated after shutdown");
 });
+
+test("driver: drains child stderr lines without blocking the child pipe", async (t) => {
+  const { PassThrough } = await import("node:stream");
+  const child = new FakeVoiceChild();
+  child.stderr = new PassThrough();
+  const h = startDriver(t, { child });
+  for (let i = 0; i < 200; i++) {
+    child.stderr.write(`line ${i} ${"x".repeat(400)}\n`);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(
+    h.logs.filter((entry) => entry.kind === "voice_stderr").length,
+    200,
+    "every stderr line is consumed and logged",
+  );
+  assert.ok(
+    child.stderr.readableLength < 1024,
+    "stderr buffer is drained, not left to fill",
+  );
+  child.stderr.end();
+});

@@ -991,7 +991,7 @@ export function createLiveSession({
 export function defaultSpawnVoiceChild({ env, clientPath, nodePath } = {}) {
   const node = nodePath || process.execPath;
   return spawn(node, [clientPath], {
-    env,
+    env: { FISH_VOICE_UI: "off", ...env },
     stdio: ["pipe", "pipe", "pipe"],
   });
 }
@@ -1153,6 +1153,7 @@ export function createVoiceDriver({
   let tickTimer = null;
   let lastStatusWriteAt = Date.now();
   let lines = null;
+  let stderrLines = null;
   let parentLines = null;
   let shutdownPromise = null;
   let stopEpoch = 0;
@@ -1218,6 +1219,11 @@ export function createVoiceDriver({
     }
     try {
       lines?.close?.();
+    } catch {
+      /* stream already closed */
+    }
+    try {
+      stderrLines?.close?.();
     } catch {
       /* stream already closed */
     }
@@ -1794,6 +1800,13 @@ export function createVoiceDriver({
   if (child?.stdout && typeof child.stdout.on === "function") {
     lines = readline.createInterface({ input: child.stdout });
     lines.on("line", handleLine);
+  }
+  if (child?.stderr && typeof child.stderr.on === "function") {
+    stderrLines = readline.createInterface({ input: child.stderr });
+    stderrLines.on("line", (line) => {
+      const text = clipText(String(line ?? "").trim());
+      if (text) emitLog("voice_stderr", { text });
+    });
   }
   if (child?.on) {
     child.on("exit", (code, signal) => onChildExit(code, signal));
