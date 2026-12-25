@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
 export function registerRevisionCases(ctx) {
-  const { check, run, makeSession, block, failLines, copyGate, root, fixtureRepo, fixtureHead, gateCheckoutRoot, ghost, settled } = ctx;
+  const { check, run, makeSession, block, failLines, copyGate, root, fixtureRepo, fixtureHead, gateCheckoutRoot, ghost, settled, fixtureGit } = ctx;
 
   // ── (a) the field is required ────────────────────────────────────────────────
 
@@ -108,8 +108,13 @@ export function registerRevisionCases(ctx) {
 
   const otherRepos = [join(root, "repo-b"), join(root, "repo-c")];
   for (const dir of otherRepos) {
-    spawnSync("git", ["init", "-q", "-b", "main", dir]);
-    spawnSync("git", ["-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "fixture"]);
+    mkdirSync(dir, { recursive: true });
+    fixtureGit(dir, ["init", "-q", "-b", "main"]);
+    fixtureGit(dir, ["config", "user.email", "t@t"]);
+    fixtureGit(dir, ["config", "user.name", "t"]);
+    fixtureGit(dir, ["config", "commit.gpgsign", "false"]);
+    fixtureGit(dir, ["config", "tag.gpgsign", "false"]);
+    fixtureGit(dir, ["commit", "-q", "--allow-empty", "-m", "fixture"]);
   }
 
   r = run(makeSession("ghost.jsonl", block({ source_revision: ghost })), ["--repo", otherRepos[0]], {

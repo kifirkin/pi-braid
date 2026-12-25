@@ -33,6 +33,8 @@ pi install npm:pi-braid-contrib
 
 `/voice` starts and stops the bridge. It needs macOS, `ffmpeg` with `avfoundation` input, and a Fish API key via `FISH_API_KEY` or `$HOME/.zshenv`; `FISH_VOICE_ECHO_GATE=0` disables microphone gating while the assistant speaks. Headphones are advised to avoid echo. While a session runs, a live panel above the editor shows the speaker gate, mic level, turn phase, Jev decision, latest exchange and connection state; `/voice panel` turns the panel off and on.
 
+Only one voice client runs per voice directory. On start it reads `fish-realtime-voice.pid` and sends SIGTERM only when the recorded pid is alive and its command line names `fish-realtime-voice.mjs`; a dead, reused or unrelated pid is left alone and logged as `stale_instance_skipped` with the reason. A `function_call_output` produced while the Fish socket is down is queued (bounded to 20 entries) and flushed once the session is ready again, so a dropped socket does not drop the model's tool results.
+
 ## Library module
 
 `controller/` is a library and CLI module with no `pi.extensions` entry: a JEV desktop

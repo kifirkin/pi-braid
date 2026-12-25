@@ -8,8 +8,6 @@ import {
   readFileSync,
   renameSync,
   statSync,
-  unlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -24,8 +22,10 @@ import {
   loadAddresseeConfig,
 } from "./addressee.mjs";
 import { loadVoiceConfig } from "./config.mjs";
+import { claimSingleInstance } from "./instance-guard.mjs";
 import { createObserver } from "./observe.mjs";
 import { createSpeakerId, pcm24kTo16k } from "./speaker-id.mjs";
+import { createToolOutputQueue } from "./tool-output-queue.mjs";
 import { createTraceRecorder } from "./traces.mjs";
 import { createTurnTracker, DEFAULT_VAD, frameDbfs } from "./turn-gate.mjs";
 import { createUnknownSpeakers } from "./unknown-speakers.mjs";
@@ -180,28 +180,7 @@ function logLevel(kind) {
 const SPK_PREROLL_BYTES = RATE * 2 * 0.75; // 750 ms before speech_started
 const SPK_MAX_TURN_BYTES = RATE * 2 * 30; // cap one speaker turn sample at 30 s
 
-function claimSingleInstance() {
-  try {
-    const previous = Number(readFileSync(PID_FILE, "utf8").trim());
-    if (Number.isFinite(previous) && previous > 0 && previous !== process.pid) {
-      try {
-        process.kill(previous, "SIGTERM");
-        log("stale_instance_terminated", { pid: previous });
-      } catch {}
-    }
-  } catch {}
-  try {
-    writeFileSync(PID_FILE, `${process.pid}\n`);
-  } catch {}
-  process.on("exit", () => {
-    try {
-      if (Number(readFileSync(PID_FILE, "utf8").trim()) === process.pid)
-        unlinkSync(PID_FILE);
-    } catch {}
-  });
-}
-
-claimSingleInstance();
+claimSingleInstance({ pidFile: PID_FILE, log });
 
 try {
   if (statSync(LOG_FILE).size > 2_000_000)
@@ -1232,11 +1211,12 @@ function startMic() {
   });
 }
 
+const toolOutputs = createToolOutputQueue({ send: sendJson, log });
+
 function sendToolOutput(callId, output) {
-  return sendJson({
-    type: "conversation.item.create",
-    item: { type: "function_call_output", call_id: callId, output },
-  });
+  const reason =
+    ws && ws.readyState === WebSocket.OPEN ? "send_failed" : "socket_not_open";
+  return toolOutputs.enqueue(callId, output, reason);
 }
 
 function replayTranscript() {
@@ -2147,15 +2127,16 @@ function handleFunctionCall(event) {
     if (ADDRESSEE.mode === "on" && itemId) {
       const decision = addresseeByItem.get(itemId);
       const block = () => {
+        const outputSent = sendToolOutput(
+          callId,
+          "That turn was not addressed to the assistant; do not answer it.",
+        );
         log("addressee_ask_blocked", {
           call_id: callId,
           item_id: itemId,
           source: "model",
+          output_sent: outputSent,
         });
-        sendToolOutput(
-          callId,
-          "That turn was not addressed to the assistant; do not answer it.",
-        );
       };
       if (decision && !decision.addressed) {
         block();
@@ -2218,6 +2199,7 @@ function handleEvent(raw) {
       replayedForConnection = true;
       replayTranscript();
     }
+    toolOutputs.flush();
     flushFollowups();
   } else if (type === "input_audio_buffer.speech_started") {
     if (MANUAL_TURNS) {

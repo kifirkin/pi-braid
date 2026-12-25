@@ -30,7 +30,7 @@
 // baseline block, whose verifier names no file so that every other case isolates
 // one leg.
 
-import { copyFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -53,10 +53,37 @@ writeFileSync(outputFile, "# fixture report\n\n## Placement\n\nfixture only\n");
 // "the tree moved", "the revision never landed" and the tracked-entry census
 // are all expressible without touching a real checkout.
 const fixtureRepo = join(root, "fixture-repo");
-const fx = (...args) => spawnSync("git", ["-C", fixtureRepo, ...args], { encoding: "utf8" });
-spawnSync("git", ["init", "-q", "-b", "main", fixtureRepo]);
-fx("config", "user.email", "fixture@example.test");
-fx("config", "user.name", "fixture");
+// Host git configuration reaches a child through these variables as well as
+// files; a hostile signing setting on the machine must not reach fixture
+// commits.
+const HOSTILE_GIT_ENV = /^GIT_CONFIG_(COUNT|KEY_.*|VALUE_.*|PARAMETERS)$/;
+function fixtureGitEnv() {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (HOSTILE_GIT_ENV.test(key)) delete env[key];
+  }
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  delete env.GIT_INDEX_FILE;
+  return env;
+}
+const SIGNING_OFF = ["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"];
+function fixtureGit(dir, args, env = fixtureGitEnv()) {
+  return spawnSync("git", ["-C", dir, ...SIGNING_OFF, ...args], {
+    encoding: "utf8",
+    env,
+  });
+}
+function seedFixtureRepo(dir) {
+  mkdirSync(dir, { recursive: true });
+  fixtureGit(dir, ["init", "-q", "-b", "main"]);
+  fixtureGit(dir, ["config", "user.email", "fixture@example.test"]);
+  fixtureGit(dir, ["config", "user.name", "fixture"]);
+  fixtureGit(dir, ["config", "commit.gpgsign", "false"]);
+  fixtureGit(dir, ["config", "tag.gpgsign", "false"]);
+}
+const fx = (...args) => fixtureGit(fixtureRepo, args);
+seedFixtureRepo(fixtureRepo);
 writeFileSync(join(fixtureRepo, "first.txt"), "one\n");
 fx("add", "-A");
 fx("commit", "-q", "-m", "first");
@@ -169,6 +196,8 @@ const ctx = {
   ghost,
   settled,
   fx,
+  fixtureGit,
+  fixtureGitEnv,
   CHECK_RESULT,
 };
 
@@ -176,6 +205,52 @@ registerRevisionCases(ctx);
 registerStampCapabilityCases(ctx);
 registerFreshnessEvidenceCases(ctx);
 registerParitySessionCases(ctx);
+
+// ── (r) fixture commits ignore hostile signing configuration in the env ──────
+// The fixture helper strips GIT_CONFIG_* from the child environment and turns
+// signing off at init; a hostile signing setting on the machine must not red
+// the fixture commits or tags.
+const hostileRepo = join(root, "hostile-signing");
+const hostileSaved = {};
+for (const [key, value] of Object.entries({
+  GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_KEY_0: "commit.gpgsign",
+  GIT_CONFIG_VALUE_0: "true",
+  GIT_CONFIG_KEY_1: "tag.gpgsign",
+  GIT_CONFIG_VALUE_1: "true",
+})) {
+  hostileSaved[key] = process.env[key];
+  process.env[key] = value;
+}
+let hostileOk = false;
+let hostileDetail = "";
+try {
+  seedFixtureRepo(hostileRepo);
+  writeFileSync(join(hostileRepo, "first.txt"), "one\n");
+  fixtureGit(hostileRepo, ["add", "-A"]);
+  const commit = fixtureGit(hostileRepo, ["commit", "-q", "-m", "hostile fixture"]);
+  const tag = fixtureGit(hostileRepo, ["tag", "v-fixture"]);
+  const head = fixtureGit(hostileRepo, ["rev-parse", "HEAD"]).stdout.trim();
+  const config = (key) =>
+    fixtureGit(hostileRepo, ["config", "--get", key]).stdout.trim();
+  hostileOk =
+    commit.status === 0 &&
+    tag.status === 0 &&
+    /^[0-9a-f]{40}$/.test(head) &&
+    config("commit.gpgsign") === "false" &&
+    config("tag.gpgsign") === "false";
+  hostileDetail = `commit=${commit.status} tag=${tag.status} head=${head.slice(0, 12)}`;
+} finally {
+  for (const [key, value] of Object.entries(hostileSaved)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}
+check(
+  "(r) fixture commits and tags ignore hostile signing configuration in the environment",
+  hostileOk,
+  hostileDetail,
+);
 
 // ── Verdict ──────────────────────────────────────────────────────────────────
 

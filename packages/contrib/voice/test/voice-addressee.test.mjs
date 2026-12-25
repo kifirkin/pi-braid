@@ -778,6 +778,19 @@ test("on: unaddressed turn is silenced with the response id linked at commit, bl
       () => /addressee_ask_blocked/.test(h.readLog()),
       "the blocked model ask",
     );
+    const blockedLog = h.logLine(/addressee_ask_blocked/);
+    const blockedData = JSON.parse(blockedLog.slice(blockedLog.indexOf("{")));
+    assert.equal(blockedData.output_sent, true);
+    await h.waitFor(
+      () =>
+        h.serverSeen.some(
+          (e) =>
+            e.type === "conversation.item.create" &&
+            e.item?.type === "function_call_output" &&
+            e.item?.call_id === "call_blocked",
+        ),
+      "the model to receive a tool output",
+    );
     const blockedOutput = h.serverSeen.find(
       (e) =>
         e.type === "conversation.item.create" &&
@@ -1452,6 +1465,59 @@ test("the addressee switch in config.json applies on the next turn", async () =>
       h.readLog(),
       /voice_config_reloaded[^\n]*"addressee":"shadow"/,
       "the config reload was logged with the switch",
+    );
+  } finally {
+    await h.close();
+  }
+});
+
+test("a tool output produced while the socket is down is flushed after reconnect", async () => {
+  const h = await startHarness({
+    addressee: "off",
+    systemone: "off",
+    turns: [{ text: "Бриджет, проверь почту", reply: "Проверяю." }],
+  });
+  try {
+    const updates = () =>
+      h.serverSeen.filter((event) => event.type === "session.update");
+    const receivedOutput = () =>
+      h.serverSeen.some(
+        (e) =>
+          e.type === "conversation.item.create" &&
+          e.item?.type === "function_call_output" &&
+          e.item?.call_id === "call_queued",
+      );
+    await h.waitFor(() => updates().length >= 1, "the first session.update");
+    h.modelAsk("call_queued", "проверь почту");
+    await h.waitFor(
+      () => h.asks().some((m) => m.id === "call_queued"),
+      "the ask forwarded",
+    );
+    const ask = h.asks().find((m) => m.id === "call_queued");
+    h.drop();
+    await h.waitFor(() => /ws_close/.test(h.readLog()), "the socket close");
+    h.sendParent({ type: "answer", id: ask.id, text: "Почта проверена." });
+    await h.waitFor(
+      () => /tool_output_queued[^\n]*"call_id":"call_queued"/.test(h.readLog()),
+      "the tool output queued while the socket was down",
+    );
+    assert.equal(
+      receivedOutput(),
+      false,
+      "the output must not reach the server while the socket is down",
+    );
+    await h.waitFor(
+      () => updates().length >= 2,
+      "the reconnected session.update",
+      12000,
+    );
+    await h.waitFor(
+      receivedOutput,
+      "the queued function_call_output flushed after reconnect",
+    );
+    assert.match(
+      h.readLog(),
+      /tool_output_flushed[^\n]*"call_id":"call_queued"[^\n]*"remaining":0/,
     );
   } finally {
     await h.close();

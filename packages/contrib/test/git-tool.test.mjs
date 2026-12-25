@@ -29,6 +29,27 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const CONTRIB = join(HERE, "..");
 const ROOT = mkdtempSync(join(tmpdir(), "git-tool-"));
 
+// Host git configuration reaches a child through the environment as well as
+// files; strip the env-injection channel before the fixture and the extension
+// spawn any git.
+const HOSTILE_GIT_ENV = /^GIT_CONFIG_(COUNT|KEY_.*|VALUE_.*|PARAMETERS)$/;
+function fixtureGitEnv(base = process.env) {
+  const env = { ...base };
+  for (const key of Object.keys(env)) {
+    if (HOSTILE_GIT_ENV.test(key)) delete env[key];
+  }
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  delete env.GIT_INDEX_FILE;
+  return env;
+}
+for (const key of Object.keys(process.env)) {
+  if (HOSTILE_GIT_ENV.test(key)) delete process.env[key];
+}
+delete process.env.GIT_DIR;
+delete process.env.GIT_WORK_TREE;
+delete process.env.GIT_INDEX_FILE;
+
 // The extension reads its contrib toggle from $HOME, and its child inherits the
 // environment this file sets: a throwaway home, a global git config that cannot
 // inject a signing hook, fixed identities, and C messages.
@@ -50,18 +71,26 @@ const { default: gitExtension, processStarts } = await import(
   pathToFileURL(join(CONTRIB, "git", "index.ts")).href
 );
 
-function gitIn(cwd, args) {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf-8",
-    env: process.env,
-  });
+function gitIn(cwd, args, env = process.env) {
+  return execFileSync(
+    "git",
+    ["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args],
+    {
+      cwd,
+      encoding: "utf-8",
+      env: fixtureGitEnv(env),
+    },
+  );
 }
 
 function seedRepo(name, { commits = 1 } = {}) {
   const dir = join(ROOT, name);
   mkdirSync(dir, { recursive: true });
   gitIn(dir, ["init", "-q", "--initial-branch=main"]);
+  gitIn(dir, ["config", "user.email", "fixture@example.invalid"]);
+  gitIn(dir, ["config", "user.name", "Fixture"]);
+  gitIn(dir, ["config", "commit.gpgsign", "false"]);
+  gitIn(dir, ["config", "tag.gpgsign", "false"]);
   writeFileSync(join(dir, "seed.txt"), "seed\n");
   gitIn(dir, ["add", "seed.txt"]);
   gitIn(dir, ["commit", "-q", "-m", "fixture: seed"]);
@@ -127,6 +156,63 @@ after(() => {
 describe("git tool", () => {
   it("registers one tool named git", () => {
     assert.ok(gitTool, "the extension registers no tool named git");
+  });
+
+  it("fixture commits and tags ignore hostile signing configuration in the environment", () => {
+    const cases = [
+      {
+        name: "GIT_CONFIG_COUNT",
+        env: {
+          GIT_CONFIG_COUNT: "2",
+          GIT_CONFIG_KEY_0: "commit.gpgsign",
+          GIT_CONFIG_VALUE_0: "true",
+          GIT_CONFIG_KEY_1: "tag.gpgsign",
+          GIT_CONFIG_VALUE_1: "true",
+        },
+      },
+      {
+        name: "GIT_CONFIG_PARAMETERS",
+        env: {
+          GIT_CONFIG_PARAMETERS: "'commit.gpgsign=true' 'tag.gpgsign=true'",
+        },
+      },
+    ];
+    for (const { name, env } of cases) {
+      const saved = {};
+      for (const [key, value] of Object.entries(env)) {
+        saved[key] = process.env[key];
+        process.env[key] = value;
+      }
+      try {
+        const repo = seedRepo(`hostile-${name}`);
+        assert.equal(
+          gitIn(repo, ["config", "--get", "commit.gpgsign"]).trim(),
+          "false",
+          name,
+        );
+        assert.equal(
+          gitIn(repo, ["config", "--get", "tag.gpgsign"]).trim(),
+          "false",
+          name,
+        );
+        assert.match(
+          gitIn(repo, ["log", "--format=%s", "-1"]),
+          /fixture: seed/,
+          name,
+        );
+        gitIn(repo, ["tag", "v-fixture"]);
+        assert.equal(
+          gitIn(repo, ["tag", "--list", "v-fixture"]).trim(),
+          "v-fixture",
+          name,
+        );
+      } finally {
+        for (const [key, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    }
   });
 
   it("runs a read subcommand and returns git's own exit status and stdout", async () => {
@@ -393,7 +479,7 @@ describe("git tool", () => {
   it("reads config only through its read flags", async () => {
     const read = await call({
       sub: "config",
-      args: ["--get", "user.name"],
+      args: ["--get", "user.signingkey"],
       cwd: repos.plain,
     });
     assert.equal(read.details.exit, 1, "an unset key exits 1, not 0");
