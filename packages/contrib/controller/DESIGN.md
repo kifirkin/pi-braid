@@ -339,12 +339,12 @@ provider's `baseUrl` plus `/decisions`.
 transport error, a timeout, HTTP 429, HTTP 5xx, or a non-JSON response. Any other HTTP
 4xx (400, 401, 403, 404) stops the chain immediately because the payload is wrong and
 the fallback would reject it too. A `provider` pin per call bypasses failover and
-calls only that provider. A provider with no key in the environment or `~/.zshenv` is
+calls only that provider. A provider with no key in the environment or `$HOME/.zshenv` is
 skipped with a recorded attempt instead of spending a request.
 
 The result carries `{ answers, latencyMs, usage, model, provider, attempts }`, where
 `attempts` records one entry per provider tried (`provider`, `model`, `status`,
-`latencyMs`, `error`, `skipped`). Keys resolve environment first then `~/.zshenv` and
+`latencyMs`, `error`, `skipped`). Keys resolve environment first then `$HOME/.zshenv` and
 are never printed, logged, stored in a result or echoed in an attempt. The controller
 attaches `provider`, `model` and `attempts` to the decision when the transport result
 names them, so routing and fallback are visible in trace decisions; a transport
@@ -902,8 +902,8 @@ focused, enabled } ] }`; `width` and `height` are the main screen point size.
     delay), `key` (modifier plus key table for letters, digits, arrows, `esc`, `tab`,
     `return`, `space`, ...; an unknown chord returns `unknown_key_chord`), `scroll`
     (pixel wheel, `wheel1 = dy`, `wheel2 = dx`), `open_app` (resolves `path` or an
-    application name in `/Applications`, `/System/Applications` and
-    `~/Applications`, then `NSWorkspace.openApplication`), `focus_window`
+    application name in `/Applications`, `/System/Applications` and the per-user
+    Applications folder (`$HOME/Applications`), then `NSWorkspace.openApplication`), `focus_window`
     (`NSRunningApplication.activate` plus `AXRaise` on the matching window) and
     `read_screen` (no event). It prints `{ ok, kind, ms, error? }`.
 
@@ -1097,7 +1097,7 @@ missing key, non-2xx, unparseable reply) returns `{ answers: null, error, latenc
 which `controller.mjs` turns into `escalate` with reason `missing_answers`; neither
 transport throws at the controller. Every network call sits behind an injected
 function (`callGateway` or `callChat`) so tests and trace replay never touch the
-network. Keys are resolved from the environment first, then `~/.zshenv`, and are never
+network. Keys are resolved from the environment first, then `$HOME/.zshenv`, and are never
 printed, logged or written to a result.
 
 | transport                        | endpoint and request                                                                                                                                                                                                                                                                  | reply mapping                                                                                                                                                                                                                                        | where it is used                                                                                                                                                                                                                                                                                 |
@@ -1324,7 +1324,7 @@ CONTROLLER_CONFIG` or the default path) yields the defaults plus env overrides w
 `exists: false` instead of an error. Each provider maps to `id`, `model`, `host`
 (hostname from `baseUrl`, plus a non-default port, or null on an unparsable URL) and
 `keyPresent`, a boolean from `resolveProviderKey` over the environment and
-`~/.zshenv`. A resolver error or a missing file reads as `keyPresent: false`. The key
+`$HOME/.zshenv`. A resolver error or a missing file reads as `keyPresent: false`. The key
 value never enters the snapshot, the human table or any log line.
 
 `runs` reads `<braid home>/controller/runs` by default (`--runs-dir` overrides) with

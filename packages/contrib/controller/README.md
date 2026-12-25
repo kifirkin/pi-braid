@@ -9,24 +9,24 @@ a pi extension.
 
 ## Layout
 
-| path                                                | role                                                                                                                                                                                       |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `controller.mjs`                                    | `createJevController`, `createLiveTransport`, state/questions builders, thresholds, safety floor                                                                                           |
-| `decision-client.mjs`                               | decision request builder, provider routing (agent-zero, venice), image asset validation, key resolution                                                                                    |
-| `config.mjs`, `config.example.json`                 | defaults, strict validation, env overrides, safety regex compilation, config path under the braid home                                                                                     |
-| `executor.mjs`                                      | action intents, final safety floor, one-shot confirmations, action ledger, effect verification                                                                                             |
-| `loop.mjs`                                          | controller loop over injected boundaries: perceive, decide, floor, execute, verify, confirmation turn; audit decision lines carry provider, model and Desk-shaped probabilities when known |
-| `confirm-channel.mjs`                               | on-disk confirmation mailbox: `pending-confirm.json` / `answer-confirm.json` in a 0700 directory (files 0600), atomic writes, tolerant reads, `pollAnswer`, answer validation |
-| `audit.mjs`                                         | JSONL audit log with redaction, file modes and size rotation                                                                                                                               |
-| `harness.mjs`                                       | trace schema and validation, virtual clock, stub controller, mock executor, fixture transport, replay scoring, bench                                                                       |
-| `vision-transport.mjs`                              | System One and vision-chat transports for the vision arm (image data URI path)                                                                                                             |
-| `perception/perception.mjs`, `perception/ocr.swift`, `perception/ocr-helper.mjs` | Vision OCR helper wrapper (single image, warm `--batch` and framed request protocol, resident runner), and `buildState` compaction from AX nodes and OCR lines                                |
-| `adapters.mjs`, `adapters/*.swift`                  | live capture, accessibility tree and input helpers compiled with `swiftc`, adapters, the gated live sender and `perceiveLive`                                                              |
-| `cli.mjs`                                           | one CLI entry: `perceive`, `decide`, `replay`, `run`, `confirm`, `bench`, `status`, `config check`, `probe`                                                                                 |
-| `status.mjs`                                        | `buildControllerStatus` snapshot over the effective config, provider key presence, runs dir counts, helper availability and the confirm mailbox pending state                              |
-| `fixtures/`, `perception/fixtures/`                 | traces, synthetic images and screens with manifests                                                                                                                                        |
-| `test/`                                             | node:test suites; `node --test packages/contrib/controller/test/`                                                                                                                          |
-| `DESIGN.md`                                         | full design contract, measured facts, latency budget, open items                                                                                                                           |
+| path                                                                             | role                                                                                                                                                                                       |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `controller.mjs`                                                                 | `createJevController`, `createLiveTransport`, state/questions builders, thresholds, safety floor                                                                                           |
+| `decision-client.mjs`                                                            | decision request builder, provider routing (agent-zero, venice), image asset validation, key resolution                                                                                    |
+| `config.mjs`, `config.example.json`                                              | defaults, strict validation, env overrides, safety regex compilation, config path under the braid home                                                                                     |
+| `executor.mjs`                                                                   | action intents, final safety floor, one-shot confirmations, action ledger, effect verification                                                                                             |
+| `loop.mjs`                                                                       | controller loop over injected boundaries: perceive, decide, floor, execute, verify, confirmation turn; audit decision lines carry provider, model and Desk-shaped probabilities when known |
+| `confirm-channel.mjs`                                                            | on-disk confirmation mailbox: `pending-confirm.json` / `answer-confirm.json` in a 0700 directory (files 0600), atomic writes, tolerant reads, `pollAnswer`, answer validation              |
+| `audit.mjs`                                                                      | JSONL audit log with redaction, file modes and size rotation                                                                                                                               |
+| `harness.mjs`                                                                    | trace schema and validation, virtual clock, stub controller, mock executor, fixture transport, replay scoring, bench                                                                       |
+| `vision-transport.mjs`                                                           | System One and vision-chat transports for the vision arm (image data URI path)                                                                                                             |
+| `perception/perception.mjs`, `perception/ocr.swift`, `perception/ocr-helper.mjs` | Vision OCR helper wrapper (single image, warm `--batch` and framed request protocol, resident runner), and `buildState` compaction from AX nodes and OCR lines                             |
+| `adapters.mjs`, `adapters/*.swift`                                               | live capture, accessibility tree and input helpers compiled with `swiftc`, adapters, the gated live sender and `perceiveLive`                                                              |
+| `cli.mjs`                                                                        | one CLI entry: `perceive`, `decide`, `replay`, `run`, `confirm`, `bench`, `status`, `config check`, `probe`                                                                                |
+| `status.mjs`                                                                     | `buildControllerStatus` snapshot over the effective config, provider key presence, runs dir counts, helper availability and the confirm mailbox pending state                              |
+| `fixtures/`, `perception/fixtures/`                                              | traces, synthetic images and screens with manifests                                                                                                                                        |
+| `test/`                                                                          | node:test suites; `node --test packages/contrib/controller/test/`                                                                                                                          |
+| `DESIGN.md`                                                                      | full design contract, measured facts, latency budget, open items                                                                                                                           |
 
 ## Exports
 
@@ -54,7 +54,7 @@ a pi extension.
 - `loop.mjs`: `createControllerLoop`, `LOOP_STATUSES`, `TERMINAL_STATUSES`,
   `DEFAULT_LOOP_LIMITS`, `DEFAULT_CONFIRMATION_TTL_MS`. `createControllerLoop` takes
   `runId` and an optional `confirmationChannel: { dir, pollMs, clock, signal,
-  keepAlive, onAwaiting }` (off by default).
+keepAlive, onAwaiting }` (off by default).
 - `harness.mjs`: `replayTrace`, `validateTrace`, `parseTraceJsonl`, `traceToJsonl`,
   `readTrace`, `writeTrace`, `createFixtureTransport`, `createMockExecutor`,
   `stubController`, `benchmarkReplay`, `buildSyntheticTrace`, `buildPassingTrace`,
@@ -81,7 +81,7 @@ then venice fallback (`https://api.venice.ai/api/v1`, models `jev-latest`,
 timeouts, HTTP 429/5xx and non-JSON replies; any other 4xx stops the chain because the
 payload itself is wrong. `provider` pins one provider and bypasses failover. Results
 carry `provider`, `model`, `latencyMs`, `usage`, `answers` and `attempts`; keys are
-resolved from the environment then `~/.zshenv` and never printed, logged or stored.
+resolved from the environment then `$HOME/.zshenv` and never printed, logged or stored.
 
 An attached image travels as an entry in the request `assets` map
 (`{ name: { data_base64, format } }`), never as an `images` array (both gateways
