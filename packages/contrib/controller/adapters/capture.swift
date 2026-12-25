@@ -192,6 +192,32 @@ func captureMainDisplay() -> CaptureBox {
                     content.displays.first(where: { $0.displayID == mainID })
                     ?? content.displays.first
             else {
+                // ScreenCaptureKit can return an empty display list while the
+                // system capture CLI still succeeds in this session; fall back
+                // before reporting no_display.
+                let tmp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("jev-capture-\(UUID().uuidString).png")
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                proc.arguments = ["-x", "-t", "png", tmp.path]
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                } catch {
+                    box.error = "no_display"
+                    semaphore.signal()
+                    return
+                }
+                if proc.terminationStatus == 0,
+                    let source = CGImageSourceCreateWithURL(tmp as CFURL, nil),
+                    let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+                {
+                    try? FileManager.default.removeItem(at: tmp)
+                    box.image = image
+                    semaphore.signal()
+                    return
+                }
+                try? FileManager.default.removeItem(at: tmp)
                 box.error = "no_display"
                 semaphore.signal()
                 return

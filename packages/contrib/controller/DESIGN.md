@@ -704,7 +704,11 @@ no binary is committed. `adapters.mjs` wraps them, and every live call stays beh
     first: false prints `{ "error": "screen_recording_not_granted" }` and exits 3
     before any capture call. True captures the main display with
     `SCScreenshotManager.captureImage` (ScreenCaptureKit), applies the same downscale
-    and encode, and prints the same JSON with `mode: "live"`. Input errors exit 2
+    and encode, and prints the same JSON with `mode: "live"`. When ScreenCaptureKit
+    lists no shareable display (the display is asleep or the session is locked), the
+    helper falls back to `/usr/sbin/screencapture -x -t png` into a temp file, loads
+    that image and encodes it through the same path, keeping the same JSON shape;
+    `no_display` is reported only when the fallback also fails. Input errors exit 2
     with `{ "error": code }`.
 - `ax.swift`
   - `--status` prints `{ "accessibilityTrusted": bool }` via `AXIsProcessTrusted()`
