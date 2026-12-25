@@ -247,7 +247,7 @@ export function reclaimStaleLock(lockPath: string, expectedToken: string | null)
   } catch {
     return false;
   }
-  let movedRecord: OwnerLockRecord | null = null;
+  let movedRecord: OwnerLockRecord | null;
   try {
     movedRecord = parseLockRecord(readFileSync(movedPath, "utf-8"));
   } catch {

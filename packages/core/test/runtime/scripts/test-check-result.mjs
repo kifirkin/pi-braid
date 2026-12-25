@@ -222,8 +222,8 @@ for (const [key, value] of Object.entries({
   hostileSaved[key] = process.env[key];
   process.env[key] = value;
 }
-let hostileOk = false;
-let hostileDetail = "";
+let hostileOk;
+let hostileDetail;
 try {
   seedFixtureRepo(hostileRepo);
   writeFileSync(join(hostileRepo, "first.txt"), "one\n");
