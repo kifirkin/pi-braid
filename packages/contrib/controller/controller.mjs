@@ -401,7 +401,7 @@ export function deriveFocusTitle(goal) {
 }
 
 const TYPE_VERB_PATTERN =
-  /(?:^|[\s,;:!?.])(?:type|введи|напиши|напечатай)\s+/iu;
+  /(?:^|[\s,;:!?.])(?:type|введи|напиши|напечатай)\s*:?\s+/iu;
 
 const QUOTE_OPENERS = {
   '"': '"',
@@ -651,6 +651,39 @@ export function stateHash(state) {
   return createHash("sha256")
     .update(JSON.stringify(state ?? {}))
     .digest("hex");
+}
+
+export const GUIDANCE_MAX_NOTES = 5;
+export const GUIDANCE_MAX_CHARS = 200;
+export const OWNER_GUIDANCE_LABEL = "Owner guidance:";
+
+/** Bound and clean owner steering notes: strings only, trimmed to 200 chars
+ *  each, the most recent five kept in arrival order. */
+export function normalizeOwnerNotes(ownerNotes) {
+  const source = Array.isArray(ownerNotes)
+    ? ownerNotes
+    : typeof ownerNotes === "string"
+      ? [ownerNotes]
+      : [];
+  const out = [];
+  for (const raw of source) {
+    if (typeof raw !== "string") continue;
+    const note = raw.trim().slice(0, GUIDANCE_MAX_CHARS);
+    if (!note) continue;
+    out.push(note);
+  }
+  return out.slice(-GUIDANCE_MAX_NOTES);
+}
+
+/** Goal text for the gateway request: the raw goal unchanged when no owner
+ *  notes exist, otherwise the goal followed by one clearly separated guidance
+ *  line. */
+export function composeGoalWithGuidance(goal, ownerNotes) {
+  const base = String(goal ?? "");
+  const notes = normalizeOwnerNotes(ownerNotes);
+  if (notes.length === 0) return base;
+  const line = `${OWNER_GUIDANCE_LABEL} ${notes.join(" | ")}`;
+  return base.trim() ? `${base}\n\n${line}` : line;
 }
 
 /** Wrap the compacted ControllerState and goal the way the gateway expects.
@@ -1466,6 +1499,9 @@ export function createJevController({
 
   function controller(input = {}) {
     const goal = input.goal ?? "";
+    const ownerNotes = normalizeOwnerNotes(
+      input.ownerNotes ?? input.notes ?? null,
+    );
     const state = input.state ?? {};
     const frameSeq =
       input.frameSeq != null
@@ -1477,10 +1513,11 @@ export function createJevController({
       throw new Error("controller: frameSeq is required");
     }
     noteGoal(goal);
+    const gatewayGoal = composeGoalWithGuidance(goal, ownerNotes);
     const image =
       input.image ?? input.frame?.image ?? input.frame?.screenshot ?? null;
     const gatewayState = buildGatewayState(
-      goal,
+      gatewayGoal,
       state,
       image ? { imageAsset: ASSET_NAME } : {},
     );
@@ -1488,7 +1525,13 @@ export function createJevController({
       textQuestion: wantTextQuestion,
     });
     const screen = resolveScreenSize(state, input);
-    const guidance = typeof input.guidance === "string" ? input.guidance : null;
+    const guidance =
+      [
+        typeof input.guidance === "string" ? input.guidance : null,
+        ...ownerNotes,
+      ]
+        .filter((value) => typeof value === "string" && value.trim() !== "")
+        .join("\n") || null;
     const frameTypedText =
       typeof input.typedText === "string" ? input.typedText : null;
     const request = {

@@ -53,6 +53,7 @@ import { createExecutor, plan as planExecutor } from "./executor.mjs";
 import { createAuditLog } from "./audit.mjs";
 import { answerConfirm } from "./confirm-channel.mjs";
 import { createControllerLoop } from "./loop.mjs";
+import { prepareVoice, runVoiceDriver } from "./voice.mjs";
 import { runStatus } from "./status.mjs";
 import {
   benchmarkReplay,
@@ -110,6 +111,7 @@ export const USAGE = `usage: cli.mjs <command> [options]
   replay <trace.jsonl> [--json]
   run --goal <goal> --trace <trace.jsonl> [--text <text>] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]
   run --live --goal <goal> [--enable] [--persistent] [--text <text>] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]
+  voice [--voice-dir <dir>] [--runs-dir <dir>] [--state-dir <dir>] [--enable] [--no-keep] [--max-steps N] [--json] [--dry-run]
   confirm <confirmId> --ok | --decline [--state-dir <dir>] [--json]
   executor plan --decision-json <json|@file>
   bench [frames]
@@ -1841,8 +1843,14 @@ async function runFixtureLoop(options, config, deps) {
       typedText: options.text ?? null,
       textQuestion: config.textQuestion === true,
     });
-    decide = ({ goal: goalText, state, frame }) =>
-      controller({ goal: goalText, state, frameSeq: frame.seq, frame });
+    decide = ({ goal: goalText, state, frame, ownerNotes }) =>
+      controller({
+        goal: goalText,
+        state,
+        frameSeq: frame.seq,
+        frame,
+        ownerNotes,
+      });
   } else {
     const history = [];
     decide = ({ goal: goalText, state, frame }) => {
@@ -1996,8 +2004,14 @@ async function runLiveLoop(options, config, deps) {
       typedText: options.text ?? null,
       textQuestion: config.textQuestion === true,
     });
-    const decide = ({ goal: goalText, state, frame }) =>
-      controller({ goal: goalText, state, frameSeq: frame.seq, frame });
+    const decide = ({ goal: goalText, state, frame, ownerNotes }) =>
+      controller({
+        goal: goalText,
+        state,
+        frameSeq: frame.seq,
+        frame,
+        ownerNotes,
+      });
     const sender = createLiveSender({
       run: deps.run,
       enabled: true,
@@ -2191,6 +2205,173 @@ export function runConfirm(
     log(`confirm refused: ${result.reason}${expected}`);
   } else {
     log(`confirm ${result.confirmId}: ${result.ok ? "confirmed" : "declined"}`);
+  }
+  return result;
+}
+
+function parseVoiceArgs(argv) {
+  const options = {
+    voiceDir: null,
+    runsDir: null,
+    stateDir: null,
+    enable: false,
+    noKeep: false,
+    maxSteps: null,
+    json: false,
+    dryRun: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--voice-dir") {
+      options.voiceDir = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--runs-dir") {
+      options.runsDir = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--state-dir") {
+      options.stateDir = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--max-steps") {
+      const value = Number(takeValue(argv, i, arg));
+      i++;
+      if (!Number.isInteger(value) || value < 1) {
+        throw new Error("voice: --max-steps must be an integer >= 1");
+      }
+      options.maxSteps = value;
+    } else if (arg === "--enable") {
+      options.enable = true;
+    } else if (arg === "--no-keep") {
+      options.noKeep = true;
+    } else if (arg === "--json") {
+      options.json = true;
+    } else if (arg === "--dry-run") {
+      options.dryRun = true;
+    } else {
+      throw new Error(`voice: unknown argument ${arg}`);
+    }
+  }
+  return options;
+}
+
+/**
+ * voice subcommand: validate the plan (--dry-run) or run the controller voice
+ * driver over the Fish voice child. Live mode is gated by the live config
+ * flag or --enable and refuses a missing FISH_API_KEY before spawning any
+ * child; the key value is never printed. Dry-run exits 0 even without a key
+ * and reports key presence as a boolean.
+ */
+export async function runVoice(
+  argv,
+  {
+    env = process.env,
+    log = console.log,
+    configPath,
+    zshenvText,
+    home = null,
+    childFactory,
+    sessionRunner,
+    sessionDeps = null,
+    logFile = null,
+    now,
+    pollMs,
+    installSignals = false,
+    watchParentStdin = false,
+    parentInput = null,
+  } = {},
+) {
+  const options = parseVoiceArgs(argv);
+  const config = loadConfig({ env, configPath }).config;
+  const prepared = prepareVoice({
+    env,
+    config,
+    voiceDir: options.voiceDir,
+    stateDir: options.stateDir,
+    runsDir: options.runsDir,
+    zshenvText,
+    home,
+    enable: options.enable,
+    maxSteps: options.maxSteps,
+    keep: !options.noKeep,
+  });
+  const plan = prepared.plan;
+  if (options.dryRun) {
+    if (options.json) {
+      log(JSON.stringify(plan, null, 2));
+    } else {
+      log(
+        `voice dry run: client ${plan.voiceClient} (${plan.voiceClientExists ? "present" : "missing"})`,
+      );
+      log(`  voice dir: ${plan.voiceDir}`);
+      log(`  state dir: ${plan.stateDir}`);
+      log(`  runs dir: ${plan.runsDir}`);
+      log(
+        `  key present: ${plan.keyPresent ? `yes (${plan.keySource})` : "no"}`,
+      );
+      log(
+        `  live enabled: ${plan.liveEnabled ? "yes" : "no"} (--enable ${plan.enable ? "on" : "off"})`,
+      );
+      log(
+        `  max steps: ${plan.maxSteps ?? "-"}, keep: ${plan.keep ? "yes" : "no"}`,
+      );
+    }
+    return { dryRun: true, plan };
+  }
+  if (prepared.config.live.enabled !== true && options.enable !== true) {
+    const refusal = { ok: false, refused: true, reason: "live_disabled" };
+    log(JSON.stringify(refusal, null, 2));
+    return refusal;
+  }
+  if (!prepared.keyResult.key) {
+    const refusal = {
+      ok: false,
+      refused: true,
+      reason: "missing_fish_api_key",
+      error: "FISH_API_KEY not found in the environment or ~/.zshenv",
+    };
+    log(JSON.stringify(refusal, null, 2));
+    return refusal;
+  }
+  const result = await runVoiceDriver({
+    env,
+    config: prepared.config,
+    voiceDir: prepared.voiceDir,
+    stateDir: prepared.stateDir,
+    runsDir: prepared.runsDir,
+    voiceClientPath: prepared.voiceClientPath,
+    enable: options.enable,
+    maxSteps: options.maxSteps,
+    keep: !options.noKeep,
+    zshenvText,
+    home,
+    childFactory,
+    sessionRunner,
+    sessionDeps,
+    logFile,
+    now,
+    pollMs,
+    installSignals,
+    watchParentStdin,
+    parentInput,
+    log: (kind, data) => {
+      log(
+        `voice ${kind}${data && Object.keys(data).length > 0 ? ` ${JSON.stringify(data)}` : ""}`,
+      );
+    },
+  });
+  if (options.json) {
+    log(
+      JSON.stringify(
+        {
+          ok: result.ok !== false,
+          refused: result.refused === true,
+          reason: result.reason ?? null,
+          code: result.code ?? null,
+          plan,
+        },
+        null,
+        2,
+      ),
+    );
   }
   return result;
 }
@@ -2394,6 +2575,15 @@ async function main(argv = process.argv.slice(2)) {
   }
   if (cmd === "confirm") {
     const result = runConfirm(rest);
+    if (result && result.refused === true) process.exitCode = 1;
+    return;
+  }
+  if (cmd === "voice") {
+    const result = await runVoice(rest, {
+      watchParentStdin: true,
+      parentInput: process.stdin,
+      installSignals: true,
+    });
     if (result && result.refused === true) process.exitCode = 1;
     return;
   }

@@ -510,24 +510,24 @@ catches Cyrillic destructive labels (`Удалить`, `Отправить`, `О
 
 One entry: `node packages/contrib/controller/cli.mjs <command>`.
 
-| command | what it does |
-| -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `perceive --image <path> [--image <path> ...] [--batch <p1,p2,...>] [--persistent] [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]` | runs the OCR helper (or the config's OCR mode/languages) plus `buildState`, prints state, timing, OCR line count and element count; a single `--image` keeps that output, repeated flags or `--batch <p1,p2,...>` run the warm batch helper and print `{ images, totalMs, results }` with per-image `ocrMs`, `buildMs` and `totalMs`; `--persistent` (or config `ocr.persistent`) sends the batch through the resident helper instead of a per-call spawn |
-| `decide --state <json                                                                                                                              | @file> [--goal X] [--image <path>] [--provider id] [--live] [--json]` | dry-run builds the request and prints state, questions, asset metadata and request byte count without network; `--live` sends one routed decision over at most 2 gateway calls and prints provider, model, latency, usage, attempts and answers |
-| `replay <trace.jsonl> [--json]` | replays a trace through the fixture transport and JEV controller (or stub controller for a trace with no recorded answers), prints the score |
-| `run --goal <goal> --trace <trace.jsonl> [--text <text>] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]` | offline loop over the trace frames: fixture transport, dry-run sender, audit file under the runs dir (a fresh temp dir when the flag is absent); prints the summary, step table and audit path. A trace with a confirm decision ends `awaiting_confirmation` with the confirm id unless `--wait-confirm` arms the mailbox, in which case the run waits for an answer file from another process. Without `--wait-confirm` no pending state is persisted and the confirmation turn is answered in-process (`loop.confirm(confirmId, { ok })`) |
-| `run --live --goal <goal> [--enable] [--persistent] [--text <text>] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]` | live loop over perceiveLive, the routed decision client and createLiveSender; refuses `live_disabled` unless the config or `--enable` opts in, then refuses with the helper `--status` preflight code before the loop or any request starts; `--persistent` (or config `ocr.persistent`) keeps one resident OCR helper across frames and closes it when the loop ends; `--wait-confirm` arms the on-disk confirmation mailbox |
-| `confirm <confirmId> --ok \| --decline [--state-dir <dir>] [--json]` | answers the pending question in the mailbox: validates the id (`confirmation_mismatch` names the expected id), refuses an expired question (`confirmation_expired`), an already answered id (`already_answered`) and a missing question (`no_pending_confirmation`), writes `answer-confirm.json` atomically; exits 0 with the written answer, 1 on a refusal |
-| `bench [frames]` | three synthetic-trace throughput runs, best reported |
-| `status [--json] [--config <path>] [--runs-dir <dir>] [--state-dir <dir>]` | read-only snapshot of the effective config, provider key presence (boolean only), helper availability, the audit run counts over the runs directory and the confirm mailbox state (`confirm.pending`); `--json` prints the snapshot object, otherwise a short human table; exits 0 even when config, runs dir or state dir is missing |
-| `config check [--config <path>] [--json]` | validates the effective config and prints the path, existence, warnings and effective config |
-| `probe [--live] [--image <path>] [--provider id] [--json]` | without `--live` prints the plan and spends no call; `--live` runs one text decision and one image-asset decision with the 640x400 fixture screen (or `--image`), budget 4 gateway calls total, falling over per leg and recording failures |
-| `probe --vision [--systemone <url> <model>] [--json <path>]` | the legacy vision probe legs with their own budgets and skip conditions |
-| `live status [--json]` | prints capture/ax/input helper availability and the permission booleans from each `--status` preflight; never prompts |
-| `live transform --input <png\|jpg> --out <png\|jpg> [--max-edge N] [--jpeg-quality N]` | runs capture.swift in file mode on an existing image and verifies the printed dims/bytes/sha256 |
-| `live capture [--out <path>] [--enable]` | live ScreenCaptureKit capture; refuses `live_disabled` unless the config or `--enable` opts in and the screen-recording preflight is true |
-| `live ax [--enable]` | live accessibility tree dump; refuses `live_disabled` unless opted in and the accessibility preflight is true |
-| `live send --action <json\|@file> [--enable]` | live CGEvent input through the input helper; refuses `live_disabled` unless opted in and both input preflights are true |
+| command                                                                                                                                               | what it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `perceive --image <path> [--image <path> ...] [--batch <p1,p2,...>] [--persistent] [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]`    | runs the OCR helper (or the config's OCR mode/languages) plus `buildState`, prints state, timing, OCR line count and element count; a single `--image` keeps that output, repeated flags or `--batch <p1,p2,...>` run the warm batch helper and print `{ images, totalMs, results }` with per-image `ocrMs`, `buildMs` and `totalMs`; `--persistent` (or config `ocr.persistent`) sends the batch through the resident helper instead of a per-call spawn                                                                                   |
+| `decide --state <json                                                                                                                                 | @file> [--goal X] [--image <path>] [--provider id] [--live] [--json]`                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | dry-run builds the request and prints state, questions, asset metadata and request byte count without network; `--live` sends one routed decision over at most 2 gateway calls and prints provider, model, latency, usage, attempts and answers |
+| `replay <trace.jsonl> [--json]`                                                                                                                       | replays a trace through the fixture transport and JEV controller (or stub controller for a trace with no recorded answers), prints the score                                                                                                                                                                                                                                                                                                                                                                                                |
+| `run --goal <goal> --trace <trace.jsonl> [--text <text>] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]`            | offline loop over the trace frames: fixture transport, dry-run sender, audit file under the runs dir (a fresh temp dir when the flag is absent); prints the summary, step table and audit path. A trace with a confirm decision ends `awaiting_confirmation` with the confirm id unless `--wait-confirm` arms the mailbox, in which case the run waits for an answer file from another process. Without `--wait-confirm` no pending state is persisted and the confirmation turn is answered in-process (`loop.confirm(confirmId, { ok })`) |
+| `run --live --goal <goal> [--enable] [--persistent] [--text <text>] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]` | live loop over perceiveLive, the routed decision client and createLiveSender; refuses `live_disabled` unless the config or `--enable` opts in, then refuses with the helper `--status` preflight code before the loop or any request starts; `--persistent` (or config `ocr.persistent`) keeps one resident OCR helper across frames and closes it when the loop ends; `--wait-confirm` arms the on-disk confirmation mailbox                                                                                                               |
+| `confirm <confirmId> --ok \| --decline [--state-dir <dir>] [--json]`                                                                                  | answers the pending question in the mailbox: validates the id (`confirmation_mismatch` names the expected id), refuses an expired question (`confirmation_expired`), an already answered id (`already_answered`) and a missing question (`no_pending_confirmation`), writes `answer-confirm.json` atomically; exits 0 with the written answer, 1 on a refusal                                                                                                                                                                               |
+| `bench [frames]`                                                                                                                                      | three synthetic-trace throughput runs, best reported                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `status [--json] [--config <path>] [--runs-dir <dir>] [--state-dir <dir>]`                                                                            | read-only snapshot of the effective config, provider key presence (boolean only), helper availability, the audit run counts over the runs directory and the confirm mailbox state (`confirm.pending`); `--json` prints the snapshot object, otherwise a short human table; exits 0 even when config, runs dir or state dir is missing                                                                                                                                                                                                       |
+| `config check [--config <path>] [--json]`                                                                                                             | validates the effective config and prints the path, existence, warnings and effective config                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `probe [--live] [--image <path>] [--provider id] [--json]`                                                                                            | without `--live` prints the plan and spends no call; `--live` runs one text decision and one image-asset decision with the 640x400 fixture screen (or `--image`), budget 4 gateway calls total, falling over per leg and recording failures                                                                                                                                                                                                                                                                                                 |
+| `probe --vision [--systemone <url> <model>] [--json <path>]`                                                                                          | the legacy vision probe legs with their own budgets and skip conditions                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `live status [--json]`                                                                                                                                | prints capture/ax/input helper availability and the permission booleans from each `--status` preflight; never prompts                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `live transform --input <png\|jpg> --out <png\|jpg> [--max-edge N] [--jpeg-quality N]`                                                                | runs capture.swift in file mode on an existing image and verifies the printed dims/bytes/sha256                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `live capture [--out <path>] [--enable]`                                                                                                              | live ScreenCaptureKit capture; refuses `live_disabled` unless the config or `--enable` opts in and the screen-recording preflight is true                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `live ax [--enable]`                                                                                                                                  | live accessibility tree dump; refuses `live_disabled` unless opted in and the accessibility preflight is true                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `live send --action <json\|@file> [--enable]`                                                                                                         | live CGEvent input through the input helper; refuses `live_disabled` unless opted in and both input preflights are true                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 `probe --live` uses the shadow timeout (20000 ms) by default so a slow gateway tail is
 measured; `decide --live` and `run --live` use each provider's own `timeoutMs`
@@ -906,7 +906,9 @@ frame. The `confirm` entry carries the `provider`, `model` and `probabilities` o
 question whose proposal it executes; neither reaches the public pending object.
 Typed text is redacted as in the executor section: `[text:<len>]` by default,
 `[redacted]` for a password-like label; the decision entry's `proposed.text` follows
-the same rule.
+the same rule. An accepted `loop.steer(text)` writes a `guidance` entry
+(`{at, type: "guidance", frameSeq, text}`) at the time it arrives, before the
+next decision.
 
 ### Statuses
 
@@ -927,7 +929,7 @@ the same rule.
   steps: [{ index, frameSeq, outcome, action, target, confirmed, executed,
             verified, verification, refusal, question, confirmId, at }],
   summary: { steps, decisions, executed, refused, failed, verified, unverified,
-             safetyViolations, confirmationsAsked },
+             safetyViolations, confirmationsAsked, guidance? },
   error, limits
 }
 ```
@@ -935,7 +937,8 @@ the same rule.
 The result is plain JSON with stable key order: two runs over the same fixtures and
 the same virtual clock produce byte-identical JSON and byte-identical audit files.
 `decisions` counts every decision the run acted on, including a confirmed acting
-decision rebuilt from the pending proposal.
+decision rebuilt from the pending proposal. `summary.guidance` appears only
+when owner steering notes exist.
 
 ### Dry run and live gate
 
@@ -1043,11 +1046,11 @@ sha256, mime, width, height } }` for a live capture. Helper exit 3 throws a
 
 ### Permission mapping
 
-| need | permission | preflight | a false preflight |
+| need                 | permission                          | preflight                                              | a false preflight                                 |
 | -------------------- | ----------------------------------- | ------------------------------------------------------ | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `capture.swift` live | Screen Recording | `CGPreflightScreenCaptureAccess()` | `screen_recording_not_granted`, exit 3, no prompt | <!-- doc-ref-exempt: macOS Swift API name in the live helper, not a JavaScript source identifier --> |
-| `ax.swift` dump | Accessibility | `AXIsProcessTrusted()` | `accessibility_not_granted`, exit 3, no prompt | <!-- doc-ref-exempt: macOS Swift API name in the live helper, not a JavaScript source identifier --> |
-| `input.swift` events | Accessibility and post-event access | `AXIsProcessTrusted() && CGPreflightPostEventAccess()` | `accessibility_not_granted`, exit 3, no prompt |
+| `capture.swift` live | Screen Recording                    | `CGPreflightScreenCaptureAccess()`                     | `screen_recording_not_granted`, exit 3, no prompt | <!-- doc-ref-exempt: macOS Swift API name in the live helper, not a JavaScript source identifier --> |
+| `ax.swift` dump      | Accessibility                       | `AXIsProcessTrusted()`                                 | `accessibility_not_granted`, exit 3, no prompt    | <!-- doc-ref-exempt: macOS Swift API name in the live helper, not a JavaScript source identifier --> |
+| `input.swift` events | Accessibility and post-event access | `AXIsProcessTrusted() && CGPreflightPostEventAccess()` | `accessibility_not_granted`, exit 3, no prompt    |
 
 Owner permission steps, to run by hand before the first live call:
 
@@ -1064,21 +1067,132 @@ Owner permission steps, to run by hand before the first live call:
 
 ## Voice seat
 
-The realtime voice channel is the command surface and the progress speaker; the voice
-client code stays unchanged in this module.
+The voice channel is the spoken command surface for the controller. The audio
+stack stays in `packages/contrib/voice/`; this module spawns its existing client
+as a child process and speaks over the client's JSON-lines IPC.
 
-- Inbound: a transcript addressed to the assistant with the wake address ("Бри, ..." or
-  "Bri, ...") becomes a goal string by stripping the address and trailing filler. The
-  addressee decision already exists in the voice client; this seat consumes only turns
-  that were addressed and committed.
-- Outbound: the controller speaks short progress lines at decision boundaries: the goal
-  understood, each confirmation request, a refusal from the safety floor, and the final
-  reached or blocked verdict. It does not speak every action.
-- Latency interaction: the loop's per-iteration budget is deliberately below the voice
-  channel's natural turn gap; a confirmation request is a spoken question and the owner's
-  answer is the next goal refinement.
-- State boundary: the voice client's early-ask decision (`packages/contrib/voice/jev.mjs`)
-  and this controller share the gateway and request shape only. Neither imports the other.
+### Parent IPC (`say`)
+
+The voice client's stdin accepts `{type:"answer", id, text}` (the reply to one
+`ask`), `{type:"say", id?, text}` (proactive speech without a caller ask) and
+`{type:"stop"}`. A `say` enters the same followup queue and relay path as an
+answer: it waits while the caller speaks, while a response is active, while a
+followup is pending and while an ask_braid tool result is held; it creates a
+system conversation item and requests a response that speaks the text, so echo
+gating, barge-in and ordering stay intact. The pending `say` queue is bounded
+(`FISH_VOICE_SAY_QUEUE`, default 8) and drops the oldest queued item with a
+`say_dropped` log. Each accepted line logs `say` with its id and char count; an
+empty or malformed line logs `say_ignored` and changes nothing. The spoken reply
+is written to the transcript once, when the response finishes, as an `assistant`
+row (no separate `braid` row).
+
+### Driver layer (`voice.mjs`)
+
+`voice.mjs` spawns `node packages/contrib/voice/fish-realtime-voice.mjs` with
+`FISH_VOICE_DIR` (default `<braid home>/voice`, or `--voice-dir`) and the key
+resolved from `FISH_API_KEY` or `$HOME/.zshenv` with the voice client's own
+`export FISH_API_KEY=...` pattern. The key value is never printed, logged or
+written to the status feed; a missing key is a refusal before any child starts.
+The child factory and the controller session runner are injectable, so tests
+drive a fake voice child and fake controller boundaries without audio, a
+network or a desktop.
+
+Child stdout `ask` lines are read without blocking on session work: control
+commands answer immediately, session transitions are serialized, and a slow
+controller step never stops reading the next ask. The driver answers each ask
+with `{type:"answer", id, text}` and speaks asynchronous events (confirmation
+questions, expiry, natural session finishes, errors) with `{type:"say", text}`.
+The driver's own events are appended to `<voice dir>/voice-driver.log` (ids and
+char counts, never keys or long spoken text).
+
+### Router grammar
+
+`routeUtterance(text)` is deterministic: it strips an optional wake address
+(`Бри`/`Bri`), normalizes case, `ё`/`е`, apostrophes and punctuation, strips a
+leading or trailing polite word, and matches whole phrases so lookalikes
+(`stopwatch`, `не останавливайся`) stay free speech.
+
+| intent        | English                                            | Russian                                      | action                                                                                   |
+| ------------- | -------------------------------------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `stop`        | stop, stop it, quit, halt, abort                   | стоп, хватит, остановись, прекрати           | abort the active loop, reply "Stopped."                                                  |
+| `pause`       | pause, hold on, wait                               | пауза, подожди, приостанови                  | pause the loop between decisions                                                         |
+| `resume`      | resume, continue, go on                            | продолжай, дальше                            | resume the paused loop                                                                   |
+| `confirm` yes | yes, yeah, confirm, ok, okay, do it, go ahead      | да, подтверждаю, ок, окей, конечно, ага      | write `ok: true` to the pending confirmation mailbox                                     |
+| `confirm` no  | no, nope, no thanks, decline, cancel               | нет, отмена, отмени, отказ, не надо          | write `ok: false` to the pending confirmation mailbox                                    |
+| `status`      | status, what are you doing, where are you          | статус, что делаешь, где ты                  | speak goal, status, steps, last action and any pending question                          |
+| `help`        | help, what can you do, commands                    | помощь, что умеешь, справка                  | speak the capability list                                                                |
+| `new_goal`    | new goal, change goal, set goal, play, change game | другая цель, смени цель, поиграй, смени игру | stop the active session cleanly and start a new one (`play X` becomes goal `Play X`)     |
+| `free`        | anything else                                      | anything else                                | steer the active session when one runs; otherwise start a session with the text verbatim |
+| `none`        | empty or punctuation-only input                    | same                                         | reply that the request was not caught                                                    |
+
+### Steering contract (`loop.mjs`, `controller.mjs`)
+
+`createControllerLoop` accepts an optional `guidance` string or array and
+returns `steer(text)`. The queue keeps the latest 5 notes trimmed to 200 chars
+each (`GUIDANCE_MAX_NOTES`, `GUIDANCE_MAX_CHARS` in `controller.mjs`). Each
+accepted steer writes one audit entry `{at, type: "guidance", frameSeq, text}`
+with the last frame sequence seen (`null` before frame 0) and returns
+`{ok: true, text, guidance}`; empty or non-string input returns
+`{ok: false, reason}` and a terminal run returns
+`{ok: false, reason: "loop_finished"}` without throwing. Notes persist across
+steps and across an `awaiting_confirmation` wait, reach the next decision as
+`decide({goal, state, frame, ownerNotes})` only when non-empty, and appear in
+the run summary as `summary.guidance` only when non-empty. A new loop (new
+session or goal) starts with no guidance. `createJevController` accepts
+`ownerNotes` and appends one `Owner guidance: note | note` line after the goal
+in `goal_text` of the gateway state and request body; with no notes the goal
+text is byte-identical to the baseline. Notes also feed `typedText` extraction
+(the `type: ...` form is accepted).
+
+`loop.abort(reason)` stops a run from outside: a pending confirmation is
+cleared and audited as a declined `confirm`, a channel wait is woken, an
+in-flight boundary returns without executing the decision, and the run ends
+`stopped_by_owner` with the abort reason. `createLiveSession` wraps perception
+in a pause gate so pause and resume act between decisions.
+
+### Confirmation flow
+
+Sessions run with the on-disk mailbox armed (`--state-dir`, default
+`<braid home>/controller`). A watcher tick reads `pending-confirm.json`; a new
+question is spoken once with `say` as
+`Confirmation needed: <action> [label] for goal "<goal>". Say yes or no within N seconds.`
+and recorded in `voice-status.json` as `pendingConfirmId`. A yes or no utterance
+writes `answer-confirm.json` through `answerConfirm`, so the TTL, id match,
+expiry and already-answered refusals match the CLI confirm and the Desk card on
+the same mailbox; an expired pending question is spoken once and a late answer
+gets the refusal sentence. The loop consumes the answer file and clears both
+mailbox files as usual.
+
+### Session lifecycle and Desk feed
+
+At most one controller session runs. `new_goal`, `play` and a free utterance
+with no active session stop the current session (abort plus await settle) and
+start a new live session over the same boundaries as `run --live`
+(`createLiveSession`: live capture/AX/input adapters, routed decision client,
+live sender, executor, audit log under the runs dir, loop with the confirmation
+channel). `stop`, child exit, parent `{type:"stop"}`, parent EOF and
+SIGINT/SIGTERM abort the session, send `{type:"stop"}` to the voice child, wait,
+then send SIGTERM and SIGKILL if needed. The launched window stays open unless
+`--no-keep` is passed, in which case a game-kind session receives a single
+`cmd+q` key intent after a stop. Errors are spoken and logged, and the driver
+never exits silently.
+
+The driver writes `voice-status.json` atomically (temp file plus rename, dir
+0700, file 0600) in the controller state dir with exactly this shape:
+
+```
+{
+  running: boolean, listening: boolean, pid: number | null,
+  startedAt: ISO string | null, updatedAt: ISO string,
+  lastAsk: { text, at } | null, lastReply: { text, at } | null,
+  activeSession: { goal, steps, startedAt } | null,
+  pendingConfirmId: string | null
+}
+```
+
+Text fields are clipped to 200 characters; the key is never present. The file is
+refreshed on every ask, reply, session start or stop and step change, and
+`activeSession` and `pendingConfirmId` are cleared on stop.
 
 ## Latency budget
 

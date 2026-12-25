@@ -15,7 +15,13 @@ import {
   pollAnswer,
   writePending,
 } from "./confirm-channel.mjs";
-import { normalizeProbabilities, stateHash } from "./controller.mjs";
+import {
+  GUIDANCE_MAX_CHARS,
+  GUIDANCE_MAX_NOTES,
+  normalizeOwnerNotes,
+  normalizeProbabilities,
+  stateHash,
+} from "./controller.mjs";
 import { NO_EFFECT_KINDS } from "./executor.mjs";
 
 export const LOOP_STATUSES = [
@@ -128,6 +134,8 @@ function defaultQuestion(proposed) {
  *   question to the on-disk mailbox and run() waits for an answer file before
  *   continuing; a matching answer calls confirm(id, { ok }) and clears both
  *   files, expiry goes through the confirmation_expired path and clears them.
+ * guidance: optional string or string array of owner steering notes seeded
+ *   into the bounded guidance queue; steer(text) appends later notes.
  * runId names the run in the pending file.
  */
 export function createControllerLoop({
@@ -142,6 +150,7 @@ export function createControllerLoop({
   auditTypedText = undefined,
   runId = null,
   confirmationChannel = null,
+  guidance = null,
 } = {}) {
   if (typeof perceive !== "function") {
     throw new Error("controller loop: perceive must be a function");
@@ -235,9 +244,43 @@ export function createControllerLoop({
   let pendingVerify = null;
   let lastFrameSeq = -1;
   let consecutiveRefusals = 0;
+  const guidanceNotes = normalizeOwnerNotes(guidance);
+  let abortReason = null;
+  const abortController = new AbortController();
+  if (channel?.signal) {
+    if (channel.signal.aborted) abortController.abort();
+    else
+      channel.signal.addEventListener("abort", () => abortController.abort(), {
+        once: true,
+      });
+  }
 
   function auditEntry(entry) {
     if (auditLog) auditLog.append(entry);
+  }
+
+  /** Queue a short owner steering note for the next decision context. The
+   *  queue keeps the most recent five notes of at most 200 characters each
+   *  and writes a guidance audit entry. Returns a plain result and never
+   *  throws, including after the run reached a terminal status. */
+  function steer(rawText) {
+    if (TERMINAL_STATUSES.has(status)) {
+      return { ok: false, reason: "loop_finished", status };
+    }
+    if (typeof rawText !== "string") {
+      return { ok: false, reason: "invalid_text" };
+    }
+    const text = rawText.trim().slice(0, GUIDANCE_MAX_CHARS);
+    if (!text) return { ok: false, reason: "empty_text" };
+    guidanceNotes.push(text);
+    while (guidanceNotes.length > GUIDANCE_MAX_NOTES) guidanceNotes.shift();
+    auditEntry({
+      at: now(),
+      type: "guidance",
+      frameSeq: lastFrameSeq >= 0 ? lastFrameSeq : null,
+      text,
+    });
+    return { ok: true, text, guidance: [...guidanceNotes] };
   }
 
   function redactProposed(proposed, state) {
@@ -539,6 +582,10 @@ export function createControllerLoop({
 
   async function step() {
     if (TERMINAL_STATUSES.has(status)) return snapshot();
+    if (abortReason) {
+      finish("stopped_by_owner", abortReason);
+      return snapshot();
+    }
     if (steps.length >= limit.maxSteps) {
       finish("max_steps", "max_steps");
       return snapshot();
@@ -558,12 +605,20 @@ export function createControllerLoop({
       try {
         next = await perceive();
       } catch (err) {
+        if (abortReason) {
+          finish("stopped_by_owner", abortReason);
+          return snapshot();
+        }
         finish("error", "perceive_error", {
           error: {
             reason: "perceive_error",
             message: String(err?.message ?? err),
           },
         });
+        return snapshot();
+      }
+      if (abortReason) {
+        finish("stopped_by_owner", abortReason);
         return snapshot();
       }
       if (next == null) {
@@ -573,6 +628,10 @@ export function createControllerLoop({
         return snapshot();
       }
       perceived = next;
+    }
+    if (abortReason) {
+      finish("stopped_by_owner", abortReason);
+      return snapshot();
     }
     const frame = isObject(perceived) ? perceived.frame : null;
     const state = isObject(perceived)
@@ -703,6 +762,10 @@ export function createControllerLoop({
       const attempt = recordAttempt(record, entry, frame, state, at, {
         actionAttempt: true,
       });
+      if (abortReason) {
+        finish("stopped_by_owner", abortReason);
+        return snapshot();
+      }
       if (attempt.refused && refusalLimitReached(at, entry.refusal)) {
         return snapshot();
       }
@@ -712,11 +775,21 @@ export function createControllerLoop({
     // 4. Normal deciding on the fresh frame.
     let raw;
     try {
-      raw = await decide({ goal, state, frame: frameView });
+      const decideInput = { goal, state, frame: frameView };
+      if (guidanceNotes.length > 0) decideInput.ownerNotes = [...guidanceNotes];
+      raw = await decide(decideInput);
     } catch (err) {
+      if (abortReason) {
+        finish("stopped_by_owner", abortReason);
+        return snapshot();
+      }
       finish("error", "decide_error", {
         error: { reason: "decide_error", message: String(err?.message ?? err) },
       });
+      return snapshot();
+    }
+    if (abortReason) {
+      finish("stopped_by_owner", abortReason);
       return snapshot();
     }
     const wrapped = isObject(raw) && isObject(raw.decision);
@@ -775,6 +848,10 @@ export function createControllerLoop({
       const result = recordAttempt(record, entry, frame, state, at, {
         actionAttempt: true,
       });
+      if (abortReason) {
+        finish("stopped_by_owner", abortReason);
+        return snapshot();
+      }
       if (result.refused && refusalLimitReached(at, entry.refusal)) {
         return snapshot();
       }
@@ -939,12 +1016,18 @@ export function createControllerLoop({
       confirmId: asked.confirmId,
       clock: channel.clock ?? clock,
       intervalMs: channel.pollMs,
-      signal: channel.signal,
+      signal: abortController.signal,
       expiresAt: asked.expiresAt,
       keepAlive: channel.keepAlive,
     });
     if (!pending || pending.confirmId !== asked.confirmId) {
       clearChannelFiles();
+      return;
+    }
+    if (abortReason) {
+      pending = null;
+      clearChannelFiles();
+      finish("stopped_by_owner", abortReason);
       return;
     }
     if (polled?.aborted === true) return;
@@ -961,18 +1044,55 @@ export function createControllerLoop({
   async function run() {
     if (TERMINAL_STATUSES.has(status)) return snapshot();
     while (true) {
+      if (abortReason) {
+        finish("stopped_by_owner", abortReason);
+        break;
+      }
       if (status === "running") {
         await step();
         continue;
       }
       if (status === "awaiting_confirmation" && channel && pending) {
         await waitForChannelAnswer();
+        if (abortReason) break;
         if (status === "awaiting_confirmation") break;
         continue;
       }
       break;
     }
     return snapshot();
+  }
+
+  /**
+   * Stop the run from outside, e.g. the owner's spoken stop: a boundary
+   * await in flight returns and no further action is executed, a channel
+   * wait is woken, and a pending confirmation is cleared and audited as
+   * declined. Returns a plain result and never throws.
+   */
+  function abort(rawReason = "owner_abort") {
+    const label = nonEmptyString(rawReason) ?? "owner_abort";
+    if (TERMINAL_STATUSES.has(status)) {
+      return { ok: false, reason: "loop_finished", status };
+    }
+    abortReason = label;
+    abortController.abort();
+    if (pending) {
+      const aborted = pending;
+      pending = null;
+      if (aborted.confirmed !== true) {
+        auditEntry({
+          at: now(),
+          type: "confirm",
+          id: aborted.confirmId,
+          accepted: false,
+          frameSeq: aborted.frameSeq,
+          reason: label,
+        });
+      }
+      clearChannelFiles();
+    }
+    finish("stopped_by_owner", label);
+    return { ok: true, status, reason: label };
   }
 
   /**
@@ -1057,7 +1177,11 @@ export function createControllerLoop({
       question,
       pending: publicPending(),
       steps,
-      summary: { ...summary, steps: steps.length },
+      summary: {
+        ...summary,
+        steps: steps.length,
+        ...(guidanceNotes.length > 0 ? { guidance: [...guidanceNotes] } : {}),
+      },
       error,
       limits: { ...limit },
     });
@@ -1069,6 +1193,8 @@ export function createControllerLoop({
     runStep: step,
     run,
     confirm,
+    abort,
+    steer,
     result: () => snapshot(),
     get status() {
       return status;

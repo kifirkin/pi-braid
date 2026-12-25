@@ -9,24 +9,25 @@ a pi extension.
 
 ## Layout
 
-| path                                                                             | role                                                                                                                                                                                       |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `controller.mjs`                                                                 | `createJevController`, `createLiveTransport`, state/questions builders, thresholds, safety floor                                                                                           |
-| `decision-client.mjs`                                                            | decision request builder, provider routing (agent-zero, venice), image asset validation, key resolution                                                                                    |
-| `config.mjs`, `config.example.json`                                              | defaults, strict validation, env overrides, safety regex compilation, config path under the braid home                                                                                     |
-| `executor.mjs`                                                                   | action intents, final safety floor, one-shot confirmations, action ledger, effect verification                                                                                             |
-| `loop.mjs`                                                                       | controller loop over injected boundaries: perceive, decide, floor, execute, verify, confirmation turn; audit decision lines carry provider, model and Desk-shaped probabilities when known |
-| `confirm-channel.mjs`                                                            | on-disk confirmation mailbox: `pending-confirm.json` / `answer-confirm.json` in a 0700 directory (files 0600), atomic writes, tolerant reads, `pollAnswer`, answer validation              |
-| `audit.mjs`                                                                      | JSONL audit log with redaction, file modes and size rotation                                                                                                                               |
-| `harness.mjs`                                                                    | trace schema and validation, virtual clock, stub controller, mock executor, fixture transport, replay scoring, bench                                                                       |
-| `vision-transport.mjs`                                                           | System One and vision-chat transports for the vision arm (image data URI path)                                                                                                             |
-| `perception/perception.mjs`, `perception/ocr.swift`, `perception/ocr-helper.mjs` | Vision OCR helper wrapper (single image, warm `--batch` and framed request protocol, resident runner), and `buildState` compaction from AX nodes and OCR lines                             |
-| `adapters.mjs`, `adapters/*.swift`                                               | live capture, accessibility tree and input helpers compiled with `swiftc`, adapters, the gated live sender and `perceiveLive`                                                              |
-| `cli.mjs`                                                                        | one CLI entry: `perceive`, `decide`, `replay`, `run`, `confirm`, `bench`, `status`, `config check`, `probe`                                                                                |
-| `status.mjs`                                                                     | `buildControllerStatus` snapshot over the effective config, provider key presence, runs dir counts, helper availability and the confirm mailbox pending state                              |
-| `fixtures/`, `perception/fixtures/`                                              | traces, synthetic images and screens with manifests                                                                                                                                        |
-| `test/`                                                                          | node:test suites; `node --test packages/contrib/controller/test/*.test.mjs`                                                                                                                |
-| `DESIGN.md`                                                                      | full design contract, measured facts, latency budget, open items                                                                                                                           |
+| path                                                                             | role                                                                                                                                                                                                                                                             |
+| -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `controller.mjs`                                                                 | `createJevController`, `createLiveTransport`, state/questions builders, thresholds, safety floor                                                                                                                                                                 |
+| `decision-client.mjs`                                                            | decision request builder, provider routing (agent-zero, venice), image asset validation, key resolution                                                                                                                                                          |
+| `config.mjs`, `config.example.json`                                              | defaults, strict validation, env overrides, safety regex compilation, config path under the braid home                                                                                                                                                           |
+| `executor.mjs`                                                                   | action intents, final safety floor, one-shot confirmations, action ledger, effect verification                                                                                                                                                                   |
+| `loop.mjs`                                                                       | controller loop over injected boundaries: perceive, decide, floor, execute, verify, confirmation turn; owner steering queue (`steer`, `guidance` audit entries) and `abort`; audit decision lines carry provider, model and Desk-shaped probabilities when known |
+| `voice.mjs`                                                                      | spoken controller driver: spawns the Fish voice client, routes EN/RU asks, steers or runs one live session (`createLiveSession`), answers the confirmation mailbox and writes `voice-status.json` for the Desk                                                   |
+| `confirm-channel.mjs`                                                            | on-disk confirmation mailbox: `pending-confirm.json` / `answer-confirm.json` in a 0700 directory (files 0600), atomic writes, tolerant reads, `pollAnswer`, answer validation                                                                                    |
+| `audit.mjs`                                                                      | JSONL audit log with redaction, file modes and size rotation                                                                                                                                                                                                     |
+| `harness.mjs`                                                                    | trace schema and validation, virtual clock, stub controller, mock executor, fixture transport, replay scoring, bench                                                                                                                                             |
+| `vision-transport.mjs`                                                           | System One and vision-chat transports for the vision arm (image data URI path)                                                                                                                                                                                   |
+| `perception/perception.mjs`, `perception/ocr.swift`, `perception/ocr-helper.mjs` | Vision OCR helper wrapper (single image, warm `--batch` and framed request protocol, resident runner), and `buildState` compaction from AX nodes and OCR lines                                                                                                   |
+| `adapters.mjs`, `adapters/*.swift`                                               | live capture, accessibility tree and input helpers compiled with `swiftc`, adapters, the gated live sender and `perceiveLive`                                                                                                                                    |
+| `cli.mjs`                                                                        | one CLI entry: `perceive`, `decide`, `replay`, `run`, `confirm`, `voice`, `bench`, `status`, `config check`, `probe`                                                                                                                                             |
+| `status.mjs`                                                                     | `buildControllerStatus` snapshot over the effective config, provider key presence, runs dir counts, helper availability and the confirm mailbox pending state                                                                                                    |
+| `fixtures/`, `perception/fixtures/`                                              | traces, synthetic images and screens with manifests                                                                                                                                                                                                              |
+| `test/`                                                                          | node:test suites; `node --test packages/contrib/controller/test/*.test.mjs`                                                                                                                                                                                      |
+| `DESIGN.md`                                                                      | full design contract, measured facts, latency budget, open items                                                                                                                                                                                                 |
 
 ## Exports
 
@@ -39,9 +40,11 @@ a pi extension.
   `deriveAppName`, `deriveFocusTitle`, `buildGatewayState`, `buildQuestions`,
   `buildTextQuestion`, `extractTypedText`, `composeChord`, `pointCellToPixels`,
   `resolveScreenSize`, `resolveScrollPulse`, `listWindowTitles`, `stateHash`,
-  `normalizeProbabilities`, `KEY_MODIFIERS`, `KEY_OPTIONS`, `SCROLL_PULSES`,
-  `POINT_COLUMNS`, `POINT_ROWS`, `DEFAULT_SCREEN`, `DEFAULT_THRESHOLDS`,
-  `DEFAULT_SAFETY`, `OUTCOMES`, `INTERACTIVE_TIMEOUT_MS`, `ASSET_NAME`.
+  `normalizeProbabilities`, `normalizeOwnerNotes`, `composeGoalWithGuidance`,
+  `GUIDANCE_MAX_NOTES`, `GUIDANCE_MAX_CHARS`, `OWNER_GUIDANCE_LABEL`,
+  `KEY_MODIFIERS`, `KEY_OPTIONS`, `SCROLL_PULSES`, `POINT_COLUMNS`, `POINT_ROWS`,
+  `DEFAULT_SCREEN`, `DEFAULT_THRESHOLDS`, `DEFAULT_SAFETY`, `OUTCOMES`,
+  `INTERACTIVE_TIMEOUT_MS`, `ASSET_NAME`.
 - `config.mjs`: `loadConfig`, `validateConfig`, `applyEnvOverrides`, `defaultConfig`,
   `compileSafety`, `defaultConfigPath`, `resolveConfigPath`, `resolveAuditDir`,
   `resolveConfirmStateDir`, `braidRoot`, `DEFAULT_CONFIRM`.
@@ -56,8 +59,19 @@ a pi extension.
   `redactText`, `AUDIT_ENTRY_TYPES`, `DEFAULT_AUDIT_MAX_BYTES`.
 - `loop.mjs`: `createControllerLoop`, `LOOP_STATUSES`, `TERMINAL_STATUSES`,
   `DEFAULT_LOOP_LIMITS`, `DEFAULT_CONFIRMATION_TTL_MS`. `createControllerLoop` takes
-  `runId` and an optional `confirmationChannel: { dir, pollMs, clock, signal,
-keepAlive, onAwaiting }` (off by default).
+  `runId`, an optional `guidance` string or array and an optional
+  `confirmationChannel: { dir, pollMs, clock, signal, keepAlive, onAwaiting }` (off by
+  default); the loop returns `steer(text)` (bounded latest five notes of 200 chars,
+  audited as `type: "guidance"`, passed to `decide` as `ownerNotes` and the gateway goal
+  text as an `Owner guidance:` line only when present) and `abort(reason)` (stops a
+  running or awaiting run as `stopped_by_owner` and clears the mailbox).
+- `voice.mjs`: `createVoiceDriver`, `createLiveSession`, `runVoiceDriver`, `prepareVoice`,
+  `buildVoicePlan`, `routeUtterance`, `classifyGoal`, `describePending`,
+  `describeProposal`, `formatStatusText`, `sessionSettledSpeech`, `confirmRefusalText`,
+  `writeVoiceStatus`, `readVoiceStatus`, `normalizeVoiceStatus`, `resolveFishKey`,
+  `resolveVoiceDir`, `resolveVoiceStateDir`, `resolveVoiceRunsDir`,
+  `defaultVoiceClientPath`, `defaultSpawnVoiceChild`, `VOICE_STATUS_FILE`,
+  `VOICE_DRIVER_LOG`, `HELP_TEXT`, `STATUS_TEXT_MAX`.
 - `harness.mjs`: `replayTrace`, `validateTrace`, `parseTraceJsonl`, `traceToJsonl`,
   `readTrace`, `writeTrace`, `createFixtureTransport`, `createMockExecutor`,
   `stubController`, `benchmarkReplay`, `buildSyntheticTrace`, `buildPassingTrace`,
@@ -151,6 +165,8 @@ node packages/contrib/controller/cli.mjs run --goal "Открой настрой
 node packages/contrib/controller/cli.mjs run --goal "Отправь Ане в Telegram, что я опоздаю на десять минут" --trace packages/contrib/controller/fixtures/risky-confirm.jsonl --wait-confirm --state-dir /tmp/jev-confirm --runs-dir /tmp/jev-runs --json
 node packages/contrib/controller/cli.mjs confirm confirm-e9c79b18e3daf111 --ok --state-dir /tmp/jev-confirm --json
 node packages/contrib/controller/cli.mjs run --live --goal "turn on dark mode" --text "search query"
+node packages/contrib/controller/cli.mjs voice --dry-run --json
+node packages/contrib/controller/cli.mjs voice --enable --voice-dir ~/.pi/agent/braid/voice --runs-dir ~/.pi/agent/braid/controller/runs --state-dir ~/.pi/agent/braid/controller
 node packages/contrib/controller/cli.mjs executor plan --decision-json '{"outcome":"act","action":"click_element","target":"e1"}'
 node packages/contrib/controller/cli.mjs bench 10000
 node packages/contrib/controller/cli.mjs status --json
@@ -182,7 +198,19 @@ helpers, the routed decision client and the live sender; `--text <text>` passes 
 explicit `typedText` override ahead of goal or guidance extraction; it refuses `live_disabled`
 unless the config or `--enable` opts in, then refuses with the helper preflight code
 before the loop or any request starts. `run` exits 0 for every loop status and 1 for
-a live refusal. `live status` prints helper
+a live refusal. `voice --dry-run [--json]` validates the config, resolves the voice
+client path, voice/state/runs directories and key presence (boolean only, never the key)
+and prints the plan without spawning a child or touching the network, exiting 0 even
+without a key. `voice --enable` (or `live.enabled` in the config) starts the driver: it
+spawns the Fish voice client, routes spoken asks (stop, pause, resume, status, help,
+yes/no confirmations, new goal/play, or steering guidance), runs at most one live
+controller session over the same boundaries as `run --live`, writes
+`<state-dir>/voice-status.json` atomically (exact Desk shape `{running, listening, pid,
+startedAt, updatedAt, lastAsk, lastReply, activeSession: {goal, steps, startedAt} |
+null, pendingConfirmId}`, text clipped to 200 chars, file 0600) and logs driver events to
+`<voice-dir>/voice-driver.log`; it refuses `live_disabled` and `missing_fish_api_key`
+before spawning any child (exit 1). `--no-keep` closes a game-kind session target after
+a stop; the default leaves launched windows open. `live status` prints helper
 availability and permission booleans from preflight checks only; `live transform`
 runs the capture helper in file mode; `live capture`, `live ax`, `live send` and
 `perceive --live` refuse `live_disabled` unless the config or `--enable` opts in
@@ -223,7 +251,10 @@ provider pin, `JEV_CONTROLLER_LIVE_ENABLED` and `JEV_CONTROLLER_LOOP_MAX_STEPS`.
 node --test packages/contrib/controller/test/*.test.mjs
 ```
 
-The suites cover the controller gates and safety floor, the executor intents, floor,
+The suites cover the voice driver (EN/RU router table, loop steering and abort, the
+Desk status shape and atomic mode, a fake voice child over the parent IPC, confirmation
+mailbox yes/no and expiry, session switching and shutdown, CLI dry run and planted
+tamper controls), the controller gates and safety floor, the executor intents, floor,
 confirmations, ledger, effect verification and audit log, harness determinism and
 scoring, vision transports and fixtures, perception OCR (single, batch and the resident
 helper protocol: shared spawn, id correlation, split lines, respawn, error path,

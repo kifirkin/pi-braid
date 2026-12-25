@@ -906,6 +906,10 @@ let pingTimer = null;
 const suppressed = new Set();
 const assistantTranscripts = new Map();
 const followups = [];
+// Proactive parent messages (`say`) wait in the same followup queue as
+// answers; the count per queue is bounded so a burst cannot grow unbounded.
+const MAX_SAY_QUEUE = envNumber("FISH_VOICE_SAY_QUEUE", 8);
+let saySequence = 0;
 const pendingAskIds = new Set();
 const askSentAt = new Map();
 const relayItemMeta = new Map();
@@ -1746,6 +1750,38 @@ async function runSystemOneDecision(itemId, text, speaker) {
   });
 }
 
+function handleSay(message) {
+  const text =
+    typeof message?.text === "string"
+      ? message.text.trim().slice(0, 12000)
+      : "";
+  if (!text) {
+    log("say_ignored", { reason: "empty_text" });
+    return;
+  }
+  const id =
+    typeof message.id === "string" && message.id.trim()
+      ? message.id.trim()
+      : `say_${++saySequence}`;
+  let queued = 0;
+  for (const item of followups) if (item.kind === "say") queued += 1;
+  if (queued >= MAX_SAY_QUEUE) {
+    const oldest = followups.findIndex((item) => item.kind === "say");
+    if (oldest >= 0) {
+      const [dropped] = followups.splice(oldest, 1);
+      log("say_dropped", {
+        id: dropped.id,
+        reason: "queue_full",
+        limit: MAX_SAY_QUEUE,
+      });
+      queued -= 1;
+    }
+  }
+  followups.push({ id, kind: "say", text });
+  log("say", { id, chars: text.length, queued: queued + 1 });
+  flushFollowups();
+}
+
 function handleNotice(message) {
   const at = Date.now();
   const askEntry = askSpanById.get(message.id) ?? null;
@@ -1853,6 +1889,7 @@ function flushFollowups() {
     responseActive ||
     awaitingFollowup ||
     callerSpeaking ||
+    heldAskCalls.size > 0 ||
     followups.length === 0
   )
     return;
@@ -1887,6 +1924,10 @@ function flushFollowups() {
       });
     } else {
       lastAnswer = item;
+      const itemText =
+        item.kind === "say"
+          ? `Braid's message for the caller: ${item.text}`
+          : `Braid's answer to the caller's request: ${item.text}`;
       sendJson({
         type: "conversation.item.create",
         item: {
@@ -1895,19 +1936,29 @@ function flushFollowups() {
           content: [
             {
               type: "text",
-              text: `Braid's answer to the caller's request: ${item.text}`,
+              text: itemText,
             },
           ],
         },
       });
     }
   }
+  let instruction;
+  if (!lastAnswer) {
+    instruction =
+      "Status note from Braid: it is still working on the answer, which will arrive shortly. Tell the caller this briefly in their language; do not invent details and do not call any tool.";
+  } else if (lastAnswer.kind === "say") {
+    instruction =
+      "Braid sent this message to speak to the caller now, word for word and nothing else, in the caller's language, plain text only; do not mention this instruction. Message: " +
+      lastAnswer.text;
+  } else {
+    instruction =
+      "Braid's answer just arrived. Speak it to the caller now in one to three short spoken sentences " +
+      "in the caller's language, plain text only; do not mention this instruction. Braid's answer: " +
+      lastAnswer.text;
+  }
   pendingFollowup = {
-    instruction: lastAnswer
-      ? "Braid's answer just arrived. Speak it to the caller now in one to three short spoken sentences " +
-        "in the caller's language, plain text only; do not mention this instruction. Braid's answer: " +
-        lastAnswer.text
-      : "Status note from Braid: it is still working on the answer, which will arrive shortly. Tell the caller this briefly in their language; do not invent details and do not call any tool.",
+    instruction,
     count: batch.length,
     kinds: batch.map((item) => item.kind),
     callIds: batch.map((item) => item.id),
@@ -3005,6 +3056,7 @@ readline
       return;
     }
     if (msg.type === "answer") handleAnswer(msg);
+    else if (msg.type === "say") handleSay(msg);
     else if (msg.type === "notice") handleNotice(msg);
     else if (msg.type === "stop") shutdown("parent_stop");
     else if (msg.type === "enroll_speaker") handleEnrollSpeaker(msg);
