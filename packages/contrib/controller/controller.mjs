@@ -99,6 +99,51 @@ function isObject(v) {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
+const OPEN_APP_VERBS = [
+  "bring\\s+up",
+  "switch\\s+to",
+  "open",
+  "launch",
+  "start",
+  "открой",
+  "открыть",
+  "запусти",
+  "запустить",
+  "переключись\\s+на",
+  "покажи",
+];
+
+const OPEN_APP_VERB_PATTERN = new RegExp(
+  `(?:^|[\\s,;:!?.])(?:${OPEN_APP_VERBS.join("|")})\\s+`,
+  "iu",
+);
+
+const APP_NAME_QUOTES = /^["'«»“”‘’]+|["'«»“”‘’]+$/gu;
+
+function cleanAppName(raw) {
+  let name = String(raw ?? "").trim();
+  name = name.split(/\s+(?:and|и)\s+/iu)[0].trim();
+  name = name.replace(APP_NAME_QUOTES, "").trim();
+  name = name.replace(/^(?:the|приложение)\s+/iu, "").trim();
+  name = name.replace(APP_NAME_QUOTES, "").trim();
+  name = name.replace(/[.,;:!?]+$/u, "").trim();
+  if (!name) return null;
+  if (/^(?:app|application|приложение)$/iu.test(name)) return null;
+  return name;
+}
+
+/** Derive the application name for an open_app decision from the goal text:
+ *  English open/launch/start/switch to/bring up <name>, Russian
+ *  открой/открыть/запусти/запустить/переключись на/покажи <name>. Returns null
+ *  when the goal names no application. */
+export function deriveAppName(goal) {
+  const text = String(goal ?? "").trim();
+  if (!text) return null;
+  const match = OPEN_APP_VERB_PATTERN.exec(text);
+  if (!match) return null;
+  return cleanAppName(text.slice(match.index + match[0].length));
+}
+
 /** Stable fingerprint of a frame state, used to drop answers that belong to a
  *  different screen. */
 export function stateHash(state) {
@@ -231,8 +276,9 @@ export function normalizeProbabilities(value) {
  * inside the routing closure and failover results carry provider and attempts.
  * A caller-supplied callGateway gets the direct single-endpoint shape; the key
  * resolves once from the environment or ~/.zshenv and never leaves this
- * closure. The interactive timeout defaults to the 600 ms budget: a slow tail
- * becomes re-perceive or escalate instead of a long stall.
+ * closure. The timeout precedence is explicit `timeoutMs`, then the
+ * provider's own `timeoutMs`, then `defaultTimeoutMs` (the config interactive
+ * budget), then DEFAULT_TIMEOUT_MS.
  */
 export function createLiveTransport({
   callGateway,
@@ -240,7 +286,8 @@ export function createLiveTransport({
   provider: providerPin,
   url = DEFAULT_URL,
   model = DEFAULT_MODEL,
-  timeoutMs = INTERACTIVE_TIMEOUT_MS,
+  timeoutMs,
+  defaultTimeoutMs = INTERACTIVE_TIMEOUT_MS,
   env = process.env,
   zshenvText,
   fetchImpl,
@@ -277,7 +324,8 @@ export function createLiveTransport({
       return callGateway(payload, {
         url,
         key: resolved.key,
-        timeoutMs: Number(timeoutMs) || DEFAULT_TIMEOUT_MS,
+        timeoutMs:
+          Number(timeoutMs) || Number(defaultTimeoutMs) || DEFAULT_TIMEOUT_MS,
         fetchImpl,
       });
     }
@@ -287,6 +335,7 @@ export function createLiveTransport({
         providers,
         provider: providerPin,
         timeoutMs: Number(timeoutMs) || undefined,
+        defaultTimeoutMs: Number(defaultTimeoutMs) || undefined,
         env,
         zshenvText,
         fetchImpl,
@@ -342,7 +391,9 @@ export function createJevController({
     const el = proposal.target
       ? elements.find((e) => e.id === proposal.target)
       : null;
-    const targetText = el ? `${el.role} ${el.label}` : proposal.target;
+    const targetText = el
+      ? `${el.role} ${el.label}`
+      : (proposal.target ?? proposal.name);
     return targetText
       ? `${proposal.action} on ${targetText}`
       : String(proposal.action);
@@ -355,6 +406,7 @@ export function createJevController({
       outcome: base.outcome,
     };
     if (base.target != null) decision.target = String(base.target);
+    if (base.name != null) decision.name = String(base.name);
     if (base.text != null) decision.text = String(base.text);
     if (base.key != null) decision.key = String(base.key);
     if (extras.signals) decision.signals = extras.signals;
@@ -538,14 +590,34 @@ export function createJevController({
       });
     }
 
-    const targetChoice = target.choice === "none" ? null : target.choice;
+    // open_app names an application from the goal, never a candidate element
+    // id: a missing derivation asks the owner instead of sending an id to the
+    // sender, and an element target the model may have picked is dropped.
+    const appName = action.choice === "open_app" ? deriveAppName(goal) : null;
+    if (action.choice === "open_app" && !appName) {
+      return emit({
+        outcome: "escalate",
+        action: "ask",
+        reason: "open_app_name_missing",
+        question:
+          "Which application should I open? The goal does not name one.",
+      });
+    }
+    const targetChoice =
+      action.choice === "open_app" || target.choice === "none"
+        ? null
+        : target.choice;
     const targetElement = targetChoice
       ? elements.find((e) => e.id === targetChoice)
       : null;
     const typedText = textOf(answers);
     const keyChord = keyOf(answers);
     const proposal = { action: action.choice };
-    if (targetChoice) proposal.target = targetChoice;
+    if (action.choice === "open_app") {
+      proposal.name = appName;
+    } else if (targetChoice) {
+      proposal.target = targetChoice;
+    }
     // A confirmed proposal has to carry everything the confirmed action needs:
     // the typed text and the key chord are part of the intent, not decoration.
     if (action.choice === "type_text" && typedText != null) {
@@ -675,11 +747,15 @@ export function createJevController({
       action: action.choice,
       reason: "model_choice",
     };
-    if (targetChoice) finalDecision.target = targetChoice;
-    if (action.choice === "type_text" && typedText != null) {
-      finalDecision.text = typedText;
+    if (action.choice === "open_app") {
+      finalDecision.name = appName;
+    } else {
+      if (targetChoice) finalDecision.target = targetChoice;
+      if (action.choice === "type_text" && typedText != null) {
+        finalDecision.text = typedText;
+      }
+      if (keyChord != null) finalDecision.key = keyChord;
     }
-    if (keyChord != null) finalDecision.key = keyChord;
     return emit(finalDecision);
   }
 

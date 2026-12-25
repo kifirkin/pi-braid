@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   ASSET_FORMATS,
@@ -114,14 +114,16 @@ test("provider presets keep agent-zero primary and venice fallback with the docu
     baseUrl: "https://llm.agent-zero.ai/v1",
     model: "jev-latest",
     keyEnv: "AGENT_ZERO_API_KEY_P0",
-    timeoutMs: 600,
+    keyEnvs: ["AGENT_ZERO_API_KEY_P0", "TYPESAFE_API_KEY"],
+    timeoutMs: 12000,
   });
   assert.deepEqual(PROVIDER_PRESETS.venice, {
     id: "venice",
     baseUrl: "https://api.venice.ai/api/v1",
     model: "jev-latest",
     keyEnv: "VENICE_API_KEY",
-    timeoutMs: 600,
+    keyEnvs: ["VENICE_API_KEY", "VENICE_API_KEY_P0", "VENICE_API_KEY_P1"],
+    timeoutMs: 12000,
   });
   assert.equal(ASSET_MIN_SHORT_SIDE, 320);
   assert.equal(ASSET_MAX_BYTES, 2 * 1024 * 1024);
@@ -425,6 +427,189 @@ test("keys resolve from the environment first, then ~/.zshenv, per provider", ()
   assert.equal(none.key, null);
 });
 
+test("provider keyEnvs lists resolve alternate names in order from env then zshenv", () => {
+  const venice = PROVIDER_PRESETS.venice;
+  const envHit = resolveProviderKey(venice, {
+    env: { VENICE_API_KEY_P0: "p0-secret" },
+    zshenvText: "",
+  });
+  assert.deepEqual(envHit, {
+    key: "p0-secret",
+    source: "VENICE_API_KEY_P0",
+    from: "env",
+  });
+  const zshenvHit = resolveProviderKey(venice, {
+    env: {},
+    zshenvText: 'export VENICE_API_KEY_P1="p1-secret"\n',
+  });
+  assert.deepEqual(zshenvHit, {
+    key: "p1-secret",
+    source: "VENICE_API_KEY_P1",
+    from: "zshenv",
+  });
+  const agentZero = resolveProviderKey(PROVIDER_PRESETS["agent-zero"], {
+    env: { TYPESAFE_API_KEY: "ts-secret" },
+    zshenvText: "",
+  });
+  assert.equal(agentZero.source, "TYPESAFE_API_KEY");
+  const first = resolveProviderKey(venice, {
+    env: { VENICE_API_KEY: "v-secret", VENICE_API_KEY_P0: "p0-secret" },
+    zshenvText: "",
+  });
+  assert.equal(first.source, "VENICE_API_KEY");
+});
+
+test("decide resolves a provider through its keyEnvs list when the legacy name is absent", async () => {
+  const calls = [];
+  const result = await decide(
+    { state: STATE, questions: QUESTIONS },
+    {
+      env: { VENICE_API_KEY_P0: "venice-p0-secret" },
+      zshenvText: "",
+      fetchImpl: okFetch(calls),
+    },
+  );
+  assert.equal(result.provider, "venice");
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /api\.venice\.ai\/api\/v1\/decisions$/);
+  assert.equal(calls[0].init.headers.Authorization, "Bearer venice-p0-secret");
+  assert.equal(JSON.stringify(result).includes("venice-p0-secret"), false);
+
+  const fileCalls = [];
+  const fromFile = await decide(
+    { state: STATE, questions: QUESTIONS },
+    {
+      env: {},
+      zshenvText: 'export VENICE_API_KEY_P1="venice-p1-secret"\n',
+      fetchImpl: okFetch(fileCalls),
+    },
+  );
+  assert.equal(fromFile.provider, "venice");
+  assert.equal(
+    fileCalls[0].init.headers.Authorization,
+    "Bearer venice-p1-secret",
+  );
+});
+
+test("decide applies each provider timeoutMs and falls over at its own boundary", async () => {
+  const calls = [];
+  const fetchImpl = (url, init) => {
+    calls.push({ url, signal: init.signal });
+    if (url.includes("slow")) {
+      return new Promise((_, reject) => {
+        init.signal.addEventListener("abort", () => {
+          const err = new Error("aborted");
+          err.name = "TimeoutError";
+          reject(err);
+        });
+      });
+    }
+    return Promise.resolve(
+      responseJson({
+        model: "jev-latest",
+        answers: ANSWERS,
+        usage: { input_tokens: 900, output_tokens: 0 },
+      }),
+    );
+  };
+  const started = performance.now();
+  const result = await decide(
+    { state: STATE, questions: QUESTIONS },
+    {
+      providers: [
+        {
+          id: "slow",
+          endpoint: "https://slow.test/decisions",
+          model: "m",
+          key: "slow-key",
+          timeoutMs: 30,
+        },
+        {
+          id: "fast",
+          endpoint: "https://fast.test/decisions",
+          model: "m",
+          key: "fast-key",
+          timeoutMs: 5000,
+        },
+      ],
+      defaultTimeoutMs: 5000,
+      env: {},
+      zshenvText: "",
+      fetchImpl,
+    },
+  );
+  const elapsed = performance.now() - started;
+  assert.equal(result.provider, "fast");
+  assert.equal(result.attempts.length, 2);
+  assert.equal(result.attempts[0].provider, "slow");
+  assert.match(result.attempts[0].error, /timed out after/);
+  assert.equal(result.attempts[1].status, 200);
+  assert.equal(calls.length, 2);
+  assert.ok(elapsed >= 15 && elapsed < 400, `elapsed ${elapsed} ms`);
+});
+
+test("an explicit timeout overrides provider timeout and defaultTimeoutMs backs a provider without one", async () => {
+  const hangingFetch = (url, init) =>
+    new Promise((_, reject) => {
+      init.signal.addEventListener("abort", () => {
+        const err = new Error("aborted");
+        err.name = "TimeoutError";
+        reject(err);
+      });
+    });
+
+  const explicitStarted = performance.now();
+  await assert.rejects(
+    () =>
+      decide(
+        { state: STATE, questions: QUESTIONS },
+        {
+          providers: [
+            {
+              id: "p",
+              endpoint: "https://p.test/decisions",
+              model: "m",
+              key: "k",
+              timeoutMs: 5000,
+            },
+          ],
+          timeoutMs: 25,
+          env: {},
+          zshenvText: "",
+          fetchImpl: hangingFetch,
+        },
+      ),
+    /timed out after/,
+  );
+  const explicitElapsed = performance.now() - explicitStarted;
+  assert.ok(explicitElapsed >= 15 && explicitElapsed < 1000);
+
+  const fallbackStarted = performance.now();
+  await assert.rejects(
+    () =>
+      decide(
+        { state: STATE, questions: QUESTIONS },
+        {
+          providers: [
+            {
+              id: "p2",
+              endpoint: "https://p2.test/decisions",
+              model: "m",
+              key: "k",
+            },
+          ],
+          defaultTimeoutMs: 25,
+          env: {},
+          zshenvText: "",
+          fetchImpl: hangingFetch,
+        },
+      ),
+    /timed out after/,
+  );
+  const fallbackElapsed = performance.now() - fallbackStarted;
+  assert.ok(fallbackElapsed >= 15 && fallbackElapsed < 1000);
+});
+
 test("decide attaches an image as an assets entry and sends no images array", async () => {
   const calls = [];
   const fetchImpl = async (url, init) => {
@@ -461,6 +646,41 @@ test("decide attaches an image as an assets entry and sends no images array", as
   assert.equal(result.model, "jev-1-16-0");
   assert.equal(result.latencyMs >= 0, true);
   assert.equal(JSON.stringify(result).includes("az-secret-test"), false);
+});
+
+test("planted tamper: dropping the keyEnvs list branch reddens the venice key-list resolution check", async (t) => {
+  const source = readFileSync(
+    join(CONTROLLER_DIR, "decision-client.mjs"),
+    "utf8",
+  );
+  const listBranch = `  if (Array.isArray(provider?.keyEnvs)) return keyNamesOf(provider.keyEnvs);`;
+  assert.ok(source.includes(listBranch), "keyEnvs branch text must exist");
+  const venice = {
+    id: "venice",
+    keyEnv: "VENICE_API_KEY",
+    keyEnvs: ["VENICE_API_KEY", "VENICE_API_KEY_P0", "VENICE_API_KEY_P1"],
+  };
+  const predicate = (mod) =>
+    mod.resolveProviderKey(venice, {
+      env: { VENICE_API_KEY_P0: "p0-secret" },
+      zshenvText: "",
+    }).key === "p0-secret";
+  const dir = mkdtempSync(join(tmpdir(), "jev-decision-tamper-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const baselinePath = join(dir, "decision-client-baseline.mjs");
+  writeFileSync(baselinePath, source);
+  const baseline = await import(pathToFileURL(baselinePath).href);
+  assert.equal(predicate(baseline), true);
+  const mutantPath = join(dir, "decision-client-mutant.mjs");
+  writeFileSync(
+    mutantPath,
+    source.replace(
+      listBranch,
+      "  if (false) return keyNamesOf(provider.keyEnvs);",
+    ),
+  );
+  const mutant = await import(pathToFileURL(mutantPath).href);
+  assert.equal(predicate(mutant), false);
 });
 
 test("an invalid asset refuses before any gateway call", async () => {

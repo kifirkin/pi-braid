@@ -54,8 +54,8 @@ export const DEFAULT_ASSETS = {
 
 export const DEFAULT_LIVE = {
   enabled: false,
-  captureMaxEdge: 1280,
-  jpegQuality: 80,
+  captureMaxEdge: 640,
+  jpegQuality: 60,
   axMaxDepth: 8,
   axMaxNodes: 200,
   ocrFallbackBelow: 5,
@@ -86,6 +86,7 @@ export function defaultConfig() {
     caps: { ...DEFAULT_CAPS },
     providers: DEFAULT_PROVIDERS.map((p) => ({
       ...p,
+      keyEnvs: Array.isArray(p.keyEnvs) ? [...p.keyEnvs] : p.keyEnvs,
       timeoutMs: p.timeoutMs ?? INTERACTIVE_TIMEOUT_MS,
     })),
     timeouts: {
@@ -143,6 +144,12 @@ export function resolveConfigPath({ env = process.env, configPath } = {}) {
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function cloneProvider(provider) {
+  const copy = { ...provider };
+  if (Array.isArray(provider?.keyEnvs)) copy.keyEnvs = [...provider.keyEnvs];
+  return copy;
 }
 
 function fail(path, message) {
@@ -256,7 +263,14 @@ function validateProviders(user, path, warnings) {
   user.forEach((provider, i) => {
     const at = `${path}[${i}]`;
     expectObject(provider, at);
-    const allowed = new Set(["id", "baseUrl", "model", "keyEnv", "timeoutMs"]);
+    const allowed = new Set([
+      "id",
+      "baseUrl",
+      "model",
+      "keyEnv",
+      "keyEnvs",
+      "timeoutMs",
+    ]);
     for (const key of Object.keys(provider)) {
       if (!allowed.has(key)) {
         warnings.push(`unknown config key "${at}.${key}" ignored`);
@@ -268,7 +282,16 @@ function validateProviders(user, path, warnings) {
     ids.add(provider.id);
     validateProviderUrl(provider.baseUrl, `${at}.baseUrl`);
     expectString(provider.model, `${at}.model`);
-    expectString(provider.keyEnv, `${at}.keyEnv`);
+    if (provider.keyEnvs !== undefined) {
+      expectStringArray(provider.keyEnvs, `${at}.keyEnvs`);
+    }
+    const keyEnv =
+      provider.keyEnv !== undefined
+        ? provider.keyEnv
+        : Array.isArray(provider.keyEnvs)
+          ? provider.keyEnvs[0]
+          : undefined;
+    expectString(keyEnv, `${at}.keyEnv`);
     if (provider.timeoutMs !== undefined) {
       expectFiniteNumber(provider.timeoutMs, `${at}.timeoutMs`, { min: 1 });
     }
@@ -451,11 +474,25 @@ function validateSection(name, user, base, path, warnings, validators) {
   const validator = validators[name];
   validator(user, path, warnings);
   if (name === "providers") {
-    const allowed = ["id", "baseUrl", "model", "keyEnv", "timeoutMs"];
+    const allowed = [
+      "id",
+      "baseUrl",
+      "model",
+      "keyEnv",
+      "keyEnvs",
+      "timeoutMs",
+    ];
     return user.map((provider) => {
       const clean = {};
       for (const key of allowed) {
-        if (provider[key] !== undefined) clean[key] = provider[key];
+        if (provider[key] !== undefined) {
+          clean[key] =
+            key === "keyEnvs" ? [...provider.keyEnvs] : provider[key];
+        }
+      }
+      // keyEnv stays the first name of keyEnvs for compatibility and status.
+      if (Array.isArray(clean.keyEnvs) && clean.keyEnvs.length) {
+        clean.keyEnv = clean.keyEnvs[0];
       }
       return clean;
     });
@@ -477,7 +514,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
       forbiddenTextPatterns: [...base.safety.forbiddenTextPatterns],
     },
     caps: { ...base.caps },
-    providers: base.providers.map((p) => ({ ...p })),
+    providers: base.providers.map(cloneProvider),
     timeouts: { ...base.timeouts },
     ocr: { ...base.ocr, languages: [...base.ocr.languages] },
     harness: { stageDefaults: { ...base.harness.stageDefaults } },
@@ -560,7 +597,7 @@ export function applyEnvOverrides(config, { env = process.env } = {}) {
     thresholds: { ...config.thresholds },
     timeouts: { ...config.timeouts },
     ocr: { ...config.ocr, languages: [...config.ocr.languages] },
-    providers: config.providers.map((p) => ({ ...p })),
+    providers: config.providers.map(cloneProvider),
     loop: { ...config.loop },
     confirm: { ...config.confirm },
     live: { ...config.live },

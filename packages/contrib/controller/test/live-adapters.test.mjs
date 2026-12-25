@@ -217,7 +217,53 @@ test("createCaptureAdapter transforms with injected run and verifies the file", 
     assert.ok(run.calls[0].args.includes("--max-edge"));
     assert.equal(
       run.calls[0].args[run.calls[0].args.indexOf("--max-edge") + 1],
-      "1280",
+      "640",
+    );
+    assert.equal(
+      run.calls[0].args[run.calls[0].args.indexOf("--jpeg-quality") + 1],
+      "60",
+    );
+  });
+});
+
+test("live capture defaults are 640/60 and CLI and config overrides still win", () => {
+  withTempDir((dir) => {
+    const runTransform = (args, env) => {
+      const outPath = join(dir, "out.jpg");
+      const bytes = Buffer.from("fake-jpeg-bytes");
+      const run = makeRun(({ tool, args: helperArgs }) => {
+        assert.equal(tool, "capture");
+        writeFileSync(outPath, bytes);
+        return okJson(captureJson(outPath, bytes, { mode: "file" }));
+      });
+      const result = runLive(
+        ["transform", "--input", DENSE_FIXTURE, "--out", outPath, ...args],
+        { env, log: () => {}, run },
+      );
+      assert.equal(result.mode, "file");
+      const recorded = run.calls[0].args;
+      return {
+        maxEdge: recorded[recorded.indexOf("--max-edge") + 1],
+        jpegQuality: recorded[recorded.indexOf("--jpeg-quality") + 1],
+      };
+    };
+    const baseEnv = { BRAID_HOME: dir, HOME: dir };
+    assert.deepEqual(runTransform([], baseEnv), {
+      maxEdge: "640",
+      jpegQuality: "60",
+    });
+    assert.deepEqual(
+      runTransform(["--max-edge", "960", "--jpeg-quality", "55"], baseEnv),
+      { maxEdge: "960", jpegQuality: "55" },
+    );
+    const configured = join(dir, "configured.json");
+    writeFileSync(
+      configured,
+      JSON.stringify({ live: { captureMaxEdge: 800, jpegQuality: 70 } }),
+    );
+    assert.deepEqual(
+      runTransform([], { ...baseEnv, JEV_CONTROLLER_CONFIG: configured }),
+      { maxEdge: "800", jpegQuality: "70" },
     );
   });
 });
@@ -729,8 +775,8 @@ test("live config defaults, env override and strict validation", () => {
   const config = defaultConfig();
   assert.deepEqual(config.live, {
     enabled: false,
-    captureMaxEdge: 1280,
-    jpegQuality: 80,
+    captureMaxEdge: 640,
+    jpegQuality: 60,
     axMaxDepth: 8,
     axMaxNodes: 200,
     ocrFallbackBelow: 5,

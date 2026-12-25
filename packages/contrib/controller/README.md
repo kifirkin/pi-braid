@@ -36,9 +36,9 @@ a pi extension.
   `DEFAULT_MODEL`, `INTERACTIVE_TIMEOUT_MS`, `SHADOW_TIMEOUT_MS`, `ASSET_MAX_BYTES`,
   `ASSET_MIN_SHORT_SIDE`.
 - `controller.mjs`: `createJevController`, `createLiveTransport`,
-  `buildGatewayState`, `buildQuestions`, `stateHash`, `normalizeProbabilities`,
-  `DEFAULT_THRESHOLDS`, `DEFAULT_SAFETY`, `OUTCOMES`, `INTERACTIVE_TIMEOUT_MS`,
-  `ASSET_NAME`.
+  `deriveAppName`, `buildGatewayState`, `buildQuestions`, `stateHash`,
+  `normalizeProbabilities`, `DEFAULT_THRESHOLDS`, `DEFAULT_SAFETY`, `OUTCOMES`,
+  `INTERACTIVE_TIMEOUT_MS`, `ASSET_NAME`.
 - `config.mjs`: `loadConfig`, `validateConfig`, `applyEnvOverrides`, `defaultConfig`,
   `compileSafety`, `defaultConfigPath`, `resolveConfigPath`, `resolveAuditDir`,
   `resolveConfirmStateDir`, `braidRoot`, `DEFAULT_CONFIRM`.
@@ -75,13 +75,20 @@ keepAlive, onAwaiting }` (off by default).
 ## Provider routing and image assets
 
 `decide()` tries `providers` in order. Defaults are agent-zero primary
-(`https://llm.agent-zero.ai/v1`, model `jev-latest`, key `AGENT_ZERO_API_KEY_P0`)
-then venice fallback (`https://api.venice.ai/api/v1`, models `jev-latest`,
-`jev-1-16-0`, `clef-api`, key `VENICE_API_KEY`). It falls over on transport errors,
-timeouts, HTTP 429/5xx and non-JSON replies; any other 4xx stops the chain because the
-payload itself is wrong. `provider` pins one provider and bypasses failover. Results
-carry `provider`, `model`, `latencyMs`, `usage`, `answers` and `attempts`; keys are
-resolved from the environment then `$HOME/.zshenv` and never printed, logged or stored.
+(`https://llm.agent-zero.ai/v1`, model `jev-latest`, key envs
+`AGENT_ZERO_API_KEY_P0`, `TYPESAFE_API_KEY`) then venice fallback
+(`https://api.venice.ai/api/v1`, models `jev-latest`, `jev-1-16-0`, `clef-api`, key
+envs `VENICE_API_KEY`, `VENICE_API_KEY_P0`, `VENICE_API_KEY_P1`); `keyEnv` keeps
+the first name for compatibility and status display. It falls over on transport
+errors, timeouts, HTTP 429/5xx and non-JSON replies; any other 4xx stops the chain
+because the payload itself is wrong. `provider` pins one provider and bypasses
+failover. Per-provider timeout precedence is explicit caller timeout
+(`--timeout-ms`), then the provider's own `timeoutMs`, then the mode default
+(`timeouts.interactiveMs` for `decide --live`/`run --live`, `timeouts.shadowMs` for
+`probe --live`), then `DEFAULT_TIMEOUT_MS`; defaults are 12000 ms interactive and
+20000 ms shadow. Results carry `provider`, `model`, `latencyMs`, `usage`, `answers`
+and `attempts`; keys are resolved from the environment then `$HOME/.zshenv` and
+never printed, logged or stored.
 
 An attached image travels as an entry in the request `assets` map
 (`{ name: { data_base64, format } }`), never as an `images` array (both gateways
@@ -114,8 +121,9 @@ node packages/contrib/controller/cli.mjs live status
 node packages/contrib/controller/cli.mjs live transform --input packages/contrib/controller/perception/fixtures/dense-1280x800.png --out /tmp/frame.jpg
 ```
 
-`decide` without `--live` prints the dry-run request preview and spends no network
-call; `--live` sends one routed decision over at most two gateway calls. `probe`
+`decide` without `--live` prints the dry-run request preview (including
+`open_app_name`, the goal-derived name an `open_app` decision would carry) and
+spends no network call; `--live` sends one routed decision over at most two gateway calls. `probe`
 without `--live` prints the plan; `probe --live` runs one text decision and one
 640x400 asset decision with the budget of four gateway calls total, falling over per
 leg and recording any failure. `probe --vision` keeps the legacy vision-probe legs
@@ -151,13 +159,18 @@ The effective config is `<braid home>/controller/config.json` (default
 `~/.pi/agent/braid/controller/config.json`, `BRAID_HOME` relocates it,
 `JEV_CONTROLLER_CONFIG` overrides the path). `config.example.json` mirrors the
 defaults: thresholds, safety forbidden words including Cyrillic `Удалить`,
-`Отправить`, `Оплатить`, `Установить`, `Стереть`, caps, providers, timeouts, OCR
-languages, mode and `persistent` (default `false`; resident helper across calls when true), harness stage defaults, asset guards, and the executor section
-(`enabled`, `confirmationTtlMs`, `auditDir`, `auditTypedText`, `refusalCodes`,
-`dryRunSender`), the `loop` section (`maxSteps 20`, `maxConsecutiveRefusals 2`), the `confirm` section
-(`stateDir "controller"`, resolved under the braid home), and
-the `live` section (`enabled`, `captureMaxEdge`, `jpegQuality`, `axMaxDepth`,
-`axMaxNodes`, `ocrFallbackBelow`, disabled by default). Unknown keys warn;
+`Отправить`, `Оплатить`, `Установить`, `Стереть`, caps, providers (with `keyEnv`
+and `keyEnvs` lists: agent-zero `AGENT_ZERO_API_KEY_P0`/`TYPESAFE_API_KEY`, venice
+`VENICE_API_KEY`/`VENICE_API_KEY_P0`/`VENICE_API_KEY_P1`), timeouts
+(`interactiveMs 12000`, `shadowMs 20000`), OCR languages, mode and `persistent`
+(default `false`; resident helper across calls when true), harness stage defaults,
+asset guards, and the executor section (`enabled`, `confirmationTtlMs`,
+`auditDir`, `auditTypedText`, `refusalCodes`, `dryRunSender`), the `loop` section
+(`maxSteps 20`, `maxConsecutiveRefusals 2`), the `confirm` section (`stateDir
+"controller"`, resolved under the braid home), and the `live` section (`enabled
+false`, `captureMaxEdge 640`, `jpegQuality 60`, `axMaxDepth`, `axMaxNodes`,
+`ocrFallbackBelow`, disabled by default; 640x400 is the proven capture size
+because larger captures hit the upstream token budget and return HTTP 400). Unknown keys warn;
 wrong types or out-of-range values fail naming the key path. `JEV_CONTROLLER_*`
 environment variables override thresholds, timeouts, OCR mode/languages/persistent, the
 provider pin, `JEV_CONTROLLER_LIVE_ENABLED` and `JEV_CONTROLLER_LOOP_MAX_STEPS`. See

@@ -543,6 +543,48 @@ test("helper checks report swiftc on PATH and the sha-keyed OCR cache without co
   });
 });
 
+test("status keyPresent honours provider keyEnvs lists from env and zshenv", () => {
+  withTempDir((root) => {
+    const runsDir = join(root, "runs");
+    mkdirSync(runsDir);
+    const p0Secret = "venice-p0-temp-secret";
+    const p1Secret = "venice-p1-temp-secret";
+    const fromEnv = buildControllerStatus({
+      env: { ...baseEnv(root), VENICE_API_KEY_P0: p0Secret },
+      runsDir,
+      now: 9,
+      zshenvText: "",
+      swiftcPathEnv: "",
+      ocrCacheRoot: join(root, "cache"),
+    });
+    assert.deepEqual(
+      fromEnv.controller.providers.map((p) => [p.id, p.keyPresent]),
+      [
+        ["agent-zero", false],
+        ["venice", true],
+      ],
+    );
+    assert.equal(JSON.stringify(fromEnv).includes(p0Secret), false);
+
+    const fromZshenv = buildControllerStatus({
+      env: baseEnv(root),
+      runsDir,
+      now: 9,
+      zshenvText: `export VENICE_API_KEY_P1="${p1Secret}"\n`,
+      swiftcPathEnv: "",
+      ocrCacheRoot: join(root, "cache"),
+    });
+    assert.deepEqual(
+      fromZshenv.controller.providers.map((p) => [p.id, p.keyPresent]),
+      [
+        ["agent-zero", false],
+        ["venice", true],
+      ],
+    );
+    assert.equal(JSON.stringify(fromZshenv).includes(p1Secret), false);
+  });
+});
+
 test("cli status --json exits 0 and prints a parsable snapshot; human table exits 0", () => {
   withTempDir((root) => {
     const runsDir = join(root, "runs");

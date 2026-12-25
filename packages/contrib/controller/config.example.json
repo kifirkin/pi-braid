@@ -38,19 +38,21 @@
       "baseUrl": "https://llm.agent-zero.ai/v1",
       "model": "jev-latest",
       "keyEnv": "AGENT_ZERO_API_KEY_P0",
-      "timeoutMs": 600
+      "keyEnvs": ["AGENT_ZERO_API_KEY_P0", "TYPESAFE_API_KEY"],
+      "timeoutMs": 12000
     },
     {
       "id": "venice",
       "baseUrl": "https://api.venice.ai/api/v1",
       "model": "jev-latest",
       "keyEnv": "VENICE_API_KEY",
-      "timeoutMs": 600
+      "keyEnvs": ["VENICE_API_KEY", "VENICE_API_KEY_P0", "VENICE_API_KEY_P1"],
+      "timeoutMs": 12000
     }
   ],
   "timeouts": {
-    "interactiveMs": 600,
-    "shadowMs": 8000
+    "interactiveMs": 12000,
+    "shadowMs": 20000
   },
   "ocr": {
     "languages": ["ru-RU", "en-US"],
@@ -101,8 +103,8 @@
   },
   "live": {
     "enabled": false,
-    "captureMaxEdge": 1280,
-    "jpegQuality": 80,
+    "captureMaxEdge": 640,
+    "jpegQuality": 60,
     "axMaxDepth": 8,
     "axMaxNodes": 200,
     "ocrFallbackBelow": 5

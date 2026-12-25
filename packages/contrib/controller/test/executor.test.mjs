@@ -6,10 +6,11 @@ import {
   rmSync,
   statSync,
   existsSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   DEFAULT_EXECUTOR,
@@ -130,6 +131,104 @@ test("plan builds a deterministic intent for every documented action kind", () =
   assert.equal(unknown.refused, true);
   assert.equal(unknown.reason, "unknown_action");
   assert.ok(unknown.intentId.startsWith("act-"));
+});
+
+test("open_app name precedence is name, then text, then a non-element target; element ids refuse", () => {
+  const planOf = (decision) =>
+    plan({ outcome: "act", action: "open_app", ...decision });
+  assert.equal(
+    planOf({ name: "Calculator", target: "e5" }).params.name,
+    "Calculator",
+  );
+  assert.equal(
+    planOf({ name: "Calculator", text: "TextEdit" }).params.name,
+    "Calculator",
+  );
+  assert.equal(
+    planOf({ text: "TextEdit", target: "e5" }).params.name,
+    "TextEdit",
+  );
+  assert.equal(planOf({ name: "  ", text: "Notes" }).params.name, "Notes");
+  assert.equal(planOf({ target: "Calculator" }).params.name, "Calculator");
+  for (const target of ["e5", "e12"]) {
+    const refused = planOf({ target });
+    assert.equal(refused.ok, false, target);
+    assert.equal(refused.refused, true, target);
+    assert.equal(refused.reason, "invalid_action_params", target);
+  }
+  const idAsName = planOf({ name: "e5" });
+  assert.equal(idAsName.refused, true);
+  assert.equal(idAsName.reason, "invalid_action_params");
+  const idAsText = planOf({ text: "e5" });
+  assert.equal(idAsText.refused, true);
+  assert.equal(idAsText.reason, "invalid_action_params");
+});
+
+test("open_app reaches the sender with the name and refuses an element-id target before the sender", () => {
+  const sender = fakeSender();
+  const exec = createExecutor({ sender });
+  const frame = frameOf(0, stateOf([]));
+  const result = exec.execute({
+    decision: {
+      outcome: "act",
+      action: "open_app",
+      name: "Calculator",
+      target: "e5",
+    },
+    frame,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.params.name, "Calculator");
+  assert.equal(sender.calls.length, 1);
+  assert.equal(sender.calls[0].params.name, "Calculator");
+  assert.equal(sender.calls[0].target, "e5");
+
+  const refused = exec.execute({
+    decision: { outcome: "act", action: "open_app", target: "e5" },
+    frame: frameOf(1, stateOf([])),
+  });
+  assert.equal(refused.refused, true);
+  assert.equal(refused.reason, "invalid_action_params");
+  assert.equal(sender.calls.length, 1);
+});
+
+async function loadMutatedExecutor(t, source) {
+  const dir = mkdtempSync(join(tmpdir(), "jev-executor-tamper-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const moduleDir = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const remapped = source.replace(
+    new RegExp("from\\s+[\"']\\.\\/([^\"']+)[\"']", "g"),
+    (_, rel) =>
+      "from " + JSON.stringify(pathToFileURL(join(moduleDir, rel)).href),
+  );
+  const target = join(dir, "executor-mutant.mjs");
+  writeFileSync(target, remapped);
+  return import(pathToFileURL(target).href);
+}
+
+test("planted tamper: restoring a target as an open_app name reddens the element-id check", async (t) => {
+  const source = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), "..", "executor.mjs"),
+    "utf8",
+  );
+  const guard = "const ELEMENT_ID_PATTERN = /^e\\d+$/;";
+  assert.ok(source.includes(guard), "element-id guard must exist");
+  const baseline = await loadMutatedExecutor(t, source);
+  assert.equal(
+    baseline.plan({ outcome: "act", action: "open_app", target: "e5" }).refused,
+    true,
+  );
+  const mutant = await loadMutatedExecutor(
+    t,
+    source.replace(guard, "const ELEMENT_ID_PATTERN = /^$/;"),
+  );
+  const decision = mutant.plan({
+    outcome: "act",
+    action: "open_app",
+    target: "e5",
+  });
+  assert.equal(decision.ok, true);
+  assert.equal(decision.params.name, "e5");
 });
 
 test("(a) an act click executes once through the injected sender and lands in the ledger", () => {

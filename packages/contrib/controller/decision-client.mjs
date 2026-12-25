@@ -2,13 +2,14 @@
 // request bodies and image assets. One POST carries a text state and a map of
 // typed questions; the response returns one typed answer per question key.
 //
-// Providers are plain config objects { id, baseUrl, model, keyEnv, timeoutMs }.
-// Built-in presets put agent-zero first and venice second. decide() tries them
-// in order and falls over on transport errors, timeouts, HTTP 429/5xx and
-// non-JSON replies; other 4xx replies stop the chain because the payload is
-// wrong and another provider would reject it too. Keys resolve from the
-// environment then ~/.zshenv and are never printed, logged or stored in a
-// result.
+// Providers are plain config objects { id, baseUrl, model, keyEnv, keyEnvs,
+// timeoutMs }; keyEnv is the first name of keyEnvs for compatibility and
+// status display. Built-in presets put agent-zero first and venice second.
+// decide() tries them in order and falls over on transport errors, timeouts,
+// HTTP 429/5xx and non-JSON replies; other 4xx replies stop the chain because
+// the payload is wrong and another provider would reject it too. Keys resolve
+// from the environment then ~/.zshenv and are never printed, logged or stored
+// in a result.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -16,13 +17,14 @@ import { extname, isAbsolute, join, resolve } from "node:path";
 
 export const DEFAULT_MODEL = "jev-latest";
 export const DEFAULT_TIMEOUT_MS = 20000;
-export const INTERACTIVE_TIMEOUT_MS = 600;
-export const SHADOW_TIMEOUT_MS = 8000;
+export const INTERACTIVE_TIMEOUT_MS = 12000;
+export const SHADOW_TIMEOUT_MS = 20000;
 export const DECISIONS_PATH = "/decisions";
 export const DEFAULT_URL = "https://llm.agent-zero.ai/v1/decisions";
 
 // Legacy key list kept for resolveKey() and the controller's injected live
-// transport; provider routing reads each provider's own keyEnv.
+// transport; provider routing reads each provider's own keyEnvs list (or
+// keyEnv when a provider carries only the single name).
 export const KEY_NAMES = ["AGENT_ZERO_API_KEY_P0", "TYPESAFE_API_KEY"];
 
 export const PROVIDER_PRESETS = {
@@ -31,6 +33,7 @@ export const PROVIDER_PRESETS = {
     baseUrl: "https://llm.agent-zero.ai/v1",
     model: DEFAULT_MODEL,
     keyEnv: "AGENT_ZERO_API_KEY_P0",
+    keyEnvs: ["AGENT_ZERO_API_KEY_P0", "TYPESAFE_API_KEY"],
     timeoutMs: INTERACTIVE_TIMEOUT_MS,
   },
   venice: {
@@ -38,6 +41,7 @@ export const PROVIDER_PRESETS = {
     baseUrl: "https://api.venice.ai/api/v1",
     model: DEFAULT_MODEL,
     keyEnv: "VENICE_API_KEY",
+    keyEnvs: ["VENICE_API_KEY", "VENICE_API_KEY_P0", "VENICE_API_KEY_P1"],
     timeoutMs: INTERACTIVE_TIMEOUT_MS,
   },
 };
@@ -97,6 +101,11 @@ export function classify(
 
 function escapeRegExp(text) {
   return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function positiveNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
 function keyNamesOf(names) {
@@ -465,6 +474,9 @@ function providerListFor(request, options) {
  *
  * `options.fetchImpl` keeps tests and replay off the network. `options.image`
  * (or request.image) is turned into an `assets` entry named by assetName.
+ * Per-provider timeout precedence: explicit `options.timeoutMs`, then the
+ * provider's own `timeoutMs`, then `options.defaultTimeoutMs`, then
+ * DEFAULT_TIMEOUT_MS.
  */
 export async function decide(request = {}, options = {}) {
   const { state, questions } = request;
@@ -521,8 +533,9 @@ export async function decide(request = {}, options = {}) {
       continue;
     }
     const timeoutMs =
-      Number(options.timeoutMs) ||
-      Number(provider.timeoutMs) ||
+      positiveNumber(options.timeoutMs) ||
+      positiveNumber(provider.timeoutMs) ||
+      positiveNumber(options.defaultTimeoutMs) ||
       DEFAULT_TIMEOUT_MS;
     const body = buildRequest({ state, questions, model, assets });
     try {

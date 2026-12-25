@@ -54,10 +54,21 @@ test("defaults carry the thresholds, caps, provider order and Cyrillic safety wo
   assert.equal(config.providers[0].baseUrl, "https://llm.agent-zero.ai/v1");
   assert.equal(config.providers[0].model, "jev-latest");
   assert.equal(config.providers[0].keyEnv, "AGENT_ZERO_API_KEY_P0");
+  assert.deepEqual(config.providers[0].keyEnvs, [
+    "AGENT_ZERO_API_KEY_P0",
+    "TYPESAFE_API_KEY",
+  ]);
+  assert.equal(config.providers[0].timeoutMs, 12000);
   assert.equal(config.providers[1].baseUrl, "https://api.venice.ai/api/v1");
   assert.equal(config.providers[1].keyEnv, "VENICE_API_KEY");
-  assert.equal(config.timeouts.interactiveMs, 600);
-  assert.equal(config.timeouts.shadowMs, 8000);
+  assert.deepEqual(config.providers[1].keyEnvs, [
+    "VENICE_API_KEY",
+    "VENICE_API_KEY_P0",
+    "VENICE_API_KEY_P1",
+  ]);
+  assert.equal(config.providers[1].timeoutMs, 12000);
+  assert.equal(config.timeouts.interactiveMs, 12000);
+  assert.equal(config.timeouts.shadowMs, 20000);
   assert.deepEqual(config.ocr, {
     languages: ["ru-RU", "en-US"],
     mode: "accurate",
@@ -112,6 +123,25 @@ test("loadConfig uses the BRAID_HOME config path and returns defaults when absen
     assert.equal(braidRoot({ env: { BRAID_HOME: "relative/path" } }), null);
     assert.equal(defaultConfigPath({ env: { BRAID_HOME: "relative" } }), null);
   });
+});
+
+test("a user config keyEnvs override is kept and keyEnv follows its first name", () => {
+  const kept = validateConfig({
+    providers: [
+      {
+        id: "venice",
+        baseUrl: "https://api.venice.ai/api/v1",
+        model: "jev-latest",
+        keyEnv: "VENICE_API_KEY",
+        keyEnvs: ["VENICE_API_KEY_P0", "VENICE_API_KEY_P1"],
+      },
+    ],
+  });
+  assert.deepEqual(kept.config.providers[0].keyEnvs, [
+    "VENICE_API_KEY_P0",
+    "VENICE_API_KEY_P1",
+  ]);
+  assert.equal(kept.config.providers[0].keyEnv, "VENICE_API_KEY_P0");
 });
 
 test("file values merge over defaults, unknown keys warn, and unknown keys are stripped", () => {
@@ -220,6 +250,72 @@ test("wrong types and out-of-range values fail with the key path", () => {
     /timeouts\.interactiveMs/,
   );
   assert.throws(() => validateConfig({ provider: "missing" }), /provider/);
+});
+
+test("provider keyEnvs lists validate, stay normalized and keep keyEnv as the first name", () => {
+  const { config, warnings } = validateConfig({
+    providers: [
+      {
+        id: "custom",
+        baseUrl: "https://custom.test/v1",
+        model: "m",
+        keyEnv: "OLD_KEY",
+        keyEnvs: ["CUSTOM_KEY_P0", "CUSTOM_KEY_P1"],
+        timeoutMs: 5000,
+      },
+    ],
+  });
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(config.providers[0].keyEnvs, [
+    "CUSTOM_KEY_P0",
+    "CUSTOM_KEY_P1",
+  ]);
+  assert.equal(config.providers[0].keyEnv, "CUSTOM_KEY_P0");
+  assert.equal(config.providers[0].timeoutMs, 5000);
+
+  const derived = validateConfig({
+    providers: [
+      {
+        id: "only-list",
+        baseUrl: "https://only.test/v1",
+        model: "m",
+        keyEnvs: ["ONLY_A", "ONLY_B"],
+      },
+    ],
+  });
+  assert.equal(derived.config.providers[0].keyEnv, "ONLY_A");
+  assert.deepEqual(derived.config.providers[0].keyEnvs, ["ONLY_A", "ONLY_B"]);
+
+  for (const bad of ["VENICE_API_KEY", [], ["OK", ""], [1]]) {
+    assert.throws(
+      () =>
+        validateConfig({
+          providers: [
+            {
+              id: "p",
+              baseUrl: "https://p.test/v1",
+              model: "m",
+              keyEnv: "K",
+              keyEnvs: bad,
+            },
+          ],
+        }),
+      /providers\[0\]\.keyEnvs/,
+    );
+  }
+
+  const warned = validateConfig({
+    providers: [
+      {
+        id: "p",
+        baseUrl: "https://p.test/v1",
+        model: "m",
+        keyEnv: "K",
+        stray: 1,
+      },
+    ],
+  });
+  assert.match(warned.warnings.join("\n"), /providers\[0\]\.stray/);
 });
 
 test("env overrides apply to thresholds, timeouts, OCR and provider pin", () => {

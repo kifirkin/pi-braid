@@ -34,6 +34,7 @@ import {
   buildQuestions as controllerBuildQuestions,
   createJevController,
   createLiveTransport,
+  deriveAppName,
 } from "./controller.mjs";
 import {
   compileSafety,
@@ -83,6 +84,7 @@ export {
   chatCompletion,
   createJevController,
   createLiveTransport,
+  deriveAppName,
   createSystemOneVisionTransport,
   createVisionChatTransport,
   decide,
@@ -1100,6 +1102,7 @@ export async function runDecide(
         : config.providers.map((p) => p.id),
       provider: providerPin,
       timeoutMs: Number(options.timeoutMs) || config.timeouts.interactiveMs,
+      open_app_name: deriveAppName(gatewayState.goal_text ?? ""),
       request_bytes: Buffer.byteLength(
         JSON.stringify(
           buildRequest({ state: gatewayState, questions, model, assets }),
@@ -1121,7 +1124,7 @@ export async function runDecide(
   }
 
   const wrapped = budgetedFetch(fetchImpl ?? fetch, 2);
-  const timeoutMs = Number(options.timeoutMs) || config.timeouts.interactiveMs;
+  const explicitTimeoutMs = Number(options.timeoutMs) || undefined;
   try {
     const result = await decide(
       {
@@ -1134,7 +1137,8 @@ export async function runDecide(
       {
         providers: config.providers,
         provider: providerPin ?? undefined,
-        timeoutMs,
+        timeoutMs: explicitTimeoutMs,
+        defaultTimeoutMs: config.timeouts.interactiveMs,
         env,
         fetchImpl: wrapped,
         baseDir,
@@ -2031,7 +2035,7 @@ async function runLiveLoop(options, config, deps) {
       transport: createLiveTransport({
         providers: config.providers,
         provider: config.provider,
-        timeoutMs: config.timeouts.interactiveMs,
+        defaultTimeoutMs: config.timeouts.interactiveMs,
         env,
         fetchImpl: deps.fetchImpl ?? undefined,
         baseDir: deps.baseDir,

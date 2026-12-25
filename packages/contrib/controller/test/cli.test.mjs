@@ -171,6 +171,31 @@ test("decide dry-run previews the request with an image asset and no network", a
   });
 });
 
+test("decide dry-run previews the goal-derived open_app name without a model answer", async () => {
+  await withTempEnv(async (_dir, env) => {
+    const capture = captureLog();
+    const out = await runDecide(
+      [
+        "--state",
+        JSON.stringify(CONTROLLER_STATE),
+        "--goal",
+        "open Calculator",
+      ],
+      {
+        env,
+        log: capture.log,
+        fetchImpl: async () => {
+          throw new Error("dry-run must not fetch");
+        },
+        baseDir: CONTROLLER_DIR,
+      },
+    );
+    assert.equal(out.dryRun, true);
+    assert.equal(out.preview.open_app_name, "Calculator");
+    assert.equal(capture.json().open_app_name, "Calculator");
+  });
+});
+
 test("CLI decide dry-run exits 0 with state, questions and asset metadata", () => {
   withTempEnv((_dir, env) => {
     const run = spawnCli(

@@ -41,8 +41,8 @@ export const ADAPTER_FRAMEWORKS = {
 };
 
 export const MIN_SHORT_SIDE = 320;
-export const DEFAULT_MAX_EDGE = 1280;
-export const DEFAULT_JPEG_QUALITY = 80;
+export const DEFAULT_MAX_EDGE = 640;
+export const DEFAULT_JPEG_QUALITY = 60;
 export const DEFAULT_AX_MAX_DEPTH = 8;
 export const DEFAULT_AX_MAX_NODES = 200;
 export const DEFAULT_OCR_FALLBACK_BELOW = 5;

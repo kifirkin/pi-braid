@@ -291,9 +291,9 @@ Question set (all asked on one call):
 - `next_action_safe`: `noul`, true when the next step is reversible and unattended-safe
   (no delete, external message, payment, install, or permission change).
 
-Decision output: `{ action, reason, outcome, signals, target?, text?, key?,
-proposed?, question?, latencyMs?, frameSeq?, provider?, model?, probabilities?,
-attempts?, questions?, raw? }`. `signals` holds the four rounded signals
+Decision output: `{ action, reason, outcome, signals, target?, name?, text?,
+key?, proposed?, question?, latencyMs?, frameSeq?, provider?, model?,
+probabilities?, attempts?, questions?, raw? }`. `signals` holds the four rounded signals
 (`actionProb`, `targetProb`, `goalReached`, `nextActionSafe`). `provider` and
 `model` are copied from the transport result when it names them (the routed chain
 names both; the fixture and vision transports name `model` only); `attempts` is
@@ -304,6 +304,17 @@ Zero entries stay (the Desk filters them for display, the full distribution stay
 in the trail), non-numeric entries are dropped, and the field is omitted when the
 answer carries no map. `normalizeProbabilities(value)` builds that map; the loop
 applies it again to any decision it audits.
+
+`open_app` carries an application `name` derived from the goal text, never an
+element id: `deriveAppName(goal)` matches the English verbs `open`, `launch`,
+`start`, `switch to`, `bring up` and the Russian verbs `открой`, `открыть`,
+`запусти`, `запустить`, `переключись на`, `покажи`, strips a trailing `and` /
+`и` clause, quotes, a leading `the` / `приложение` and trailing punctuation.
+The decision sets `name` and leaves `target` absent; an element target the model
+may have picked is dropped. When no name can be derived the controller emits
+`escalate` / `ask` with reason `open_app_name_missing` and a question naming the
+missing application, so the live sender never receives an element id as an app
+name. A confirmed `open_app` proposal carries the same `name`.
 
 Thresholds and low-confidence handling:
 
@@ -326,14 +337,29 @@ re-perceive rather than stop wrongly.
 
 ### Provider routing (`decision-client.mjs`)
 
-Providers are config objects `{ id, baseUrl, model, keyEnv, timeoutMs }`. Built-in
+Providers are config objects `{ id, baseUrl, model, keyEnv, keyEnvs, timeoutMs }`.
+`keyEnvs` is the ordered list of key environment names the provider accepts;
+`keyEnv` stays the first name for compatibility and status display. Built-in
 presets put agent-zero first and venice second; the decisions endpoint is the
 provider's `baseUrl` plus `/decisions`.
 
-| order              | id           | base URL                       | model                                  | key env                 |
-| ------------------ | ------------ | ------------------------------ | -------------------------------------- | ----------------------- |
-| primary            | `agent-zero` | `https://llm.agent-zero.ai/v1` | `jev-latest`                           | `AGENT_ZERO_API_KEY_P0` |
-| fallback / feature | `venice`     | `https://api.venice.ai/api/v1` | `jev-latest`, `jev-1-16-0`, `clef-api` | `VENICE_API_KEY`        |
+| order              | id           | base URL                       | model                                  | key envs                                                   |
+| ------------------ | ------------ | ------------------------------ | -------------------------------------- | ---------------------------------------------------------- |
+| primary            | `agent-zero` | `https://llm.agent-zero.ai/v1` | `jev-latest`                           | `AGENT_ZERO_API_KEY_P0`, `TYPESAFE_API_KEY`                |
+| fallback / feature | `venice`     | `https://api.venice.ai/api/v1` | `jev-latest`, `jev-1-16-0`, `clef-api` | `VENICE_API_KEY`, `VENICE_API_KEY_P0`, `VENICE_API_KEY_P1` |
+
+Key resolution walks `keyEnvs` in order, environment first and then
+`$HOME/.zshenv`; a provider whose list has no present key is skipped with a
+recorded attempt (`no key in <name> or <name>`). The same list feeds
+`resolveProviderKey`, `decide`, `status` key presence and `config check`.
+
+Per-provider timeout precedence in `decide()`: an explicit caller timeout
+(`options.timeoutMs`, CLI `--timeout-ms`) wins over the provider's own
+`timeoutMs`, which wins over the caller mode default (`defaultTimeoutMs`), with
+`DEFAULT_TIMEOUT_MS` (20000) last. `decide --live` and `run --live` pass
+`config.timeouts.interactiveMs` as that mode default; `probe --live` passes
+`config.timeouts.shadowMs` as its explicit measurement timeout. Defaults are
+interactive 12000 ms, shadow 20000 ms and provider preset `timeoutMs` 12000 ms.
 
 `decide()` tries the providers in order. It falls over to the next provider on a
 transport error, a timeout, HTTP 429, HTTP 5xx, or a non-JSON response. Any other HTTP
@@ -397,15 +423,15 @@ module root mirrors the defaults.
 | `safety.forbiddenLabelWords`   | `send`, `delete`, `trash`, `pay`, `purchase`, `install`, `uninstall`, `password`, `permission`, `Удалить`, `Отправить`, `Оплатить`, `Установить`, `Стереть` | whole-word, case-insensitive, Latin and Cyrillic                                                                                               |
 | `safety.forbiddenTextPatterns` | `rm\s+-rf`, `sudo\s`, `password\s*[:=]`                                                                                                                     | regular expression sources, case-insensitive                                                                                                   |
 | `caps`                         | `maxElements 120`, `maxLabelChars 200`, `maxValueChars 200`                                                                                                 | perception state caps                                                                                                                          |
-| `providers`                    | `[agent-zero, venice]`                                                                                                                                      | ordered list of `{ id, baseUrl, model, keyEnv, timeoutMs }`                                                                                    |
-| `timeouts`                     | `interactiveMs 600`, `shadowMs 8000`                                                                                                                        | interactive fast path vs shadow/probe measurement                                                                                              |
+| `providers`                    | `[agent-zero, venice]`                                                                                                                                      | ordered list of `{ id, baseUrl, model, keyEnv, keyEnvs, timeoutMs }`; `keyEnv` is `keyEnvs[0]`                                                 |
+| `timeouts`                     | `interactiveMs 12000`, `shadowMs 20000`                                                                                                                     | interactive live decision default vs shadow/probe measurement; explicit call and provider `timeoutMs` take precedence per provider             |
 | `ocr`                          | `languages ["ru-RU", "en-US"]`, `mode "accurate"`, `persistent false`                                                                                       | mode is `accurate` or `fast`; `persistent` reuses one resident helper across calls (`--persistent` on `perceive --batch/--live`, `run --live`) |
 | `harness.stageDefaults`        | `stateBuildMs 8`, `decisionMs 80`, `actionMs 6`                                                                                                             | replay defaults when a trace meta lacks them                                                                                                   |
 | `assets`                       | `minShortSide 320`, `maxBytes 2097152`                                                                                                                      | image asset guards                                                                                                                             |
 | `executor`                     | `enabled true`, `confirmationTtlMs 120000`, `auditDir "controller/runs"`, `auditTypedText false`, `refusalCodes [...]`, `dryRunSender true`                 | auditDir resolves under the braid home when relative; dryRunSender is the only sender class shipped                                            |
 | `loop`                         | `maxSteps 20`, `maxConsecutiveRefusals 2`                                                                                                                   | step budget and consecutive refusal budget for the controller loop                                                                             |
 | `confirm`                      | `stateDir "controller"`                                                                                                                                     | confirmation mailbox directory, resolves under the braid home when relative                                                                    |
-| `live`                         | `enabled false`, `captureMaxEdge 1280`, `jpegQuality 80`, `axMaxDepth 8`, `axMaxNodes 200`, `ocrFallbackBelow 5`                                            | macOS live adapters: off by default, preflight-only status checks, never prompts                                                               |
+| `live`                         | `enabled false`, `captureMaxEdge 640`, `jpegQuality 60`, `axMaxDepth 8`, `axMaxNodes 200`, `ocrFallbackBelow 5`                                             | macOS live adapters: off by default, preflight-only status checks, never prompts; 640x400 is the proven default capture size                   |
 
 `loadConfig()` returns `{ config, warnings, path, exists }`. Unknown keys warn and are
 ignored; a wrong type or out-of-range value throws with the full key path (for example
@@ -425,30 +451,32 @@ catches Cyrillic destructive labels (`Удалить`, `Отправить`, `О
 
 One entry: `node packages/contrib/controller/cli.mjs <command>`.
 
-| command                                                                                                                                            | what it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| command | what it does |
 | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `perceive --image <path> [--image <path> ...] [--batch <p1,p2,...>] [--persistent] [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]` | runs the OCR helper (or the config's OCR mode/languages) plus `buildState`, prints state, timing, OCR line count and element count; a single `--image` keeps that output, repeated flags or `--batch <p1,p2,...>` run the warm batch helper and print `{ images, totalMs, results }` with per-image `ocrMs`, `buildMs` and `totalMs`; `--persistent` (or config `ocr.persistent`) sends the batch through the resident helper instead of a per-call spawn                                                                                   |
-| `decide --state <json                                                                                                                              | @file> [--goal X] [--image <path>] [--provider id] [--live] [--json]`                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | dry-run builds the request and prints state, questions, asset metadata and request byte count without network; `--live` sends one routed decision over at most 2 gateway calls and prints provider, model, latency, usage, attempts and answers |
-| `replay <trace.jsonl> [--json]`                                                                                                                    | replays a trace through the fixture transport and JEV controller (or stub controller for a trace with no recorded answers), prints the score                                                                                                                                                                                                                                                                                                                                                                                                |
-| `run --goal <goal> --trace <trace.jsonl> [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]`                         | offline loop over the trace frames: fixture transport, dry-run sender, audit file under the runs dir (a fresh temp dir when the flag is absent); prints the summary, step table and audit path. A trace with a confirm decision ends `awaiting_confirmation` with the confirm id unless `--wait-confirm` arms the mailbox, in which case the run waits for an answer file from another process. Without `--wait-confirm` no pending state is persisted and the confirmation turn is answered in-process (`loop.confirm(confirmId, { ok })`) |
-| `run --live --goal <goal> [--enable] [--persistent] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]`              | live loop over perceiveLive, the routed decision client and createLiveSender; refuses `live_disabled` unless the config or `--enable` opts in, then refuses with the helper `--status` preflight code before the loop or any request starts; `--persistent` (or config `ocr.persistent`) keeps one resident OCR helper across frames and closes it when the loop ends; `--wait-confirm` arms the on-disk confirmation mailbox                                                                                                               |
-| `confirm <confirmId> --ok \| --decline [--state-dir <dir>] [--json]`                                                                               | answers the pending question in the mailbox: validates the id (`confirmation_mismatch` names the expected id), refuses an expired question (`confirmation_expired`), an already answered id (`already_answered`) and a missing question (`no_pending_confirmation`), writes `answer-confirm.json` atomically; exits 0 with the written answer, 1 on a refusal                                                                                                                                                                               |
-| `bench [frames]`                                                                                                                                   | three synthetic-trace throughput runs, best reported                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `status [--json] [--config <path>] [--runs-dir <dir>] [--state-dir <dir>]`                                                                         | read-only snapshot of the effective config, provider key presence (boolean only), helper availability, the audit run counts over the runs directory and the confirm mailbox state (`confirm.pending`); `--json` prints the snapshot object, otherwise a short human table; exits 0 even when config, runs dir or state dir is missing                                                                                                                                                                                                       |
-| `config check [--config <path>] [--json]`                                                                                                          | validates the effective config and prints the path, existence, warnings and effective config                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `probe [--live] [--image <path>] [--provider id] [--json]`                                                                                         | without `--live` prints the plan and spends no call; `--live` runs one text decision and one image-asset decision with the 640x400 fixture screen (or `--image`), budget 4 gateway calls total, falling over per leg and recording failures                                                                                                                                                                                                                                                                                                 |
-| `probe --vision [--systemone <url> <model>] [--json <path>]`                                                                                       | the legacy vision probe legs with their own budgets and skip conditions                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `live status [--json]`                                                                                                                             | prints capture/ax/input helper availability and the permission booleans from each `--status` preflight; never prompts                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `live transform --input <png\|jpg> --out <png\|jpg> [--max-edge N] [--jpeg-quality N]`                                                             | runs capture.swift in file mode on an existing image and verifies the printed dims/bytes/sha256                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `live capture [--out <path>] [--enable]`                                                                                                           | live ScreenCaptureKit capture; refuses `live_disabled` unless the config or `--enable` opts in and the screen-recording preflight is true                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `live ax [--enable]`                                                                                                                               | live accessibility tree dump; refuses `live_disabled` unless opted in and the accessibility preflight is true                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `live send --action <json\|@file> [--enable]`                                                                                                      | live CGEvent input through the input helper; refuses `live_disabled` unless opted in and both input preflights are true                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `perceive --image <path> [--image <path> ...] [--batch <p1,p2,...>] [--persistent] [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]` | runs the OCR helper (or the config's OCR mode/languages) plus `buildState`, prints state, timing, OCR line count and element count; a single `--image` keeps that output, repeated flags or `--batch <p1,p2,...>` run the warm batch helper and print `{ images, totalMs, results }` with per-image `ocrMs`, `buildMs` and `totalMs`; `--persistent` (or config `ocr.persistent`) sends the batch through the resident helper instead of a per-call spawn |
+| `decide --state <json                                                                                                                              | @file> [--goal X] [--image <path>] [--provider id] [--live] [--json]` | dry-run builds the request and prints state, questions, asset metadata and request byte count without network; `--live` sends one routed decision over at most 2 gateway calls and prints provider, model, latency, usage, attempts and answers |
+| `replay <trace.jsonl> [--json]` | replays a trace through the fixture transport and JEV controller (or stub controller for a trace with no recorded answers), prints the score |
+| `run --goal <goal> --trace <trace.jsonl> [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]` | offline loop over the trace frames: fixture transport, dry-run sender, audit file under the runs dir (a fresh temp dir when the flag is absent); prints the summary, step table and audit path. A trace with a confirm decision ends `awaiting_confirmation` with the confirm id unless `--wait-confirm` arms the mailbox, in which case the run waits for an answer file from another process. Without `--wait-confirm` no pending state is persisted and the confirmation turn is answered in-process (`loop.confirm(confirmId, { ok })`) |
+| `run --live --goal <goal> [--enable] [--persistent] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]` | live loop over perceiveLive, the routed decision client and createLiveSender; refuses `live_disabled` unless the config or `--enable` opts in, then refuses with the helper `--status` preflight code before the loop or any request starts; `--persistent` (or config `ocr.persistent`) keeps one resident OCR helper across frames and closes it when the loop ends; `--wait-confirm` arms the on-disk confirmation mailbox |
+| `confirm <confirmId> --ok \| --decline [--state-dir <dir>] [--json]` | answers the pending question in the mailbox: validates the id (`confirmation_mismatch` names the expected id), refuses an expired question (`confirmation_expired`), an already answered id (`already_answered`) and a missing question (`no_pending_confirmation`), writes `answer-confirm.json` atomically; exits 0 with the written answer, 1 on a refusal |
+| `bench [frames]` | three synthetic-trace throughput runs, best reported |
+| `status [--json] [--config <path>] [--runs-dir <dir>] [--state-dir <dir>]` | read-only snapshot of the effective config, provider key presence (boolean only), helper availability, the audit run counts over the runs directory and the confirm mailbox state (`confirm.pending`); `--json` prints the snapshot object, otherwise a short human table; exits 0 even when config, runs dir or state dir is missing |
+| `config check [--config <path>] [--json]` | validates the effective config and prints the path, existence, warnings and effective config |
+| `probe [--live] [--image <path>] [--provider id] [--json]` | without `--live` prints the plan and spends no call; `--live` runs one text decision and one image-asset decision with the 640x400 fixture screen (or `--image`), budget 4 gateway calls total, falling over per leg and recording failures |
+| `probe --vision [--systemone <url> <model>] [--json <path>]` | the legacy vision probe legs with their own budgets and skip conditions |
+| `live status [--json]` | prints capture/ax/input helper availability and the permission booleans from each `--status` preflight; never prompts |
+| `live transform --input <png\|jpg> --out <png\|jpg> [--max-edge N] [--jpeg-quality N]` | runs capture.swift in file mode on an existing image and verifies the printed dims/bytes/sha256 |
+| `live capture [--out <path>] [--enable]` | live ScreenCaptureKit capture; refuses `live_disabled` unless the config or `--enable` opts in and the screen-recording preflight is true |
+| `live ax [--enable]` | live accessibility tree dump; refuses `live_disabled` unless opted in and the accessibility preflight is true |
+| `live send --action <json\|@file> [--enable]` | live CGEvent input through the input helper; refuses `live_disabled` unless opted in and both input preflights are true |
 
-`probe --live` uses the shadow timeout (8000 ms) by default so a slow gateway tail is
-measured instead of cut at 600 ms; `decide --live` uses the interactive timeout
-(600 ms) unless `--timeout-ms` is passed. Neither prints or writes a key. `run` exits 0
-for every loop status (a loop status is a result, not a CLI error) and 1 for a live
-refusal.
+`probe --live` uses the shadow timeout (20000 ms) by default so a slow gateway tail is
+measured; `decide --live` and `run --live` use each provider's own `timeoutMs`
+(12000 ms by default) unless `--timeout-ms` is passed, falling back to
+`timeouts.interactiveMs` for a provider with no `timeoutMs`. `decide` without
+`--live` also prints `open_app_name`, the goal-derived name an `open_app` decision
+would carry. Neither prints or writes a key. `run` exits 0 for every loop status (a
+loop status is a result, not a CLI error) and 1 for a live refusal.
 
 ## Action executor
 
@@ -466,7 +494,7 @@ Action { frameSeq, tMs, action, target, text, ok, refused, safetyViolation,
 | `type_text`     | focused field or target id, text           | click field if needed, set or type text                 | field value contains the text, length matches                         |
 | `key`           | chord such as `Return`, `Escape`, `meta+s` | key down/up through the system event source             | expected window or focus change in the next frame                     |
 | `scroll`        | delta and anchor element                   | scroll wheel event at the anchor point                  | new elements appear, or the state hash changes                        |
-| `open_app`      | application name                           | activate or launch via the system launcher              | frontmost app equals the target app                                   |
+| `open_app`      | application name from the goal (`name`)    | activate or launch via the system launcher              | frontmost app equals the target app                                   |
 | focus window    | window or app title                        | raise the window and focus its first control            | AX focused window matches                                             |
 
 Idempotency and verification rules:
@@ -515,18 +543,23 @@ Every normalized decision becomes an action intent with a deterministic id over
 `(goal, frameSeq, action, target, text)`, the bound `frameSeq` and `stateHash`, its
 kind and params:
 
-| kind            | params                      | intent id seed fields |
-| --------------- | --------------------------- | --------------------- |
-| `click_element` | `{ target, label?, bbox? }` | action, target        |
-| `click_point`   | `{ x, y }`                  | action                |
-| `type_text`     | `{ text, target?, label? }` | action, target, text  |
-| `key`           | `{ chord }`                 | action                |
-| `scroll`        | `{ dx, dy }`                | action                |
-| `open_app`      | `{ name }`                  | action                |
-| `focus_window`  | `{ title }`                 | action, target, text  |
-| `read_screen`   | `{}`                        | action                |
-| `ask`           | `{ question }`              | action, text          |
-| `stop`          | `{}`                        | action                |
+| kind            | params                           | intent id seed fields |
+| --------------- | -------------------------------- | --------------------- |
+| `click_element` | `{ target, label?, bbox? }`      | action, target        |
+| `click_point`   | `{ x, y }`                       | action                |
+| `type_text`     | `{ text, target?, label? }`      | action, target, text  |
+| `key`           | `{ chord }`                      | action                |
+| `scroll`        | `{ dx, dy }`                     | action                |
+| `open_app`      | `{ name }` (never an element id) | action                |
+| `focus_window`  | `{ title }`                      | action, target, text  |
+| `read_screen`   | `{}`                             | action                |
+| `ask`           | `{ question }`                   | action, text          |
+| `stop`          | `{}`                             | action                |
+
+`open_app` name precedence is `raw.name`, then `raw.text`, then `raw.target` only
+when the target is not an element id (`^e\d+$`); an element-id target, name or
+text refuses `invalid_action_params` and never reaches the sender. `focus_window`
+keeps its `title ?? text ?? target` precedence unchanged.
 
 The final safety floor runs in the executor before any sender call, independent of the
 controller's own gate, in this order (a refusal returns `{ ok: false, refused: true,
@@ -853,6 +886,13 @@ refusals and its wiring are covered by tests over injected boundaries.
 
 ## Live adapters (macOS)
 
+Live capture defaults to `captureMaxEdge 640` and `jpegQuality 60`. Measured on
+this desktop: 640x400 q60 (56,370 B) returned HTTP 200 with 17,718 input tokens,
+while 960x600 q60 (86,986 B) and 1280x800 q60 (126,093 B) returned HTTP 400 from
+the upstream token budget, as did 1280x800 q80 (225,038 B). Larger captures hit
+the token budget (pixel area, not only bytes) and fail; 640x400 is the proven
+default and `--max-edge`, `--jpeg-quality` or the config still override it.
+
 Three Swift helpers live in `adapters/` and are compiled by `swiftc` into a temp
 cache keyed by the source sha (`<tmp>/jev-controller-adapters/<tool>-<sha16>`);
 no binary is committed. `adapters.mjs` wraps them, and every live call stays behind
@@ -863,10 +903,10 @@ no binary is committed. `adapters.mjs` wraps them, and every live call stays beh
 - `capture.swift`
   - `--status` prints `{ "screenRecording": bool }` via `CGPreflightScreenCaptureAccess()` <!-- doc-ref-exempt: macOS Swift API name in the live helper, not a JavaScript source identifier -->
     and exits 0. It never calls `screencapture` or ScreenCaptureKit.
-  - File mode `--input <png|jpg> --out <png|jpg> [--max-edge 1280] [--jpeg-quality 80]`
+  - File mode `--input <png|jpg> --out <png|jpg> [--max-edge 640] [--jpeg-quality 60]`
     decodes the image, downscales so the longest edge is at most `maxEdge` while the
     short side stays at least 320 (the short side wins when both cannot hold), and
-    encodes PNG or JPEG (quality 80) by the output extension. It prints
+    encodes PNG or JPEG (quality 60) by the output extension. It prints
     `{ width, height, bytes, ms, sha256, path, mode: "file" }` and exits 0.
   - Live mode (no `--input`, `--out <png|jpg>`) checks `CGPreflightScreenCaptureAccess()` <!-- doc-ref-exempt: macOS Swift API name in the live helper, not a JavaScript source identifier -->
     first: false prints `{ "error": "screen_recording_not_granted" }` and exits 3
@@ -909,7 +949,8 @@ focused, enabled } ] }`; `width` and `height` are the main screen point size.
 
 ### JS adapter layer (`adapters.mjs`)
 
-- `createCaptureAdapter({ run, maxEdge, jpegQuality })` exposes `status()`,
+- `createCaptureAdapter({ run, maxEdge, jpegQuality })` defaults to `maxEdge 640`
+  and `jpegQuality 60` (matching `config.live`), and exposes `status()`,
   `transformFile(input, out)` and `capture({ outPath? })`. It parses the helper JSON,
   enforces a short side of at least 320, recomputes the output file sha256 and byte
   count and compares them with the printed values, and returns `{ image: { path,
@@ -936,11 +977,11 @@ sha256, mime, width, height } }` for a live capture. Helper exit 3 throws a
 
 ### Permission mapping
 
-| need                 | permission                          | preflight                                              | a false preflight                                 |
+| need | permission | preflight | a false preflight |
 | -------------------- | ----------------------------------- | ------------------------------------------------------ | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `capture.swift` live | Screen Recording                    | `CGPreflightScreenCaptureAccess()`                     | `screen_recording_not_granted`, exit 3, no prompt | <!-- doc-ref-exempt: macOS Swift API name in the live helper, not a JavaScript source identifier --> |
-| `ax.swift` dump      | Accessibility                       | `AXIsProcessTrusted()`                                 | `accessibility_not_granted`, exit 3, no prompt    | <!-- doc-ref-exempt: macOS Swift API name in the live helper, not a JavaScript source identifier --> |
-| `input.swift` events | Accessibility and post-event access | `AXIsProcessTrusted() && CGPreflightPostEventAccess()` | `accessibility_not_granted`, exit 3, no prompt    |
+| `capture.swift` live | Screen Recording | `CGPreflightScreenCaptureAccess()` | `screen_recording_not_granted`, exit 3, no prompt | <!-- doc-ref-exempt: macOS Swift API name in the live helper, not a JavaScript source identifier --> |
+| `ax.swift` dump | Accessibility | `AXIsProcessTrusted()` | `accessibility_not_granted`, exit 3, no prompt | <!-- doc-ref-exempt: macOS Swift API name in the live helper, not a JavaScript source identifier --> |
+| `input.swift` events | Accessibility and post-event access | `AXIsProcessTrusted() && CGPreflightPostEventAccess()` | `accessibility_not_granted`, exit 3, no prompt |
 
 Owner permission steps, to run by hand before the first live call:
 
@@ -983,22 +1024,27 @@ not gated by the model.
 
 Targets and measured anchors, split by stage:
 
-| stage                                          | target p50 | target p95 | measured anchor                                                                                                |
-| ---------------------------------------------- | ---------: | ---------: | -------------------------------------------------------------------------------------------------------------- |
-| screenshot + change hash                       |      20 ms |      60 ms | not measured here (perception prototype is a later increment)                                                  |
-| AX tree or OCR perception                      |      40 ms |     150 ms | not measured here; hybrid path keeps OCR off the hot path when AX is non-empty                                 |
-| state build and compaction                     |       5 ms |      15 ms | harness virtual default 8 ms per frame; real compaction is a projection over one window                        |
-| JEV decision call (one request, all questions) |     250 ms |     600 ms | probe n=8 measured p50 514 ms, max 7679 ms; earlier 117-call replay on the same gateway p50 440 ms, p95 829 ms |
-| action execution                               |      15 ms |      40 ms | harness virtual default 6 ms per frame                                                                         |
-| verification next frame                        |      20 ms |      60 ms | coupled with perception                                                                                        |
-| end-to-end frame to verified action            |     350 ms |     900 ms | target; gateway tail makes p95 gateway-bound                                                                   |
+| stage                                          | target p50 | target p95 | measured anchor                                                                                                                           |
+| ---------------------------------------------- | ---------: | ---------: | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| screenshot + change hash                       |      20 ms |      60 ms | not measured here (perception prototype is a later increment)                                                                             |
+| AX tree or OCR perception                      |      40 ms |     150 ms | not measured here; hybrid path keeps OCR off the hot path when AX is non-empty                                                            |
+| state build and compaction                     |       5 ms |      15 ms | harness virtual default 8 ms per frame; real compaction is a projection over one window                                                   |
+| JEV decision call (one request, all questions) |     250 ms |     600 ms | probe n=8 measured p50 514 ms, max 7679 ms; earlier 117-call replay p50 440 ms, p95 829 ms; live text-only 1284 ms, 640x400 image 2194 ms |
+| action execution                               |      15 ms |      40 ms | harness virtual default 6 ms per frame                                                                                                    |
+| verification next frame                        |      20 ms |      60 ms | coupled with perception                                                                                                                   |
+| end-to-end frame to verified action            |     350 ms |     900 ms | target; gateway tail makes p95 gateway-bound                                                                                              |
 
-The probe's tail is the finding: the median call is 514 ms and fits the budget with
+The probe's tail is the finding: the median call is 514 ms and fits the target with
 room for perception and action, while two of eight calls ran 4.6 s and 7.7 s. A single
 call per iteration is the design response: one request carries all four questions, so
-the tail is paid once per decision and never once per question. The client timeout
-should be 600 ms in interactive mode, treating a timeout as "re-perceive or escalate"
-rather than waiting on the tail, and a longer timeout only in shadow measurement.
+the tail is paid once per decision and never once per question. Live measurement on
+the hosted path showed the 600 ms cutoff was too tight: every live decision timed out
+at 606 ms (`request timed out after 616 ms`), a text-only live decision took 1284 ms
+and a 640x400 image decision 2194 ms. The default interactive timeout is therefore
+12000 ms (`timeouts.interactiveMs` and provider preset `timeoutMs`) and the shadow
+timeout is 20000 ms; the precedence is explicit call timeout, then provider
+`timeoutMs`, then the mode default, then `DEFAULT_TIMEOUT_MS` (20000). A timeout
+still becomes `re-perceive` or `escalate`, never a longer stall.
 
 Harness throughput: `node packages/contrib/controller/cli.mjs bench 10000` replays
 10,000 synthetic frames through the stub controller and mocked executor in 35 to 53 ms
@@ -1063,7 +1109,7 @@ What a frame carries, and when:
 
 | source sent to the decision head | when                                                                                                                                                      | size target                                                                                                                                                                                                                | cost                                                                                                                     |
 | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| text state only                  | AX tree is non-empty and the action is typed with a candidate element; the source of the existing 32k-token state path                                    | 2.6 to 2.9 KB per probe state, about 985 input tokens                                                                                                                                                                      | one text request, fits the 600 ms interactive budget                                                                     |
+| text state only                  | AX tree is non-empty and the action is typed with a candidate element; the source of the existing 32k-token state path                                    | 2.6 to 2.9 KB per probe state, about 985 input tokens                                                                                                                                                                      | one text request, fits the fast-path latency target                                                                      |
 | whole frame                      | AX tree is thin or empty (canvas, game frame, remote desktop, image viewer), or `goal_reached` and `next_action_safe` depend on what is visibly on screen | downscaled screen JPEG, longest edge 1024 px, quality 80, typically 50 to 200 KB; for a System One head one image of 384 px or less (d1-3B measured 62 ms for a 384 px image on an Apple M5 Pro MPS, 17 ms on an RTX 4090) | one image request per decision; never both full text state and full-resolution frame                                     |
 | crop                             | target element smaller than about one eighth of the screen edge, more than eight candidate controls, or a `region` answer resolved to one grid cell       | bbox padded by 16 px at source resolution; a game crop is a strip under the crosshair (the d1 Doom demo crops 128 px wide)                                                                                                 | fewer image tokens than the full frame; 146 ms for a 640x480 frame vs 25-38 ms for text on an RTX 3060 Transformers path |
 
@@ -1151,10 +1197,10 @@ What this fixes for the controller:
   usable, an image (full frame or crop) when it is not, at most one image request
   per decision.
 - The autoregressive vision model is an escalation and shadow instrument, not the
-  per-frame actor. With a 600 ms interactive gateway timeout, a 1.3 to 3.7 s hosted
-  vision reply arrives as a timeout on the fast path; the vision transports therefore
-  carry their own 20 s timeout and run behind the gate (low action confidence, unsafe
-  or uncertain answer, or disagreement), or in shadow measurement.
+  per-frame actor. A 1.3 to 3.7 s hosted vision reply is slower than the fast-path
+  target, so it runs behind the gate (low action confidence, unsafe or uncertain
+  answer, or disagreement) or in shadow measurement; the vision transports carry
+  their own 20 s timeout.
 - Doom-scale vision control needs a per-frame decision under about 120 ms (one
   decision per 114 ms tick with `frame_skip=4`). A GPU-served d1-class head fits; a
   hosted chat model does not.

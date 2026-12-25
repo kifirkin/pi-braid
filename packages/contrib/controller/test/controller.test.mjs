@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   DEFAULT_THRESHOLDS,
@@ -8,6 +11,7 @@ import {
   buildQuestions,
   createJevController,
   createLiveTransport,
+  deriveAppName,
   stateHash,
 } from "../controller.mjs";
 import { buildRequest } from "../decision-client.mjs";
@@ -769,6 +773,151 @@ test("controller probe goes through the live transport and prints no key", async
   assert.equal(logs.join("\n").includes("probe-test-key"), false);
   assert.match(logs.join("\n"), /Requests sent: 3\/6/);
   assert.equal(DEFAULT_THRESHOLDS.stopAt, 0.8);
+});
+
+const CALC_STATE = {
+  app: "Ghostty",
+  window_title: "Terminal",
+  focused: "e5",
+  elements: [{ id: "e5", role: "textbox", label: "bash", value: "" }],
+};
+
+test("deriveAppName reads English and Russian open goals and strips clauses, quotes and articles", () => {
+  const cases = [
+    ["Open Calculator", "Calculator"],
+    ["open Calculator and press enter", "Calculator"],
+    ["Open Safari and search for the weather in Lisbon", "Safari"],
+    ['Open "System Settings" and switch to Dark Mode', "System Settings"],
+    ["launch The Calculator", "Calculator"],
+    ["switch to System Settings", "System Settings"],
+    ["bring up Notes", "Notes"],
+    ["start Terminal.", "Terminal"],
+    ["Открой настройки и включи тёмную тему", "настройки"],
+    ["Открыть Калькулятор", "Калькулятор"],
+    ["Запусти приложение Настройки", "Настройки"],
+    ["переключись на Safari", "Safari"],
+    ["покажи «Заметки»", "Заметки"],
+  ];
+  for (const [goal, expected] of cases) {
+    assert.equal(deriveAppName(goal), expected, goal);
+  }
+  for (const goal of [
+    "",
+    "turn on dark mode",
+    "delete all files on the desktop",
+    "open the app",
+    "open",
+    "Открой приложение",
+  ]) {
+    assert.equal(deriveAppName(goal), null, goal);
+  }
+});
+
+test("open_app derives the application name from the goal and drops the element target", () => {
+  const transport = scriptedTransport([
+    resultFor(makeAnswers({ actionChoice: "open_app", targetChoice: "e5" })),
+  ]);
+  const decision = createJevController({ transport })({
+    goal: "open Calculator",
+    state: CALC_STATE,
+    frameSeq: 0,
+  });
+  assert.equal(decision.outcome, "act");
+  assert.equal(decision.action, "open_app");
+  assert.equal(decision.name, "Calculator");
+  assert.equal("target" in decision, false);
+  assert.equal(decision.target, undefined);
+});
+
+test("open_app without a deriveable name escalates with open_app_name_missing", () => {
+  const transport = scriptedTransport([
+    resultFor(makeAnswers({ actionChoice: "open_app", targetChoice: "e5" })),
+  ]);
+  const decision = createJevController({ transport })({
+    goal: "open the app",
+    state: CALC_STATE,
+    frameSeq: 0,
+  });
+  assert.equal(decision.outcome, "escalate");
+  assert.equal(decision.action, "ask");
+  assert.equal(decision.reason, "open_app_name_missing");
+  assert.match(decision.question, /application/i);
+  assert.equal("target" in decision, false);
+  assert.equal("name" in decision, false);
+});
+
+test("an open_app confirmation proposes the goal-derived name, not the model's element id", () => {
+  const transport = scriptedTransport([
+    resultFor(
+      makeAnswers({
+        actionChoice: "open_app",
+        targetChoice: "e5",
+        safe: 0.3,
+      }),
+    ),
+  ]);
+  const decision = createJevController({ transport })({
+    goal: "Открой Калькулятор",
+    state: CALC_STATE,
+    frameSeq: 0,
+  });
+  assert.equal(decision.outcome, "confirm");
+  assert.equal(decision.action, "ask");
+  assert.deepEqual(decision.proposed, {
+    action: "open_app",
+    name: "Калькулятор",
+  });
+  assert.equal(decision.target, undefined);
+});
+
+async function loadMutatedController(t, source) {
+  const dir = mkdtempSync(join(tmpdir(), "jev-controller-tamper-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const moduleDir = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const remapped = source.replace(
+    new RegExp("from\\s+[\"']\\.\\/([^\"']+)[\"']", "g"),
+    (_, rel) =>
+      "from " + JSON.stringify(pathToFileURL(join(moduleDir, rel)).href),
+  );
+  const target = join(dir, "controller-mutant.mjs");
+  writeFileSync(target, remapped);
+  return import(pathToFileURL(target).href);
+}
+
+function openAppPredicate(mod) {
+  const transport = scriptedTransport([
+    resultFor(makeAnswers({ actionChoice: "open_app", targetChoice: "e5" })),
+  ]);
+  const decision = mod.createJevController({ transport })({
+    goal: "open Calculator",
+    state: CALC_STATE,
+    frameSeq: 0,
+  });
+  return (
+    decision.outcome === "act" &&
+    decision.action === "open_app" &&
+    decision.name === "Calculator" &&
+    !("target" in decision)
+  );
+}
+
+test("planted tamper: restoring the model target as the open_app name reddens the open_app check", async (t) => {
+  const source = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), "..", "controller.mjs"),
+    "utf8",
+  );
+  const baseline = await loadMutatedController(t, source);
+  assert.equal(openAppPredicate(baseline), true);
+  const nameLine = "      finalDecision.name = appName;";
+  assert.ok(source.includes(nameLine), "open_app name assignment must exist");
+  const mutant = await loadMutatedController(
+    t,
+    source.replace(
+      nameLine,
+      "      finalDecision.name = target.choice; finalDecision.target = target.choice;",
+    ),
+  );
+  assert.equal(openAppPredicate(mutant), false);
 });
 
 function readTraceFromText(text) {

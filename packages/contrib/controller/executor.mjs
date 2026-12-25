@@ -65,6 +65,7 @@ export const DEFAULT_SAFETY_TEXT_PATTERNS = [
 ];
 
 const CHECKBOX_ROLES = new Set(["checkbox", "switch"]);
+const ELEMENT_ID_PATTERN = /^e\d+$/;
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -242,8 +243,23 @@ function buildIntent(decision, { frame = null, goal = "", cache = null } = {}) {
       break;
     }
     case "open_app": {
-      const name = raw.name ?? raw.text ?? raw.target;
-      if (typeof name !== "string" || !name.trim()) {
+      // Name precedence: explicit name, then text, then target only when the
+      // target is not an element id. An element id is never an app name.
+      let name = [raw.name, raw.text].find(
+        (value) => typeof value === "string" && value.trim() !== "",
+      );
+      if (name === undefined) {
+        const targetName =
+          typeof raw.target === "string" ? raw.target.trim() : "";
+        if (targetName && !ELEMENT_ID_PATTERN.test(targetName)) {
+          name = targetName;
+        }
+      }
+      if (
+        typeof name !== "string" ||
+        !name.trim() ||
+        ELEMENT_ID_PATTERN.test(name.trim())
+      ) {
         return fail("invalid_action_params");
       }
       params = { name: name.trim() };

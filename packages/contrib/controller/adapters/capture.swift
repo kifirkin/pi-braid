@@ -4,8 +4,8 @@
 //
 // Usage:
 //   capture --status
-//   capture --input <png|jpg> --out <png|jpg> [--max-edge 1280] [--jpeg-quality 80]
-//   capture --out <png|jpg> [--max-edge 1280] [--jpeg-quality 80]
+//   capture --input <png|jpg> --out <png|jpg> [--max-edge 640] [--jpeg-quality 60]
+//   capture --out <png|jpg> [--max-edge 640] [--jpeg-quality 60]
 import Foundation
 import AppKit
 import CoreGraphics
@@ -18,8 +18,8 @@ struct CaptureOptions {
     var status = false
     var input: String? = nil
     var output: String? = nil
-    var maxEdge = 1280
-    var jpegQuality = 80
+    var maxEdge = 640
+    var jpegQuality = 60
 }
 
 func emit(_ object: [String: Any]) {
