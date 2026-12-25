@@ -46,6 +46,7 @@ import {
 import { createExecutor, plan as planExecutor } from "./executor.mjs";
 import { createAuditLog } from "./audit.mjs";
 import { createControllerLoop } from "./loop.mjs";
+import { runStatus } from "./status.mjs";
 import {
   benchmarkReplay,
   createFixtureTransport,
@@ -101,6 +102,7 @@ export const USAGE = `usage: cli.mjs <command> [options]
   run --live --goal <goal> [--enable] [--runs-dir <dir>] [--max-steps N] [--json]
   executor plan --decision-json <json|@file>
   bench [frames]
+  status [--json] [--config <path>] [--runs-dir <dir>]
   config check [--config <path>] [--json]
   probe [--live] [--image <path>] [--provider id] [--json]
   probe --vision [--systemone <url> <model>] [--json <path>]
@@ -2228,6 +2230,10 @@ async function main(argv = process.argv.slice(2)) {
   }
   if (cmd === "bench") {
     runBench(rest);
+    return;
+  }
+  if (cmd === "status") {
+    runStatus(rest);
     return;
   }
   if (cmd === "config") {

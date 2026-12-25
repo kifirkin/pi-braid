@@ -9,22 +9,23 @@ a pi extension.
 
 ## Layout
 
-| path                                                | role                                                                                                                 |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `controller.mjs`                                    | `createJevController`, `createLiveTransport`, state/questions builders, thresholds, safety floor                     |
-| `decision-client.mjs`                               | decision request builder, provider routing (agent-zero, venice), image asset validation, key resolution              |
-| `config.mjs`, `config.example.json`                 | defaults, strict validation, env overrides, safety regex compilation, config path under the braid home               |
-| `executor.mjs`                                      | action intents, final safety floor, one-shot confirmations, action ledger, effect verification              |
-| `loop.mjs`                                          | controller loop over injected boundaries: perceive, decide, floor, execute, verify, confirmation turn |
-| `audit.mjs`                                         | JSONL audit log with redaction, file modes and size rotation                                                  |
-| `harness.mjs`                                       | trace schema and validation, virtual clock, stub controller, mock executor, fixture transport, replay scoring, bench |
-| `vision-transport.mjs`                              | System One and vision-chat transports for the vision arm (image data URI path)                                       |
-| `perception/perception.mjs`, `perception/ocr.swift` | Vision OCR helper wrapper (single image and warm `--batch` mode) and `buildState` compaction from AX nodes and OCR lines |
+| path                                                | role                                                                                                                          |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `controller.mjs`                                    | `createJevController`, `createLiveTransport`, state/questions builders, thresholds, safety floor                              |
+| `decision-client.mjs`                               | decision request builder, provider routing (agent-zero, venice), image asset validation, key resolution                       |
+| `config.mjs`, `config.example.json`                 | defaults, strict validation, env overrides, safety regex compilation, config path under the braid home                        |
+| `executor.mjs`                                      | action intents, final safety floor, one-shot confirmations, action ledger, effect verification                                |
+| `loop.mjs`                                          | controller loop over injected boundaries: perceive, decide, floor, execute, verify, confirmation turn                         |
+| `audit.mjs`                                         | JSONL audit log with redaction, file modes and size rotation                                                                  |
+| `harness.mjs`                                       | trace schema and validation, virtual clock, stub controller, mock executor, fixture transport, replay scoring, bench          |
+| `vision-transport.mjs`                              | System One and vision-chat transports for the vision arm (image data URI path)                                                |
+| `perception/perception.mjs`, `perception/ocr.swift` | Vision OCR helper wrapper (single image and warm `--batch` mode) and `buildState` compaction from AX nodes and OCR lines      |
 | `adapters.mjs`, `adapters/*.swift`                  | live capture, accessibility tree and input helpers compiled with `swiftc`, adapters, the gated live sender and `perceiveLive` |
-| `cli.mjs`                                           | one CLI entry: `perceive`, `decide`, `replay`, `bench`, `config check`, `probe`                                      |
-| `fixtures/`, `perception/fixtures/`                 | traces, synthetic images and screens with manifests                                                                  |
-| `test/`                                             | node:test suites; `node --test packages/contrib/controller/test/`                                                    |
-| `DESIGN.md`                                         | full design contract, measured facts, latency budget, open items                                                     |
+| `cli.mjs`                                           | one CLI entry: `perceive`, `decide`, `replay`, `bench`, `status`, `config check`, `probe`                                     |
+| `status.mjs`                                        | `buildControllerStatus` snapshot over the effective config, provider key presence, runs dir counts and helper availability    |
+| `fixtures/`, `perception/fixtures/`                 | traces, synthetic images and screens with manifests                                                                           |
+| `test/`                                             | node:test suites; `node --test packages/contrib/controller/test/`                                                             |
+| `DESIGN.md`                                         | full design contract, measured facts, latency budget, open items                                                              |
 
 ## Exports
 
@@ -56,6 +57,8 @@ a pi extension.
 - `adapters.mjs`: `createCaptureAdapter`, `createAxAdapter`, `createInputAdapter`,
   `createLiveSender`, `perceiveLive`, `mapAxNode`, `ensureAdapterBinary`,
   `adapterBinaryPath`, `LiveAdapterError`.
+- `status.mjs`: `buildControllerStatus`, `formatStatusTable`, `runStatus`,
+  `providerHost`, `executableOnPath`, `ocrBinaryCached`, `parseStatusArgs`.
 
 ## Provider routing and image assets
 
@@ -89,6 +92,8 @@ node packages/contrib/controller/cli.mjs run --goal "Открой настрой
 node packages/contrib/controller/cli.mjs run --live --goal "turn on dark mode"
 node packages/contrib/controller/cli.mjs executor plan --decision-json '{"outcome":"act","action":"click_element","target":"e1"}'
 node packages/contrib/controller/cli.mjs bench 10000
+node packages/contrib/controller/cli.mjs status --json
+node packages/contrib/controller/cli.mjs status --runs-dir ~/.pi/agent/braid/controller/runs
 node packages/contrib/controller/cli.mjs probe --live --json
 node packages/contrib/controller/cli.mjs live status
 node packages/contrib/controller/cli.mjs live transform --input packages/contrib/controller/perception/fixtures/dense-1280x800.png --out /tmp/frame.jpg
@@ -111,7 +116,11 @@ a live refusal. `live status` prints helper
 availability and permission booleans from preflight checks only; `live transform`
 runs the capture helper in file mode; `live capture`, `live ax`, `live send` and
 `perceive --live` refuse `live_disabled` unless the config or `--enable` opts in
-and the preflight booleans are true. Keys are never printed.
+and the preflight booleans are true. `status` builds the read-only snapshot of the
+effective config, provider key presence (boolean only, never a key value), helper
+availability and the counts over the runs directory; `--json` prints the object and
+without it a short human table, exiting 0 even when the config or runs dir is missing.
+Keys are never printed.
 
 ## Configuration
 
@@ -143,5 +152,6 @@ configuration defaults and validation, provider routing and asset guards, the li
 capture/AX/input adapters (Swift compile, `--status` preflights and the file capture
 transform, plus injected-runner adapter tests), the controller loop (step state
 machine, confirmation turn, TTL and one-shot, effect verification, audit sequence,
-limits, CLI `run` offline path and live gate), and the CLI commands. No test touches
+limits, CLI `run` offline path and live gate), the status snapshot and its `status`
+CLI command, and the CLI commands. No test touches
 the network, a real screen or a live input event.

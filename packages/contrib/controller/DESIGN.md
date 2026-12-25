@@ -156,16 +156,16 @@ total wall / 4; lines, order and accuracy match one-shot exactly):
 
 | mode     | image            | one-shot wall ms p50 | batch vision ms p50 | batch wall total ms p50 | accuracy (one-shot / batch) |
 | -------- | ---------------- | -------------------: | ------------------: | ----------------------: | --------------------------: |
-| accurate | confirm-640x400  |               1615.4 |              1589.5 |                  3787.3 |                       4/4 / 4/4 |
-| accurate | dense-1280x800   |               1975.9 |              1054.0 |                  3787.3 |                     20/20 / 20/20 |
-| accurate | desktop-640x400  |               1532.8 |               657.6 |                  3787.3 |                       3/3 / 3/3 |
-| accurate | settings-640x400 |               1539.0 |               435.0 |                  3787.3 |                       4/4 / 4/4 |
-| fast     | confirm-640x400  |                360.3 |               342.0 |                   549.4 |                       2/4 / 2/4 |
-| fast     | dense-1280x800   |                464.5 |               119.8 |                   549.4 |                     12/20 / 12/20 |
-| fast     | desktop-640x400  |                358.8 |                25.0 |                   549.4 |                       2/3 / 2/3 |
-| fast     | settings-640x400 |                356.2 |                21.5 |                   549.4 |                       3/4 / 3/4 |
-| accurate | per-image p50    |               1665.8 |                     |           946.8 (avg) |                             |
-| fast     | per-image p50    |                385.0 |                     |           137.4 (avg) |                             |
+| accurate | confirm-640x400  |               1615.4 |              1589.5 |                  3787.3 |                   4/4 / 4/4 |
+| accurate | dense-1280x800   |               1975.9 |              1054.0 |                  3787.3 |               20/20 / 20/20 |
+| accurate | desktop-640x400  |               1532.8 |               657.6 |                  3787.3 |                   3/3 / 3/3 |
+| accurate | settings-640x400 |               1539.0 |               435.0 |                  3787.3 |                   4/4 / 4/4 |
+| fast     | confirm-640x400  |                360.3 |               342.0 |                   549.4 |                   2/4 / 2/4 |
+| fast     | dense-1280x800   |                464.5 |               119.8 |                   549.4 |               12/20 / 12/20 |
+| fast     | desktop-640x400  |                358.8 |                25.0 |                   549.4 |                   2/3 / 2/3 |
+| fast     | settings-640x400 |                356.2 |                21.5 |                   549.4 |                   3/4 / 3/4 |
+| accurate | per-image p50    |               1665.8 |                     |             946.8 (avg) |                             |
+| fast     | per-image p50    |                385.0 |                     |             137.4 (avg) |                             |
 
 Verdict: batch amortizes materially but does not lift accurate mode into the 600 ms
 interactive budget by itself. Per-image wall p50 drops from 1665.8 to 946.8 ms in
@@ -296,21 +296,21 @@ to `~/.pi/agent/braid/controller/config.json`; `BRAID_HOME` relocates the whole 
 and `JEV_CONTROLLER_CONFIG` overrides the file path. `config.example.json` at the
 module root mirrors the defaults.
 
-| key                            | defaults                                                                                                                                                    | notes                                                       |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| `provider`                     | `null`                                                                                                                                                      | pin one provider id or leave `null` for the ordered chain   |
-| `thresholds`                   | `stopAt 0.80`, `rePerceiveAt 0.40`, `confirmBelow 0.50`, `escalateSafeBelow 0.80`, `minActionProb 0.60`, `disagreementLimit 3`                              | same five gates and disagreement rule as above              |
-| `safety.forbiddenLabelWords`   | `send`, `delete`, `trash`, `pay`, `purchase`, `install`, `uninstall`, `password`, `permission`, `Удалить`, `Отправить`, `Оплатить`, `Установить`, `Стереть` | whole-word, case-insensitive, Latin and Cyrillic            |
-| `safety.forbiddenTextPatterns` | `rm\s+-rf`, `sudo\s`, `password\s*[:=]`                                                                                                                     | regular expression sources, case-insensitive                |
-| `caps`                         | `maxElements 120`, `maxLabelChars 200`, `maxValueChars 200`                                                                                                 | perception state caps                                       |
-| `providers`                    | `[agent-zero, venice]`                                                                                                                                      | ordered list of `{ id, baseUrl, model, keyEnv, timeoutMs }` |
-| `timeouts`                     | `interactiveMs 600`, `shadowMs 8000`                                                                                                                        | interactive fast path vs shadow/probe measurement           |
-| `ocr`                          | `languages ["ru-RU", "en-US"]`, `mode "accurate"`, `persistent false`                                                                                       | mode is `accurate` or `fast`; `persistent` prefers the warm batch helper over one-shot when true |
-| `harness.stageDefaults`        | `stateBuildMs 8`, `decisionMs 80`, `actionMs 6`                                                                                                             | replay defaults when a trace meta lacks them                |
-| `assets`                       | `minShortSide 320`, `maxBytes 2097152`                                                                                                                      | image asset guards                                          |
+| key                            | defaults                                                                                                                                                    | notes                                                                                               |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `provider`                     | `null`                                                                                                                                                      | pin one provider id or leave `null` for the ordered chain                                           |
+| `thresholds`                   | `stopAt 0.80`, `rePerceiveAt 0.40`, `confirmBelow 0.50`, `escalateSafeBelow 0.80`, `minActionProb 0.60`, `disagreementLimit 3`                              | same five gates and disagreement rule as above                                                      |
+| `safety.forbiddenLabelWords`   | `send`, `delete`, `trash`, `pay`, `purchase`, `install`, `uninstall`, `password`, `permission`, `Удалить`, `Отправить`, `Оплатить`, `Установить`, `Стереть` | whole-word, case-insensitive, Latin and Cyrillic                                                    |
+| `safety.forbiddenTextPatterns` | `rm\s+-rf`, `sudo\s`, `password\s*[:=]`                                                                                                                     | regular expression sources, case-insensitive                                                        |
+| `caps`                         | `maxElements 120`, `maxLabelChars 200`, `maxValueChars 200`                                                                                                 | perception state caps                                                                               |
+| `providers`                    | `[agent-zero, venice]`                                                                                                                                      | ordered list of `{ id, baseUrl, model, keyEnv, timeoutMs }`                                         |
+| `timeouts`                     | `interactiveMs 600`, `shadowMs 8000`                                                                                                                        | interactive fast path vs shadow/probe measurement                                                   |
+| `ocr`                          | `languages ["ru-RU", "en-US"]`, `mode "accurate"`, `persistent false`                                                                                       | mode is `accurate` or `fast`; `persistent` prefers the warm batch helper over one-shot when true    |
+| `harness.stageDefaults`        | `stateBuildMs 8`, `decisionMs 80`, `actionMs 6`                                                                                                             | replay defaults when a trace meta lacks them                                                        |
+| `assets`                       | `minShortSide 320`, `maxBytes 2097152`                                                                                                                      | image asset guards                                                                                  |
 | `executor`                     | `enabled true`, `confirmationTtlMs 120000`, `auditDir "controller/runs"`, `auditTypedText false`, `refusalCodes [...]`, `dryRunSender true`                 | auditDir resolves under the braid home when relative; dryRunSender is the only sender class shipped |
-| `loop`                         | `maxSteps 20`, `maxConsecutiveRefusals 2`                                                                                                                   | step budget and consecutive refusal budget for the controller loop |
-| `live`                         | `enabled false`, `captureMaxEdge 1280`, `jpegQuality 80`, `axMaxDepth 8`, `axMaxNodes 200`, `ocrFallbackBelow 5`                                            | macOS live adapters: off by default, preflight-only status checks, never prompts |
+| `loop`                         | `maxSteps 20`, `maxConsecutiveRefusals 2`                                                                                                                   | step budget and consecutive refusal budget for the controller loop                                  |
+| `live`                         | `enabled false`, `captureMaxEdge 1280`, `jpegQuality 80`, `axMaxDepth 8`, `axMaxNodes 200`, `ocrFallbackBelow 5`                                            | macOS live adapters: off by default, preflight-only status checks, never prompts                    |
 
 `loadConfig()` returns `{ config, warnings, path, exists }`. Unknown keys warn and are
 ignored; a wrong type or out-of-range value throws with the full key path (for example
@@ -330,22 +330,23 @@ catches Cyrillic destructive labels (`Удалить`, `Отправить`, `О
 
 One entry: `node packages/contrib/controller/cli.mjs <command>`.
 
-| command                                                                                  | what it does                                                                                                                                                                                                                                |
-| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `perceive --image <path> [--image <path> ...] [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]` | runs the OCR helper (or the config's OCR mode/languages) plus `buildState`, prints state, timing, OCR line count and element count; a single `--image` keeps that output, repeated flags or `--batch <p1,p2,...>` run the warm batch helper and print `{ images, totalMs, results }` with per-image `ocrMs`, `buildMs` and `totalMs` |
-| `decide --state <json                                                                    | @file> [--goal X] [--image <path>] [--provider id] [--live] [--json]`                                                                                                                                                                       | dry-run builds the request and prints state, questions, asset metadata and request byte count without network; `--live` sends one routed decision over at most 2 gateway calls and prints provider, model, latency, usage, attempts and answers |
-| `replay <trace.jsonl> [--json]`                                                          | replays a trace through the fixture transport and JEV controller (or stub controller for a trace with no recorded answers), prints the score                                                                                                |
-| `run --goal <goal> --trace <trace.jsonl> [--runs-dir <dir>] [--max-steps N] [--json]`     | offline loop over the trace frames: fixture transport, dry-run sender, audit file under the runs dir (a fresh temp dir when the flag is absent); prints the summary, step table and audit path. A trace with a confirm decision ends `awaiting_confirmation` with the confirm id: a CLI invocation persists no pending state, so the confirmation turn is answered in-process (`loop.confirm(confirmId, { ok })`) from the voice seat or UI |
-| `run --live --goal <goal> [--enable] [--runs-dir <dir>] [--max-steps N] [--json]`         | live loop over perceiveLive, the routed decision client and createLiveSender; refuses `live_disabled` unless the config or `--enable` opts in, then refuses with the helper `--status` preflight code before the loop or any request starts |
-| `bench [frames]`                                                                         | three synthetic-trace throughput runs, best reported                                                                                                                                                                                        |
-| `config check [--config <path>] [--json]`                                                | validates the effective config and prints the path, existence, warnings and effective config                                                                                                                                                |
-| `probe [--live] [--image <path>] [--provider id] [--json]`                               | without `--live` prints the plan and spends no call; `--live` runs one text decision and one image-asset decision with the 640x400 fixture screen (or `--image`), budget 4 gateway calls total, falling over per leg and recording failures |
-| `probe --vision [--systemone <url> <model>] [--json <path>]`                             | the legacy vision probe legs with their own budgets and skip conditions                                                                                                                                                                     |
-| `live status [--json]`                                                                   | prints capture/ax/input helper availability and the permission booleans from each `--status` preflight; never prompts                                                                                                                       |
-| `live transform --input <png\|jpg> --out <png\|jpg> [--max-edge N] [--jpeg-quality N]`   | runs capture.swift in file mode on an existing image and verifies the printed dims/bytes/sha256                                                                                                                                            |
-| `live capture [--out <path>] [--enable]`                                                 | live ScreenCaptureKit capture; refuses `live_disabled` unless the config or `--enable` opts in and the screen-recording preflight is true                                                                                                   |
-| `live ax [--enable]`                                                                     | live accessibility tree dump; refuses `live_disabled` unless opted in and the accessibility preflight is true                                                                                                                               |
-| `live send --action <json\|@file> [--enable]`                                            | live CGEvent input through the input helper; refuses `live_disabled` unless opted in and both input preflights are true                                                                                                                     |
+| command                                                                                                       | what it does                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `perceive --image <path> [--image <path> ...] [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]` | runs the OCR helper (or the config's OCR mode/languages) plus `buildState`, prints state, timing, OCR line count and element count; a single `--image` keeps that output, repeated flags or `--batch <p1,p2,...>` run the warm batch helper and print `{ images, totalMs, results }` with per-image `ocrMs`, `buildMs` and `totalMs`                                                                                                        |
+| `decide --state <json                                                                                         | @file> [--goal X] [--image <path>] [--provider id] [--live] [--json]`                                                                                                                                                                                                                                                                                                                                                                       | dry-run builds the request and prints state, questions, asset metadata and request byte count without network; `--live` sends one routed decision over at most 2 gateway calls and prints provider, model, latency, usage, attempts and answers |
+| `replay <trace.jsonl> [--json]`                                                                               | replays a trace through the fixture transport and JEV controller (or stub controller for a trace with no recorded answers), prints the score                                                                                                                                                                                                                                                                                                |
+| `run --goal <goal> --trace <trace.jsonl> [--runs-dir <dir>] [--max-steps N] [--json]`                         | offline loop over the trace frames: fixture transport, dry-run sender, audit file under the runs dir (a fresh temp dir when the flag is absent); prints the summary, step table and audit path. A trace with a confirm decision ends `awaiting_confirmation` with the confirm id: a CLI invocation persists no pending state, so the confirmation turn is answered in-process (`loop.confirm(confirmId, { ok })`) from the voice seat or UI |
+| `run --live --goal <goal> [--enable] [--runs-dir <dir>] [--max-steps N] [--json]`                             | live loop over perceiveLive, the routed decision client and createLiveSender; refuses `live_disabled` unless the config or `--enable` opts in, then refuses with the helper `--status` preflight code before the loop or any request starts                                                                                                                                                                                                 |
+| `bench [frames]`                                                                                              | three synthetic-trace throughput runs, best reported                                                                                                                                                                                                                                                                                                                                                                                        |
+| `status [--json] [--config <path>] [--runs-dir <dir>]`                                                        | read-only snapshot of the effective config, provider key presence (boolean only), helper availability and the audit run counts over the runs directory; `--json` prints the snapshot object, otherwise a short human table; exits 0 even when config or runs dir is missing                                                                                                                                                                 |
+| `config check [--config <path>] [--json]`                                                                     | validates the effective config and prints the path, existence, warnings and effective config                                                                                                                                                                                                                                                                                                                                                |
+| `probe [--live] [--image <path>] [--provider id] [--json]`                                                    | without `--live` prints the plan and spends no call; `--live` runs one text decision and one image-asset decision with the 640x400 fixture screen (or `--image`), budget 4 gateway calls total, falling over per leg and recording failures                                                                                                                                                                                                 |
+| `probe --vision [--systemone <url> <model>] [--json <path>]`                                                  | the legacy vision probe legs with their own budgets and skip conditions                                                                                                                                                                                                                                                                                                                                                                     |
+| `live status [--json]`                                                                                        | prints capture/ax/input helper availability and the permission booleans from each `--status` preflight; never prompts                                                                                                                                                                                                                                                                                                                       |
+| `live transform --input <png\|jpg> --out <png\|jpg> [--max-edge N] [--jpeg-quality N]`                        | runs capture.swift in file mode on an existing image and verifies the printed dims/bytes/sha256                                                                                                                                                                                                                                                                                                                                             |
+| `live capture [--out <path>] [--enable]`                                                                      | live ScreenCaptureKit capture; refuses `live_disabled` unless the config or `--enable` opts in and the screen-recording preflight is true                                                                                                                                                                                                                                                                                                   |
+| `live ax [--enable]`                                                                                          | live accessibility tree dump; refuses `live_disabled` unless opted in and the accessibility preflight is true                                                                                                                                                                                                                                                                                                                               |
+| `live send --action <json\|@file> [--enable]`                                                                 | live CGEvent input through the input helper; refuses `live_disabled` unless opted in and both input preflights are true                                                                                                                                                                                                                                                                                                                     |
 
 `probe --live` uses the shadow timeout (8000 ms) by default so a slow gateway tail is
 measured instead of cut at 600 ms; `decide --live` uses the interactive timeout
@@ -418,18 +419,18 @@ Every normalized decision becomes an action intent with a deterministic id over
 `(goal, frameSeq, action, target, text)`, the bound `frameSeq` and `stateHash`, its
 kind and params:
 
-| kind            | params                                | intent id seed fields     |
-| --------------- | ------------------------------------- | ------------------------- |
-| `click_element` | `{ target, label?, bbox? }`           | action, target            |
-| `click_point`   | `{ x, y }`                            | action                    |
-| `type_text`     | `{ text, target?, label? }`           | action, target, text      |
-| `key`           | `{ chord }`                           | action                    |
-| `scroll`        | `{ dx, dy }`                          | action                    |
-| `open_app`      | `{ name }`                            | action                    |
-| `focus_window`  | `{ title }`                           | action, target, text      |
-| `read_screen`   | `{}`                                  | action                    |
-| `ask`           | `{ question }`                        | action, text              |
-| `stop`          | `{}`                                  | action                    |
+| kind            | params                      | intent id seed fields |
+| --------------- | --------------------------- | --------------------- |
+| `click_element` | `{ target, label?, bbox? }` | action, target        |
+| `click_point`   | `{ x, y }`                  | action                |
+| `type_text`     | `{ text, target?, label? }` | action, target, text  |
+| `key`           | `{ chord }`                 | action                |
+| `scroll`        | `{ dx, dy }`                | action                |
+| `open_app`      | `{ name }`                  | action                |
+| `focus_window`  | `{ title }`                 | action, target, text  |
+| `read_screen`   | `{}`                        | action                |
+| `ask`           | `{ question }`              | action, text          |
+| `stop`          | `{}`                        | action                |
 
 The final safety floor runs in the executor before any sender call, independent of the
 controller's own gate, in this order (a refusal returns `{ ok: false, refused: true,
@@ -468,16 +469,16 @@ stays a map lookup.
 Effect verification (`verifyEffect(actionRecord, prevState, nextState, { prevScreenshotSha,
 nextScreenshotSha })`) is deterministic and returns `{ verified, reason }`:
 
-| kind                     | expectation                                                                            |
-| ------------------------ | -------------------------------------------------------------------------------------- |
-| `click_element` checkbox/switch | `checked` flips, or the target's `value` changes (`checked_flipped`, `value_changed`) |
-| `click_element` other    | text state changed (`state_changed`)                                                   |
-| `type_text`              | typed text (or a non-trivial prefix) in the next focused/field value or element label/text (`text_present`, `text_prefix_present`) |
-| `key`, `scroll`, `click_point` | text state changed (`state_changed`), or `expectedEffect: "no-change"` accepts a no-op (`no_change_allowed`) |
-| `open_app`               | next `app` equals the requested name, case-insensitive (`app_matches`)                 |
-| `focus_window`           | next `window_title` contains the requested title (`window_title_matches`)               |
-| `ask`, `stop`, `read_screen` | no OS effect, verified true immediately (`no_os_effect`)                               |
-| anything else            | `{ verified: false, reason: "unverifiable_effect" }`                                  |
+| kind                            | expectation                                                                                                                        |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `click_element` checkbox/switch | `checked` flips, or the target's `value` changes (`checked_flipped`, `value_changed`)                                              |
+| `click_element` other           | text state changed (`state_changed`)                                                                                               |
+| `type_text`                     | typed text (or a non-trivial prefix) in the next focused/field value or element label/text (`text_present`, `text_prefix_present`) |
+| `key`, `scroll`, `click_point`  | text state changed (`state_changed`), or `expectedEffect: "no-change"` accepts a no-op (`no_change_allowed`)                       |
+| `open_app`                      | next `app` equals the requested name, case-insensitive (`app_matches`)                                                             |
+| `focus_window`                  | next `window_title` contains the requested title (`window_title_matches`)                                                          |
+| `ask`, `stop`, `read_screen`    | no OS effect, verified true immediately (`no_os_effect`)                                                                           |
+| anything else                   | `{ verified: false, reason: "unverifiable_effect" }`                                                                               |
 
 A screenshot sha change with identical text state counts as a visual change
 (`visual_change`) only when the decision carries `expectedEffect: "visual"`. A
@@ -534,14 +535,14 @@ reused by the next step instead of lost) and runs in a fixed order:
    normal deciding resumes on the same frame;
 3. otherwise ask `decide` and act on the outcome.
 
-| outcome       | executor call                    | result                                                                                 |
-| ------------- | -------------------------------- | -------------------------------------------------------------------------------------- |
-| `act`         | `execute({ decision, frame })`   | executed, refused or failed recorded; a verification is armed for the next frame        |
-| `stop`        | `execute({ decision, frame })`   | the floor refuses `outcome_not_act` before any sender; the run finishes `done`          |
-| `re-perceive` | `execute({ decision, frame })`   | the floor refuses `outcome_not_act`; the run continues with the next frame              |
-| `escalate`    | none                             | the question and reason are surfaced; the run finishes `escalated`                      |
-| `confirm`     | none                             | the proposal is stored as pending; the run pauses `awaiting_confirmation`               |
-| anything else | none                             | the run finishes `error` (`unknown_outcome`)                                            |
+| outcome       | executor call                  | result                                                                           |
+| ------------- | ------------------------------ | -------------------------------------------------------------------------------- |
+| `act`         | `execute({ decision, frame })` | executed, refused or failed recorded; a verification is armed for the next frame |
+| `stop`        | `execute({ decision, frame })` | the floor refuses `outcome_not_act` before any sender; the run finishes `done`   |
+| `re-perceive` | `execute({ decision, frame })` | the floor refuses `outcome_not_act`; the run continues with the next frame       |
+| `escalate`    | none                           | the question and reason are surfaced; the run finishes `escalated`               |
+| `confirm`     | none                           | the proposal is stored as pending; the run pauses `awaiting_confirmation`        |
+| anything else | none                           | the run finishes `error` (`unknown_outcome`)                                     |
 
 Every decision except `confirm` passes the floor, the same way the replay harness
 submits every decision. A stop or re-perceive decision never reaches a sender: the
@@ -642,13 +643,13 @@ the same rule.
 
 ### Statuses
 
-| status                  | meaning                                                                                                                              |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `done`                  | a `stop` decision ended the run (terminal)                                                                                           |
-| `awaiting_confirmation` | a `confirm` decision paused the run with a pending question                                                                          |
-| `escalated`             | an `escalate` decision ended the run; `question` and `reason` are set                                                                |
-| `stopped_by_owner`      | the owner answered `{ ok: false }` (terminal)                                                                                        |
-| `max_steps`             | the step budget ran out (terminal)                                                                                                   |
+| status                  | meaning                                                                                                                                                                                                   |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `done`                  | a `stop` decision ended the run (terminal)                                                                                                                                                                |
+| `awaiting_confirmation` | a `confirm` decision paused the run with a pending question                                                                                                                                               |
+| `escalated`             | an `escalate` decision ended the run; `question` and `reason` are set                                                                                                                                     |
+| `stopped_by_owner`      | the owner answered `{ ok: false }` (terminal)                                                                                                                                                             |
+| `max_steps`             | the step budget ran out (terminal)                                                                                                                                                                        |
 | `error`                 | `frames_exhausted`, `perceive_error`, `decide_error`, `invalid_decision`, `invalid_perceive`, `frame_seq_not_increasing`, `unknown_outcome` or `consecutive_refusals`, named in `error.reason` (terminal) |
 
 ### Result and summary
@@ -716,7 +717,7 @@ no binary is committed. `adapters.mjs` wraps them, and every live call stays beh
     top-left points. Roles are normalized to the perception vocabulary (`button`,
     `checkbox`, `switch`, `text`, `textbox`, `window`, ...). It prints
     `{ app, windowTitle, width, height, nodes: [ { role, label, value, bbox: [x, y, w, h],
-    focused, enabled } ] }`; `width` and `height` are the main screen point size.
+focused, enabled } ] }`; `width` and `height` are the main screen point size.
 - `input.swift`
   - `--status` prints `{ "accessibilityTrusted": bool, "postEventAccess": bool }` from
     `AXIsProcessTrusted()` and `CGPreflightPostEventAccess()`, never prompting.
@@ -740,7 +741,7 @@ no binary is committed. `adapters.mjs` wraps them, and every live call stays beh
   `transformFile(input, out)` and `capture({ outPath? })`. It parses the helper JSON,
   enforces a short side of at least 320, recomputes the output file sha256 and byte
   count and compares them with the printed values, and returns `{ image: { path,
-  sha256, mime, width, height } }` for a live capture. Helper exit 3 throws a
+sha256, mime, width, height } }` for a live capture. Helper exit 3 throws a
   `LiveAdapterError` with code `screen_recording_not_granted`; other codes are
   `short_side_below_minimum`, `sha_mismatch`, `bytes_mismatch` and the helper error.
 - `createAxAdapter({ run, maxDepth, maxNodes })` exposes `status()` and `dump()`.
@@ -750,7 +751,7 @@ no binary is committed. `adapters.mjs` wraps them, and every live call stays beh
 - `createInputAdapter({ run })` exposes `status()` and `sendPayload(payload)`.
 - `createLiveSender({ run, enabled = false, safety })` implements the executor's
   `sender(intent)`. Disabled returns `{ ok: false, refused: true, reason:
-  "live_disabled" }` without invoking a helper. Enabled re-checks the executor safety
+"live_disabled" }` without invoking a helper. Enabled re-checks the executor safety
   floor on the intent with the same config patterns (dangerous target, forbidden
   label, text and name) before mapping the intent to one input.swift JSON action on
   stdin and reports `{ ok, error? }`; helper exit 3 becomes
@@ -763,11 +764,11 @@ no binary is committed. `adapters.mjs` wraps them, and every live call stays beh
 
 ### Permission mapping
 
-| need                     | permission                                   | preflight                                      | a false preflight |
-| ------------------------ | -------------------------------------------- | ---------------------------------------------- | ----------------- |
-| `capture.swift` live     | Screen Recording                             | `CGPreflightScreenCaptureAccess()`             | `screen_recording_not_granted`, exit 3, no prompt |
-| `ax.swift` dump          | Accessibility                                | `AXIsProcessTrusted()`                         | `accessibility_not_granted`, exit 3, no prompt |
-| `input.swift` events     | Accessibility and post-event access          | `AXIsProcessTrusted() && CGPreflightPostEventAccess()` | `accessibility_not_granted`, exit 3, no prompt |
+| need                 | permission                          | preflight                                              | a false preflight                                 |
+| -------------------- | ----------------------------------- | ------------------------------------------------------ | ------------------------------------------------- |
+| `capture.swift` live | Screen Recording                    | `CGPreflightScreenCaptureAccess()`                     | `screen_recording_not_granted`, exit 3, no prompt |
+| `ax.swift` dump      | Accessibility                       | `AXIsProcessTrusted()`                                 | `accessibility_not_granted`, exit 3, no prompt    |
+| `input.swift` events | Accessibility and post-event access | `AXIsProcessTrusted() && CGPreflightPostEventAccess()` | `accessibility_not_granted`, exit 3, no prompt    |
 
 Owner permission steps, to run by hand before the first live call:
 
@@ -1107,6 +1108,89 @@ asset decision through the provider chain within four gateway calls. Gateway rou
 asset acceptance and latency for that run are recorded in the module report under
 `braid-docs/reports/`; the design contract here is the shape of the request, the route
 order and the budget, not a latency guarantee.
+
+## Status snapshot
+
+`status.mjs` (`buildControllerStatus`, `formatStatusTable`, `runStatus`) builds one
+read-only snapshot of the effective config, provider key presence, helper availability
+and the audit runs directory; `cli.mjs status [--json] [--config <path>] [--runs-dir
+<dir>]` prints it as pretty JSON with `--json` and as a short human table otherwise.
+The command exits 0 even when the config file or the runs directory is missing (the
+snapshot carries `exists: false` and zeros); a hard error such as malformed config
+JSON or an unknown flag exits 1. The snapshot is the object the Desk UI reads from
+`<braid home>/controller/status.json` next to the runs dir.
+
+The snapshot shape (exact keys; `runs.malformed` and `runs.readErrors` are additive):
+
+```
+{
+  generatedAt: epoch ms,
+  controller: {
+    configPath, exists,
+    liveEnabled,
+    ocr: { mode, persistent },
+    loop: { maxSteps, maxConsecutiveRefusals },
+    thresholds: { stopAt, rePerceiveAt, confirmBelow, escalateSafeBelow, minActionProb, disagreementLimit },
+    providers: [{ id, model, host, keyPresent }],
+    safety: { forbiddenLabelWords: count, forbiddenTextPatterns: count }
+  },
+  runs: {
+    dir, exists, count, bytes, entries,
+    decisions, executed, refused, witnesses, failed, verified, unverified,
+    providers: [ids], models: [ids], latestAt, latestRunId,
+    malformed, readErrors
+  },
+  helpers: { swiftc, ocrBinaryCached }
+}
+```
+
+`controller` comes from `loadConfig`: thresholds, loop limits, OCR mode and
+persistent flag, `live.enabled`, safety list counts and the resolved config path plus
+whether that file exists. A missing config file (explicit `--config`, `JEV_
+CONTROLLER_CONFIG` or the default path) yields the defaults plus env overrides with
+`exists: false` instead of an error. Each provider maps to `id`, `model`, `host`
+(hostname from `baseUrl`, plus a non-default port, or null on an unparsable URL) and
+`keyPresent`, a boolean from `resolveProviderKey` over the environment and
+`~/.zshenv`. A resolver error or a missing file reads as `keyPresent: false`. The key
+value never enters the snapshot, the human table or any log line.
+
+`runs` reads `<braid home>/controller/runs` by default (`--runs-dir` overrides) with
+the audit reader's discipline: only regular `*.jsonl` files, checked with `lstat` and
+opened with `O_NOFOLLOW`, so symlinks, directories and other extensions are skipped.
+`bytes` is the total size of those regular files; `count` is the number of run files.
+Each file is read from its last 1 MiB (a tail starting mid-line drops the incomplete
+head line), parsed line by line, and only the last 200 valid entries per file are
+counted, so `entries` is the number of counted entries and huge runs are tail-counted.
+Malformed lines are skipped and counted in `malformed`; unreadable directory, file or
+open failures increment `readErrors` and never throw.
+
+Counting per entry:
+
+| entry              | rule                                                                | counter      |
+| ------------------ | ------------------------------------------------------------------- | ------------ |
+| `type: "decision"` | every decision line                                                 | `decisions`  |
+| `type: "execute"`  | `status !== "failed"`                                               | `executed`   |
+| `type: "execute"`  | `status === "failed"`                                               | `failed`     |
+| `type: "refused"`  | `reason === "outcome_not_act"` (floor witness for stop/re-perceive) | `witnesses`  |
+| `type: "refused"`  | any other reason                                                    | `refused`    |
+| `type: "verify"`   | `verified === true`                                                 | `verified`   |
+| `type: "verify"`   | `verified !== true`                                                 | `unverified` |
+
+`providers` and `models` are the sorted unique non-null strings on counted decision
+lines. The loop's own audit decision line carries no `provider` or `model` field, so
+both arrays stay empty for runs written by that shape until a line names them.
+`latestAt` is the maximum finite numeric `at` across counted entries (epoch ms
+from live runs or virtual trace ms from offline runs); `latestRunId` is the file id
+(its name without `.jsonl`) with the newest mtime. A missing directory yields
+`exists: false` with zeros, empty arrays and null `latestAt`/`latestRunId`. A line with
+`status: null` counts as `executed` because only `status === "failed"` is a failure.
+
+`helpers.swiftc` scans the explicit `PATH` (env, else process) for an executable
+`swiftc` file without running it. `helpers.ocrBinaryCached` computes the sha-keyed
+binary path for the current `perception/ocr.swift` through `ocrBinaryPath()` and tests
+whether it already exists, without compiling. Tests inject `now`, `runsDir`,
+`configPath`, `resolveKey`, `zshenvText`, `swiftcPathEnv`, `ocrCacheRoot` and
+`ocrSourcePath` to stay deterministic and off the host.
 
 ## Next increments
 
