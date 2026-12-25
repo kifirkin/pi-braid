@@ -8,7 +8,7 @@
 // the executor stays the last gate before any sender call.
 import { createHash } from "node:crypto";
 import { createAuditLog, redactText } from "./audit.mjs";
-import { stateHash } from "./controller.mjs";
+import { normalizeProbabilities, stateHash } from "./controller.mjs";
 import { NO_EFFECT_KINDS } from "./executor.mjs";
 
 export const LOOP_STATUSES = [
@@ -37,6 +37,10 @@ export const DEFAULT_CONFIRMATION_TTL_MS = 120000;
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function nonEmptyString(value) {
+  return typeof value === "string" && value.trim() !== "" ? value : null;
 }
 
 function clone(value) {
@@ -213,6 +217,15 @@ export function createControllerLoop({
       entry.proposed = redactProposed(decision.proposed, state);
     }
     if (extra.confirmId) entry.confirmId = extra.confirmId;
+    const source = isObject(extra.result) ? extra.result : null;
+    const provider =
+      nonEmptyString(decision.provider) ?? nonEmptyString(source?.provider);
+    const model =
+      nonEmptyString(decision.model) ?? nonEmptyString(source?.model);
+    if (provider !== null) entry.provider = provider;
+    if (model !== null) entry.model = model;
+    const probabilities = normalizeProbabilities(decision.probabilities);
+    if (probabilities) entry.probabilities = probabilities;
     return entry;
   }
 
@@ -553,7 +566,7 @@ export function createControllerLoop({
         confirmed: true,
       };
       summary.decisions++;
-      auditEntry({
+      const confirmEntry = {
         at,
         type: "confirm",
         id: confirmedId,
@@ -566,7 +579,13 @@ export function createControllerLoop({
         stateHash: decision.stateHash,
         expiresAt: pending.expiresAt,
         answeredAt: pending.confirmedAt ?? null,
-      });
+      };
+      if (pending.provider) confirmEntry.provider = pending.provider;
+      if (pending.model) confirmEntry.model = pending.model;
+      if (isObject(pending.probabilities)) {
+        confirmEntry.probabilities = pending.probabilities;
+      }
+      auditEntry(confirmEntry);
       const entry = pushStep({
         frameSeq: frame.seq,
         outcome: "confirm",
@@ -600,8 +619,9 @@ export function createControllerLoop({
       });
       return snapshot();
     }
-    const decision =
-      isObject(raw) && isObject(raw.decision) ? raw.decision : raw;
+    const wrapped = isObject(raw) && isObject(raw.decision);
+    const decision = wrapped ? raw.decision : raw;
+    const decideResult = wrapped && isObject(raw.result) ? raw.result : null;
     if (
       !isObject(decision) ||
       typeof decision.action !== "string" ||
@@ -635,6 +655,7 @@ export function createControllerLoop({
     auditEntry(
       decisionAuditEntry(normalized, frame, state, at, {
         confirmId: confirmIdNow,
+        result: decideResult,
       }),
     );
 
@@ -731,6 +752,12 @@ export function createControllerLoop({
         confirmed: false,
         confirmedAt: null,
         label: targetElement?.label ?? null,
+        provider:
+          nonEmptyString(decision.provider) ??
+          nonEmptyString(decideResult?.provider),
+        model:
+          nonEmptyString(decision.model) ?? nonEmptyString(decideResult?.model),
+        probabilities: normalizeProbabilities(decision.probabilities),
       };
       pending = pendingEntry;
       summary.confirmationsAsked++;
@@ -851,11 +878,18 @@ export function createControllerLoop({
     };
   }
 
-  // The element label is kept on the pending record for redaction and is not
-  // part of the public question shape.
+  // The element label is kept on the pending record for redaction, and the
+  // decider identity and probabilities for the confirmed audit entry; neither
+  // is part of the public question shape.
   function publicPending() {
     if (!pending) return null;
-    const { label: _label, ...rest } = pending;
+    const {
+      label: _label,
+      provider: _provider,
+      model: _model,
+      probabilities: _probabilities,
+      ...rest
+    } = pending;
     return rest;
   }
 
