@@ -1415,7 +1415,7 @@
       }
     },
     "pi-braid-contrib@0.9.0": {
-      "released_from": "85bece6ce622e14a1d44d3a756d06ea018d250be",
+      "released_from": "b2af9ca7b7fc6a14ecd3c61390927b00f62ad820",
       "source": "tree",
       "files": {
         "AGENTS.md": "535546ba77316ec387e0fe333eb6457aff1d65ddc9289608612a65e5e4918eed",
@@ -1448,7 +1448,7 @@
         "codebase/types.ts": "aea733c6bee283d7f1db464dc7d9be279fa82cc36cddcd51e919fc6e3b042748",
         "codebase/walk.ts": "86d27e0efd8fd324fba190dad4c1ff795ed0d85047c773c3d074db22df9d98cf",
         "controller/DESIGN.md": "a65c04ce502fbddbade4846dd261e7b570ff5ced8c8412d58f5627eb717c62c3",
-        "controller/README.md": "f87e10a3c5cd1cd33f8c439b125072e23129329ec379dbbe7f49eaea16d40c41",
+        "controller/README.md": "6fdef71643a396a4324021416a0e3a24363256ba18e960ffb46e9ae6032a0a46",
         "controller/adapters.mjs": "064dca8f0b38a1ef33320216d6f6f82c2715db5d7808550fc4a864e7b7686efa",
         "controller/adapters/ax.swift": "94a9ff3ccaf1147bd339c340b0245c41ba27df55ca4ba5528c294e62b22676dd",
         "controller/adapters/capture.swift": "3ecab6c6a6c964baac8c1ec6bd1392987322903d208d13c13c0b7bdd34e3f54d",
@@ -1553,7 +1553,7 @@
         "network-monitor/watch-plan.ts": "7ad635f93b24b2b3327cb59741c5f1e8e0516d13b72d28c22e17ade6ded81887",
         "observatory/index.ts": "f204ab59245067055497cd3d018e45e3edb135712201232665bb7af3c9b51fde",
         "observatory/tool-inputs.ts": "a604049f6ca23b456a382aeef0d1726257694b3f85e26d1a0cd8affb0af689c5",
-        "package.json": "59e12227a074462a98cf8577e6f478b3f5d5f9a4c3440b89ee838f152655e922",
+        "package.json": "6a6a8ae5821d67a47d35b3493cde939a34773270da9f14a213afaca65cd273c9",
         "path-security/index.ts": "3ec1883eecc4f9918034f582385c29ca3f35df061101890c0efaf622c651267e",
         "path-security/vet-filter.ts": "591b128c3b99578e06cf0c6c420dc1dc393eafa97e8b7ff43c6b3324198fcb0d",
         "rate-limiter/index.ts": "20e751ff7b7fe37184947b30b998eecc226ed577e0fe89b60f10d7fd7733f9ab",

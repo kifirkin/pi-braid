@@ -25,7 +25,7 @@ a pi extension.
 | `cli.mjs`                                                                        | one CLI entry: `perceive`, `decide`, `replay`, `run`, `confirm`, `bench`, `status`, `config check`, `probe`                                                                                |
 | `status.mjs`                                                                     | `buildControllerStatus` snapshot over the effective config, provider key presence, runs dir counts, helper availability and the confirm mailbox pending state                              |
 | `fixtures/`, `perception/fixtures/`                                              | traces, synthetic images and screens with manifests                                                                                                                                        |
-| `test/`                                                                          | node:test suites; `node --test packages/contrib/controller/test/`                                                                                                                          |
+| `test/`                                                                          | node:test suites; `node --test packages/contrib/controller/test/*.test.mjs`                                                                                                                |
 | `DESIGN.md`                                                                      | full design contract, measured facts, latency budget, open items                                                                                                                           |
 
 ## Exports
@@ -166,7 +166,7 @@ provider pin, `JEV_CONTROLLER_LIVE_ENABLED` and `JEV_CONTROLLER_LOOP_MAX_STEPS`.
 ## Tests
 
 ```bash
-node --test packages/contrib/controller/test/
+node --test packages/contrib/controller/test/*.test.mjs
 ```
 
 The suites cover the controller gates and safety floor, the executor intents, floor,
