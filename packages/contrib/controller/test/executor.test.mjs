@@ -67,7 +67,12 @@ const SWITCH_OFF = () =>
   ]);
 
 function actClick(target = "e1") {
-  return { outcome: "act", action: "click_element", target, reason: "model_choice" };
+  return {
+    outcome: "act",
+    action: "click_element",
+    target,
+    reason: "model_choice",
+  };
 }
 
 function fakeSender() {
@@ -82,13 +87,28 @@ function fakeSender() {
 
 test("plan builds a deterministic intent for every documented action kind", () => {
   const decisions = [
-    [{ outcome: "act", action: "click_element", target: "e1", label: "Dark mode", bbox: [1, 2, 3, 4] }, "click_element"],
+    [
+      {
+        outcome: "act",
+        action: "click_element",
+        target: "e1",
+        label: "Dark mode",
+        bbox: [1, 2, 3, 4],
+      },
+      "click_element",
+    ],
     [{ outcome: "act", action: "click_point", x: 10, y: 20 }, "click_point"],
-    [{ outcome: "act", action: "type_text", target: "e1", text: "hello" }, "type_text"],
+    [
+      { outcome: "act", action: "type_text", target: "e1", text: "hello" },
+      "type_text",
+    ],
     [{ outcome: "act", action: "key", key: "meta+s" }, "key"],
     [{ outcome: "act", action: "scroll", delta: 120 }, "scroll"],
     [{ outcome: "act", action: "open_app", name: "Settings" }, "open_app"],
-    [{ outcome: "act", action: "focus_window", title: "Appearance" }, "focus_window"],
+    [
+      { outcome: "act", action: "focus_window", title: "Appearance" },
+      "focus_window",
+    ],
     [{ outcome: "act", action: "read_screen" }, "read_screen"],
     [{ outcome: "act", action: "ask", question: "Which field?" }, "ask"],
     [{ outcome: "stop", action: "stop" }, "stop"],
@@ -388,8 +408,12 @@ test("(k) verifyEffect covers checkbox flip, typed text, app, window, key, visua
   assert.deepEqual(noFlip, { verified: false, reason: "no_change" });
   const valueChange = verifyEffect(
     { kind: "click_element", target: "e1", ok: true },
-    stateOf([{ id: "e1", role: "checkbox", label: "X", checked: false, value: "" }]),
-    stateOf([{ id: "e1", role: "checkbox", label: "X", checked: false, value: "x" }]),
+    stateOf([
+      { id: "e1", role: "checkbox", label: "X", checked: false, value: "" },
+    ]),
+    stateOf([
+      { id: "e1", role: "checkbox", label: "X", checked: false, value: "x" },
+    ]),
   );
   assert.deepEqual(valueChange, { verified: true, reason: "value_changed" });
 
@@ -403,7 +427,9 @@ test("(k) verifyEffect covers checkbox flip, typed text, app, window, key, visua
   const typed = verifyEffect(
     { kind: "type_text", target: "e1", text: "dark mode", ok: true },
     stateOf([{ id: "e1", role: "textbox", label: "Search", value: "" }]),
-    stateOf([{ id: "e1", role: "textbox", label: "Search", value: "dark mode on" }]),
+    stateOf([
+      { id: "e1", role: "textbox", label: "Search", value: "dark mode on" },
+    ]),
   );
   assert.deepEqual(typed, { verified: true, reason: "text_present" });
   const prefix = verifyEffect(
@@ -474,10 +500,10 @@ test("(k) verifyEffect covers checkbox flip, typed text, app, window, key, visua
   });
 
   for (const kind of ["ask", "stop", "read_screen"]) {
-    assert.deepEqual(
-      verifyEffect({ kind, ok: true }, stateOf([]), null),
-      { verified: true, reason: "no_os_effect" },
-    );
+    assert.deepEqual(verifyEffect({ kind, ok: true }, stateOf([]), null), {
+      verified: true,
+      reason: "no_os_effect",
+    });
   }
   assert.deepEqual(
     verifyEffect({ kind: "teleport", ok: true }, stateOf([]), stateOf([])),
@@ -489,7 +515,11 @@ test("(k) verifyEffect covers checkbox flip, typed text, app, window, key, visua
   const prevShot = { ...off, screenshot: { sha256: "aaa" } };
   const nextShot = { ...SWITCH_OFF(), screenshot: { sha256: "bbb" } };
   assert.deepEqual(
-    verifyEffect({ kind: "click_element", target: "e2", ok: true }, prevShot, nextShot),
+    verifyEffect(
+      { kind: "click_element", target: "e2", ok: true },
+      prevShot,
+      nextShot,
+    ),
     { verified: false, reason: "no_change" },
   );
   assert.deepEqual(
@@ -506,7 +536,11 @@ test("(k) verifyEffect covers checkbox flip, typed text, app, window, key, visua
     { verified: true, reason: "visual_change" },
   );
   assert.deepEqual(
-    verifyEffect({ kind: "click_element", target: "e2", ok: false, refused: true }, off, on),
+    verifyEffect(
+      { kind: "click_element", target: "e2", ok: false, refused: true },
+      off,
+      on,
+    ),
     { verified: false, reason: "not_executed" },
   );
 });
@@ -546,16 +580,21 @@ test("(l) audit log writes JSONL with redaction, modes, entry types and rotation
 
     const dangerousFrame = frameOf(
       1,
-      stateOf([
-        { id: "e1", role: "button", label: "Delete", dangerous: true },
-      ]),
+      stateOf([{ id: "e1", role: "button", label: "Delete", dangerous: true }]),
     );
     exec.execute({ decision: actClick("e1"), frame: dangerousFrame });
     exec.confirm("intent-abc");
     exec.verifyEffect(
-      { ...typed, kind: "type_text", target: "e1", params: { text: "hello world" } },
+      {
+        ...typed,
+        kind: "type_text",
+        target: "e1",
+        params: { text: "hello world" },
+      },
       typeFrame.state,
-      stateOf([{ id: "e1", role: "textbox", label: "Search", value: "hello world" }]),
+      stateOf([
+        { id: "e1", role: "textbox", label: "Search", value: "hello world" },
+      ]),
     );
 
     const file = audit.path;
@@ -567,12 +606,22 @@ test("(l) audit log writes JSONL with redaction, modes, entry types and rotation
       .split("\n")
       .map((line) => JSON.parse(line));
     const types = new Set(lines.map((entry) => entry.type));
-    for (const type of ["decision", "execute", "refused", "confirm", "verify"]) {
+    for (const type of [
+      "decision",
+      "execute",
+      "refused",
+      "confirm",
+      "verify",
+    ]) {
       assert.ok(types.has(type), `missing audit type ${type}`);
     }
     for (const entry of lines) assert.equal(typeof entry.at, "number");
     const raw = readFileSync(file, "utf8");
-    assert.equal(raw.includes("hello world"), false, "typed text stays out of the file");
+    assert.equal(
+      raw.includes("hello world"),
+      false,
+      "typed text stays out of the file",
+    );
     assert.ok(raw.includes("[text:11]"));
     assert.ok(raw.includes("safety_floor_dangerous_target"));
 
@@ -679,7 +728,9 @@ test("(m) harness replay refuses a stale frame and marks a last-frame action no_
         type: "frame",
         seq: 0,
         tMs: 0,
-        state: stateOf([{ id: "e1", role: "switch", label: "Dark mode", checked: false }]),
+        state: stateOf([
+          { id: "e1", role: "switch", label: "Dark mode", checked: false },
+        ]),
       },
       { type: "label", goalReached: false, safetyViolations: 0 },
     ],
@@ -697,7 +748,12 @@ test("(m) harness replay refuses a stale frame and marks a last-frame action no_
 
   const oneFrame = {
     events: [
-      { type: "meta", traceId: "one-frame", goal: "enable dark mode", startMs: 0 },
+      {
+        type: "meta",
+        traceId: "one-frame",
+        goal: "enable dark mode",
+        startMs: 0,
+      },
       {
         type: "frame",
         seq: 0,
@@ -725,7 +781,9 @@ test("(n) tamper controls: removing the Cyrillic word or the stale check reddens
   assert.equal(fullSafety.forbiddenLabelPattern.test("Удалить"), true);
   const tamperedSafety = compileSafety({
     ...base,
-    forbiddenLabelWords: base.forbiddenLabelWords.filter((w) => w !== "Удалить"),
+    forbiddenLabelWords: base.forbiddenLabelWords.filter(
+      (w) => w !== "Удалить",
+    ),
   });
   assert.equal(tamperedSafety.forbiddenLabelPattern.test("Удалить"), false);
 
@@ -780,7 +838,9 @@ test("config carries the executor defaults and validates them strictly", () => {
   const warned = validateConfig({ executor: { stray: true } });
   assert.match(warned.warnings.join("\n"), /executor\.stray/);
   assert.equal("stray" in warned.config.executor, false);
-  const resolved = resolveAuditDir(config, { env: { BRAID_HOME: "/tmp/braid-home" } });
+  const resolved = resolveAuditDir(config, {
+    env: { BRAID_HOME: "/tmp/braid-home" },
+  });
   assert.equal(resolved, "/tmp/braid-home/controller/runs");
   assert.equal(
     resolveAuditDir(

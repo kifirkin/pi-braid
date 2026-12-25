@@ -42,9 +42,7 @@ function validatePaths(paths) {
   }
   for (const path of paths) {
     if (typeof path !== "string" || !path.trim()) {
-      return new Error(
-        "perception: batch OCR paths must be non-empty strings",
-      );
+      return new Error("perception: batch OCR paths must be non-empty strings");
     }
   }
   return null;
@@ -93,12 +91,7 @@ export function createPersistentOcrRunner({
   function setChildRef(target, referenced) {
     if (!target) return;
     const method = referenced ? "ref" : "unref";
-    for (const handle of [
-      target,
-      target.stdin,
-      target.stdout,
-      target.stderr,
-    ]) {
+    for (const handle of [target, target.stdin, target.stdout, target.stderr]) {
       if (handle && typeof handle[method] === "function") {
         try {
           handle[method]();
@@ -112,10 +105,10 @@ export function createPersistentOcrRunner({
   function isAlive(target) {
     return Boolean(
       target &&
-        target.pid &&
-        target.exitCode === null &&
-        target.signalCode === null &&
-        !target.__ocr?.failed,
+      target.pid &&
+      target.exitCode === null &&
+      target.signalCode === null &&
+      !target.__ocr?.failed,
     );
   }
 
@@ -325,7 +318,12 @@ export function createPersistentOcrRunner({
       stdio: ["pipe", "pipe", "pipe"],
     });
     counters.spawns += 1;
-    target.__ocr = { buffer: "", stderr: "", failed: false, intentional: false };
+    target.__ocr = {
+      buffer: "",
+      stderr: "",
+      failed: false,
+      intentional: false,
+    };
     bindChild(target);
     setChildRef(target, false);
     return target;

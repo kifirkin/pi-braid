@@ -145,7 +145,10 @@ export function writePending(dir, pending) {
       `confirm channel: confirmId must match confirm-<16 hex> (got ${JSON.stringify(pending.confirmId)})`,
     );
   }
-  if (!Number.isFinite(pending.askedAt) || !Number.isFinite(pending.expiresAt)) {
+  if (
+    !Number.isFinite(pending.askedAt) ||
+    !Number.isFinite(pending.expiresAt)
+  ) {
     throw new Error(
       "confirm channel: askedAt and expiresAt must be finite numbers",
     );
@@ -170,7 +173,8 @@ export function readPending(dir, { counters = null } = {}) {
   const onMalformed = () => {
     malformed.pending++;
     if (isObject(counters)) {
-      counters.pending = (Number.isFinite(counters.pending) ? counters.pending : 0) + 1;
+      counters.pending =
+        (Number.isFinite(counters.pending) ? counters.pending : 0) + 1;
     }
   };
   const raw = readJson(dir, PENDING_FILE, onMalformed);
@@ -252,7 +256,8 @@ export function readAnswer(dir, { counters = null } = {}) {
   const onMalformed = () => {
     malformed.answer++;
     if (isObject(counters)) {
-      counters.answer = (Number.isFinite(counters.answer) ? counters.answer : 0) + 1;
+      counters.answer =
+        (Number.isFinite(counters.answer) ? counters.answer : 0) + 1;
     }
   };
   const raw = readJson(dir, ANSWER_FILE, onMalformed);

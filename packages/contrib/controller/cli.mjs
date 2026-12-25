@@ -1924,7 +1924,12 @@ async function runFixtureLoop(options, config, deps) {
     auditTypedText: config.executor.auditTypedText,
     clock,
   });
-  const channel = runConfirmChannel(options, config, deps.env, deps.confirmChannel);
+  const channel = runConfirmChannel(
+    options,
+    config,
+    deps.env,
+    deps.confirmChannel,
+  );
   const loop = createControllerLoop({
     goal,
     runId,

@@ -12,7 +12,13 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-export const AUDIT_ENTRY_TYPES = ["decision", "execute", "refused", "confirm", "verify"];
+export const AUDIT_ENTRY_TYPES = [
+  "decision",
+  "execute",
+  "refused",
+  "confirm",
+  "verify",
+];
 
 export const DEFAULT_AUDIT_MAX_BYTES = 4 * 1024 * 1024;
 
@@ -23,7 +29,10 @@ const REDACTED_TEXT_SHAPE = /^\[text:\d+\]$/;
 
 /** Redact one typed string: a password-like label always wins over the
  *  auditTypedText switch, otherwise auditTypedText keeps the text. */
-export function redactText(text, { auditTypedText = false, label = null } = {}) {
+export function redactText(
+  text,
+  { auditTypedText = false, label = null } = {},
+) {
   const value = String(text ?? "");
   if (PASSWORD_LABEL_PATTERN.test(String(label ?? ""))) return REDACTED_VALUE;
   if (auditTypedText === true) return value;
@@ -35,7 +44,11 @@ function isAlreadyRedacted(text) {
 }
 
 /** Redacted copy of an intent's params for the ledger or audit trail. */
-export function redactParams(kind, params, { auditTypedText = false, label = null } = {}) {
+export function redactParams(
+  kind,
+  params,
+  { auditTypedText = false, label = null } = {},
+) {
   if (!params || typeof params !== "object") return params;
   const copy = { ...params };
   if (kind === "type_text" && typeof copy.text === "string") {
@@ -51,7 +64,11 @@ export function redactParams(kind, params, { auditTypedText = false, label = nul
 
 function sanitizeEntry(entry, { auditTypedText, redact }) {
   const out = { ...entry };
-  if (typeof out.kind === "string" && out.params && typeof out.params === "object") {
+  if (
+    typeof out.kind === "string" &&
+    out.params &&
+    typeof out.params === "object"
+  ) {
     out.params = redactParams(out.kind, out.params, {
       auditTypedText,
       label: out.label ?? out.params.label ?? null,

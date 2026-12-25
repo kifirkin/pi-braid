@@ -495,7 +495,15 @@ export function ocrBatch(
 
 function attachBatchStates(
   items,
-  { app = "", windowTitle = "", ax = null, axNodes = [], screenshot = null, status = null, caps = {} } = {},
+  {
+    app = "",
+    windowTitle = "",
+    ax = null,
+    axNodes = [],
+    screenshot = null,
+    status = null,
+    caps = {},
+  } = {},
 ) {
   const axNodesResolved = ax?.axNodes ?? axNodes;
   return items.map((item) => {

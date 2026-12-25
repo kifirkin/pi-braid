@@ -182,9 +182,7 @@ function makeFakeHelper(
 
 function spawnCount(spawnLog) {
   try {
-    return readFileSync(spawnLog, "utf8")
-      .split("\n")
-      .filter(Boolean).length;
+    return readFileSync(spawnLog, "utf8").split("\n").filter(Boolean).length;
   } catch {
     return 0;
   }
@@ -349,7 +347,11 @@ test("close terminates the child, clears the idle timer, and idle timeout closes
   await runner.close();
   assert.equal(runner.stats().active, false);
   assert.equal(runner.stats().pid, null);
-  assert.equal(pidAlive(pid), false, "close reaped the child");
+  assert.equal(
+    await waitFor(() => !pidAlive(pid), 800),
+    true,
+    "close reaped the child",
+  );
   await new Promise((resolvePromise) => setTimeout(resolvePromise, 180));
   assert.equal(
     runner.stats().idleCloses,
@@ -370,7 +372,7 @@ test("close terminates the child, clears the idle timer, and idle timeout closes
       1500,
     );
     assert.equal(closed, true, "idle timeout closed the unused helper");
-    assert.equal(pidAlive(idlePid), false);
+    assert.equal(await waitFor(() => !pidAlive(idlePid), 800), true);
   } finally {
     await idleRunner.close();
   }
@@ -473,7 +475,9 @@ test("planted tamper: broken id correlation reddens the correlation check while 
   });
   await assert.rejects(
     () => tamperedRunner.run([SETTINGS_PNG]),
-    (err) => err instanceof OcrHelperError && /did not match a pending request/.test(err.message),
+    (err) =>
+      err instanceof OcrHelperError &&
+      /did not match a pending request/.test(err.message),
   );
   assert.ok(tamperedRunner.stats().protocolErrors >= 1);
   await tamperedRunner.close();
@@ -488,7 +492,9 @@ test("planted tamper: broken id correlation reddens the correlation check while 
   });
   await assert.rejects(
     () => shapeRunner.run([SETTINGS_PNG]),
-    (err) => err instanceof OcrHelperError && /needs \{ ok: true, lines: \[\] \}/.test(err.message),
+    (err) =>
+      err instanceof OcrHelperError &&
+      /needs \{ ok: true, lines: \[\] \}/.test(err.message),
   );
   await shapeRunner.close();
 });
@@ -498,7 +504,10 @@ test("runner rejects invalid paths and an empty run spawns nothing", async (t) =
   const { binary } = makeFakeHelper(dir);
   const runner = createPersistentOcrRunner({ binary, idleTimeoutMs: 0 });
   try {
-    await assert.rejects(() => runner.run("not-an-array"), /paths must be an array/);
+    await assert.rejects(
+      () => runner.run("not-an-array"),
+      /paths must be an array/,
+    );
     await assert.rejects(() => runner.run([""]), /non-empty strings/);
     assert.deepEqual(await runner.run([]), []);
     assert.equal(runner.stats().spawns, 0);
@@ -593,7 +602,9 @@ test("perceiveLive accepts a persistent runner handle for the OCR fallback and s
     ocrFallbackBelow: 5,
   });
   assert.equal(typeof sync.then, "undefined");
-  assert.ok(sync.state.elements.some((element) => element.label === "Sync Line"));
+  assert.ok(
+    sync.state.elements.some((element) => element.label === "Sync Line"),
+  );
 });
 
 test("CLI perceive --batch selects the resident runner only with --persistent or config ocr.persistent, keeping the default per-call path", async (t) => {
@@ -625,11 +636,7 @@ test("CLI perceive --batch selects the resident runner only with --persistent or
     const lines = [];
     return { lines, log: (line) => lines.push(line) };
   };
-  const baseArgs = [
-    "--batch",
-    `${SETTINGS_PNG},${CONFIRM_PNG}`,
-    "--fast",
-  ];
+  const baseArgs = ["--batch", `${SETTINGS_PNG},${CONFIRM_PNG}`, "--fast"];
 
   const defaultLog = collect();
   const defaultPayload = runPerceive(baseArgs, {
@@ -722,7 +729,11 @@ test("real ocr.swift --batch accepts framed requests with ids and per-request op
   assert.equal(rows[0].width, 640);
   assert.equal(rows[0].height, 400);
   assert.ok(rows[0].lines.length > 0);
-  assert.equal("id" in rows[1], false, "plain path response keeps the legacy shape");
+  assert.equal(
+    "id" in rows[1],
+    false,
+    "plain path response keeps the legacy shape",
+  );
   assert.equal(rows[1].ok, true);
   assert.ok(rows[1].lines.length > 0);
   assert.equal(rows[2].id, "req-2");

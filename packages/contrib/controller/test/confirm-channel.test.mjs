@@ -117,7 +117,8 @@ function loopOverTrace(
     decide = null,
   } = {},
 ) {
-  const virtualClock = clock ?? createVirtualClock(trace.events[0].startMs ?? 0);
+  const virtualClock =
+    clock ?? createVirtualClock(trace.events[0].startMs ?? 0);
   const frames = trace.events
     .filter((event) => event.type === "frame")
     .sort((a, b) => a.seq - b.seq);
@@ -202,7 +203,10 @@ test("writePending creates the directory 700 and the file 600 atomically, and re
   assert.deepEqual(read, record);
   assert.deepEqual(read, pendingOf());
   assert.match(read.confirmId, CONFIRM_ID_PATTERN);
-  assert.equal(JSON.parse(readFileSync(join(dir, PENDING_FILE), "utf8")).confirmId, PENDING_ID);
+  assert.equal(
+    JSON.parse(readFileSync(join(dir, PENDING_FILE), "utf8")).confirmId,
+    PENDING_ID,
+  );
 });
 
 test("writePending drops nested values from proposed so only acting primitives reach the file", (t) => {
@@ -265,9 +269,13 @@ test("readPending and readAnswer are tolerant: missing yields null, malformed yi
   writePending(dir, pendingOf());
   writeFileSync(join(dir, PENDING_FILE), "{not json", { mode: 0o600 });
   writeAnswer(dir, { confirmId: PENDING_ID, ok: true, at: 10 });
-  writeFileSync(join(dir, ANSWER_FILE), JSON.stringify({ confirmId: "bad", ok: true, at: 1 }), {
-    mode: 0o600,
-  });
+  writeFileSync(
+    join(dir, ANSWER_FILE),
+    JSON.stringify({ confirmId: "bad", ok: true, at: 1 }),
+    {
+      mode: 0o600,
+    },
+  );
   assert.equal(readPending(dir, { counters }), null);
   assert.equal(readPending(dir, { counters }), null);
   assert.equal(readAnswer(dir, { counters }), null);
@@ -277,7 +285,12 @@ test("readPending and readAnswer are tolerant: missing yields null, malformed yi
   // A well-formed object with the wrong shape counts as malformed too.
   writeFileSync(
     join(dir, PENDING_FILE),
-    JSON.stringify({ confirmId: "confirm-zzzzzzzzzzzzzzzz", goal: "g", proposed: {}, expiresAt: 1 }),
+    JSON.stringify({
+      confirmId: "confirm-zzzzzzzzzzzzzzzz",
+      goal: "g",
+      proposed: {},
+      expiresAt: 1,
+    }),
     { mode: 0o600 },
   );
   assert.equal(readPending(dir, { counters }), null);
@@ -290,7 +303,11 @@ test("writeAnswer/readAnswer round-trip, clear files, and clear is safe on a mis
   assert.equal(clearAnswer(join(dir, "no-such")), true);
 
   writePending(dir, pendingOf());
-  const answer = writeAnswer(dir, { confirmId: PENDING_ID, ok: false, at: 1234 });
+  const answer = writeAnswer(dir, {
+    confirmId: PENDING_ID,
+    ok: false,
+    at: 1234,
+  });
   assert.deepEqual(answer, { confirmId: PENDING_ID, ok: false, at: 1234 });
   assert.equal(statSync(join(dir, ANSWER_FILE)).mode & 0o777, 0o600);
   assert.deepEqual(readAnswer(dir), answer);
@@ -315,7 +332,11 @@ test("isPendingExpired treats the TTL boundary as still answerable", () => {
 test("answerConfirm writes an ok and a decline answer, and refuses mismatch, expired, already answered and none", (t) => {
   const okDir = join(tempDir(t), "ok");
   writePending(okDir, pendingOf());
-  const ok = answerConfirm(okDir, { confirmId: PENDING_ID, ok: true, now: 1500 });
+  const ok = answerConfirm(okDir, {
+    confirmId: PENDING_ID,
+    ok: true,
+    now: 1500,
+  });
   assert.deepEqual(ok, { confirmId: PENDING_ID, ok: true, at: 1500 });
   assert.deepEqual(readAnswer(okDir), ok);
   assert.equal(statSync(join(okDir, ANSWER_FILE)).mode & 0o777, 0o600);
@@ -503,19 +524,26 @@ test("pollAnswer resolves aborted on a signal and rejects an invalid confirm id"
 
 test("pollAnswer's timer is unref'd by default so an abandoned wait does not hold a process open", (t) => {
   const dir = join(tempDir(t), "state");
-  writePending(dir, pendingOf({
-    askedAt: Date.now(),
-    expiresAt: Date.now() + 3_600_000,
-  }));
+  writePending(
+    dir,
+    pendingOf({
+      askedAt: Date.now(),
+      expiresAt: Date.now() + 3_600_000,
+    }),
+  );
   const script = `
     import { pollAnswer } from ${JSON.stringify(pathToFileURL(join(MODULE_DIR, "confirm-channel.mjs")).href)};
     pollAnswer({ dir: ${JSON.stringify(dir)}, confirmId: ${JSON.stringify(PENDING_ID)}, intervalMs: 100 }).then((v) => console.log("resolved", JSON.stringify(v)));
   `;
   const started = Date.now();
-  const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
-    encoding: "utf8",
-    timeout: 5000,
-  });
+  const run = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", script],
+    {
+      encoding: "utf8",
+      timeout: 5000,
+    },
+  );
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stdout.trim(), "");
   assert.ok(Date.now() - started < 4000);
@@ -590,7 +618,9 @@ test("loop with a channel writes the pending mailbox, waits for an ok answer, ex
   assert.equal(seen.answerBefore, null);
 
   // The audit trail is the unchanged in-process confirm sequence.
-  const entries = auditLines(loop.audit?.path ?? join(auditDir, "run-channel.jsonl"));
+  const entries = auditLines(
+    loop.audit?.path ?? join(auditDir, "run-channel.jsonl"),
+  );
   assert.deepEqual(
     entries.map((e) => e.type),
     ["decision", "confirm", "execute", "verify", "decision", "refused"],
@@ -661,7 +691,11 @@ test("loop with a channel ignores a stale answer for another id and waits until 
       keepAlive: true,
       onAwaiting: (pending) => {
         // A stale decline for a different question must not stop the run.
-        writeAnswer(stateDir, { confirmId: OTHER_ID, ok: false, at: clock.now() });
+        writeAnswer(stateDir, {
+          confirmId: OTHER_ID,
+          ok: false,
+          at: clock.now(),
+        });
         setTimeout(() => {
           writeAnswer(stateDir, {
             confirmId: pending.confirmId,
@@ -820,7 +854,12 @@ test("default loop without a channel keeps the awaiting_confirmation pause and w
       safety,
     });
     const executor = createExecutor({
-      sender: (intent) => ({ ok: true, dryRun: true, effect: "none", intentId: intent.id }),
+      sender: (intent) => ({
+        ok: true,
+        dryRun: true,
+        effect: "none",
+        intentId: intent.id,
+      }),
       safety,
       clock: virtualClock,
       goal: trace.events[0].goal,
@@ -830,7 +869,12 @@ test("default loop without a channel keeps the awaiting_confirmation pause and w
         goal: trace.events[0].goal,
         perceive,
         decide: ({ state, frame }) =>
-          controller({ goal: trace.events[0].goal, state, frameSeq: frame.seq, frame }),
+          controller({
+            goal: trace.events[0].goal,
+            state,
+            frameSeq: frame.seq,
+            frame,
+          }),
         executor,
         clock: virtualClock,
       }),
@@ -868,10 +912,11 @@ test("CLI confirm writes ok and decline answers, refuses mismatch/expired/alread
   const okDir = join(tempDir(t), "ok");
   writePending(okDir, pendingOf());
   const okLog = captureLog();
-  const ok = runConfirm(
-    [PENDING_ID, "--ok", "--state-dir", okDir, "--json"],
-    { env, log: okLog.log, now: 1500 },
-  );
+  const ok = runConfirm([PENDING_ID, "--ok", "--state-dir", okDir, "--json"], {
+    env,
+    log: okLog.log,
+    now: 1500,
+  });
   assert.deepEqual(ok, { confirmId: PENDING_ID, ok: true, at: 1500 });
   assert.deepEqual(okLog.json(), ok);
   assert.deepEqual(readAnswer(okDir), ok);
@@ -939,22 +984,27 @@ test("CLI confirm writes ok and decline answers, refuses mismatch/expired/alread
   assert.equal(badLog.json().reason, "already_answered");
 
   const lateLog = captureLog();
-  const late = runConfirm(
-    [PENDING_ID, "--decline", "--state-dir", okDir],
-    { env, log: lateLog.log, now: 5000 },
-  );
+  const late = runConfirm([PENDING_ID, "--decline", "--state-dir", okDir], {
+    env,
+    log: lateLog.log,
+    now: 5000,
+  });
   assert.equal(late.reason, "confirmation_expired");
   assert.match(lateLog.text(), /confirm refused: confirmation_expired/);
 
   assert.throws(
-    () => runConfirm([PENDING_ID, "--state-dir", okDir], { env, log: () => {} }),
+    () =>
+      runConfirm([PENDING_ID, "--state-dir", okDir], { env, log: () => {} }),
     /one of --ok or --decline/,
   );
   assert.throws(
     () => runConfirm([PENDING_ID, "--ok", "--decline"], { env, log: () => {} }),
     /exactly one of --ok or --decline/,
   );
-  assert.throws(() => runConfirm(["--ok"], { env, log: () => {} }), /confirmId/);
+  assert.throws(
+    () => runConfirm(["--ok"], { env, log: () => {} }),
+    /confirmId/,
+  );
 });
 
 test("CLI confirm exits 1 on a refusal and 0 on a written answer", (t) => {
@@ -1056,7 +1106,10 @@ test("status reads the confirm state dir: pending shape, expired flag and missin
   const runsDir = join(root, "runs");
   const stateDir = join(root, "state");
   const base = { env, runsDir, stateDir, now: 1500 };
-  const absent = buildControllerStatus({ ...base, runsDir: join(root, "absent") });
+  const absent = buildControllerStatus({
+    ...base,
+    runsDir: join(root, "absent"),
+  });
   assert.equal(absent.confirm.pending, null);
 
   writePending(stateDir, pendingOf({ expiresAt: 2000 }));
@@ -1084,10 +1137,11 @@ test("status reads the confirm state dir: pending shape, expired flag and missin
 
   // status --json accepts --state-dir and carries the same object.
   const log = captureLog();
-  runStatus(
-    ["--json", "--runs-dir", runsDir, "--state-dir", defaultState],
-    { env, log: log.log, now: 1500 },
-  );
+  runStatus(["--json", "--runs-dir", runsDir, "--state-dir", defaultState], {
+    env,
+    log: log.log,
+    now: 1500,
+  });
   const parsed = log.json();
   assert.equal(parsed.confirm.pending.confirmId, PENDING_ID);
   assert.equal(parsed.confirm.pending.expired, false);
@@ -1114,7 +1168,10 @@ test("config confirm section: defaults, strict validation and resolution under t
     /confirm must be an object/,
   );
   const warned = validateConfig({ confirm: { extra: true } });
-  assert.match(warned.warnings.join("\n"), /unknown config key "confirm\.extra"/);
+  assert.match(
+    warned.warnings.join("\n"),
+    /unknown config key "confirm\.extra"/,
+  );
   assert.equal("extra" in warned.config.confirm, false);
 
   const root = tempDir(t);
@@ -1130,7 +1187,9 @@ test("config confirm section: defaults, strict validation and resolution under t
     "/tmp/absolute-confirm",
   );
   assert.equal(
-    resolveConfirmStateDir(defaultConfig(), { env: { BRAID_HOME: "relative" } }),
+    resolveConfirmStateDir(defaultConfig(), {
+      env: { BRAID_HOME: "relative" },
+    }),
     null,
   );
 });

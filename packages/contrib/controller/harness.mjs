@@ -7,11 +7,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { stateHash } from "./controller.mjs";
-import {
-  NO_EFFECT_KINDS,
-  createExecutor,
-  verifyEffect,
-} from "./executor.mjs";
+import { NO_EFFECT_KINDS, createExecutor, verifyEffect } from "./executor.mjs";
 import { IMAGE_MIMES, SHA256_HEX } from "./vision-transport.mjs";
 
 export const ACTION_KINDS = [
@@ -483,7 +479,8 @@ function normalizeDecision(raw) {
   if (raw.question != null) decision.question = String(raw.question);
   decision.outcome = raw.outcome != null ? String(raw.outcome) : "act";
   if (raw.frameSeq != null) decision.frameSeq = raw.frameSeq;
-  if (raw.expectedEffect != null) decision.expectedEffect = String(raw.expectedEffect);
+  if (raw.expectedEffect != null)
+    decision.expectedEffect = String(raw.expectedEffect);
   if (raw.label != null) decision.label = String(raw.label);
   if (raw.name != null) decision.name = String(raw.name);
   if (raw.title != null) decision.title = String(raw.title);
@@ -718,16 +715,15 @@ export function replayTrace(
         action: actionResult.action ?? decision.action,
         target: decision.target ?? actionResult.target ?? null,
         text: decision.text ?? actionResult.text ?? null,
-        params:
-          actionResult.params ?? {
-            text: decision.text ?? null,
-            target: decision.target ?? null,
-            name: decision.name ?? null,
-            title: decision.title ?? null,
-            chord: decision.key ?? null,
-            x: decision.x ?? null,
-            y: decision.y ?? null,
-          },
+        params: actionResult.params ?? {
+          text: decision.text ?? null,
+          target: decision.target ?? null,
+          name: decision.name ?? null,
+          title: decision.title ?? null,
+          chord: decision.key ?? null,
+          x: decision.x ?? null,
+          y: decision.y ?? null,
+        },
         expectedEffect:
           decision.expectedEffect ?? actionResult.expectedEffect ?? null,
       };

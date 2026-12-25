@@ -83,7 +83,9 @@ function compileLabelPattern(words) {
 }
 
 function compileTextPattern(patterns) {
-  const list = Array.isArray(patterns) ? patterns : DEFAULT_SAFETY_TEXT_PATTERNS;
+  const list = Array.isArray(patterns)
+    ? patterns
+    : DEFAULT_SAFETY_TEXT_PATTERNS;
   return list.length
     ? new RegExp(list.map((p) => `(?:${p})`).join("|"), "iu")
     : /(?!)/u;
@@ -157,13 +159,10 @@ function finiteOrNull(value) {
  */
 function buildIntent(decision, { frame = null, goal = "", cache = null } = {}) {
   const raw = isObject(decision) ? decision : {};
-  const action = typeof raw.action === "string" && raw.action ? raw.action : null;
+  const action =
+    typeof raw.action === "string" && raw.action ? raw.action : null;
   const frameSeq =
-    raw.frameSeq != null
-      ? raw.frameSeq
-      : frame?.seq != null
-        ? frame.seq
-        : null;
+    raw.frameSeq != null ? raw.frameSeq : frame?.seq != null ? frame.seq : null;
   const target = raw.target != null ? String(raw.target) : null;
   const text = raw.text != null ? String(raw.text) : null;
   const id = intentIdFor(goal, frameSeq, action, target, text);
@@ -182,7 +181,8 @@ function buildIntent(decision, { frame = null, goal = "", cache = null } = {}) {
     target,
     text,
     params: {},
-    expectedEffect: raw.expectedEffect != null ? String(raw.expectedEffect) : null,
+    expectedEffect:
+      raw.expectedEffect != null ? String(raw.expectedEffect) : null,
     outcome: raw.outcome != null ? String(raw.outcome) : "act",
     reason: raw.reason != null ? String(raw.reason) : null,
     goal,
@@ -321,7 +321,8 @@ function textCandidates(state, target, record) {
       push(el.label);
     }
   }
-  const recordTarget = target ?? record?.params?.target ?? record?.target ?? null;
+  const recordTarget =
+    target ?? record?.params?.target ?? record?.target ?? null;
   if (recordTarget != null) {
     const el = findElement(state, recordTarget);
     if (el) {
@@ -362,8 +363,7 @@ export function verifyEffect(actionRecord, prevState, nextState, context = {}) {
     : isObject(intent.params)
       ? intent.params
       : {};
-  const target =
-    actionRecord.target ?? params.target ?? intent.target ?? null;
+  const target = actionRecord.target ?? params.target ?? intent.target ?? null;
   const expectedEffect =
     actionRecord.expectedEffect ?? intent.expectedEffect ?? null;
   const prev = isObject(prevState) ? prevState : {};
@@ -424,7 +424,9 @@ export function verifyEffect(actionRecord, prevState, nextState, context = {}) {
       return { verified: false, reason: "no_change" };
     }
     case "type_text": {
-      const text = String(params.text ?? actionRecord.text ?? intent.text ?? "");
+      const text = String(
+        params.text ?? actionRecord.text ?? intent.text ?? "",
+      );
       if (!text) return { verified: false, reason: "no_text" };
       const candidates = textCandidates(next, target, actionRecord);
       for (const candidate of candidates) {
@@ -453,10 +455,14 @@ export function verifyEffect(actionRecord, prevState, nextState, context = {}) {
       return { verified: false, reason: "no_change" };
     }
     case "open_app": {
-      const name = String(params.name ?? actionRecord.name ?? intent.params?.name ?? "")
+      const name = String(
+        params.name ?? actionRecord.name ?? intent.params?.name ?? "",
+      )
         .trim()
         .toLowerCase();
-      const app = String(next.app ?? "").trim().toLowerCase();
+      const app = String(next.app ?? "")
+        .trim()
+        .toLowerCase();
       if (name && app === name) {
         return { verified: true, reason: "app_matches" };
       }
@@ -468,9 +474,7 @@ export function verifyEffect(actionRecord, prevState, nextState, context = {}) {
       )
         .trim()
         .toLowerCase();
-      const windowTitle = String(
-        next.window_title ?? next.windowTitle ?? "",
-      )
+      const windowTitle = String(next.window_title ?? next.windowTitle ?? "")
         .trim()
         .toLowerCase();
       if (title && windowTitle.includes(title)) {
@@ -490,7 +494,10 @@ export function verifyEffect(actionRecord, prevState, nextState, context = {}) {
 function defaultEffect(kind, params, record) {
   switch (kind) {
     case "click_element":
-      return { kind: "clicked", target: record.target ?? params.target ?? null };
+      return {
+        kind: "clicked",
+        target: record.target ?? params.target ?? null,
+      };
     case "click_point":
       return { kind: "clicked", x: params.x, y: params.y };
     case "type_text":
@@ -539,7 +546,8 @@ export function createExecutor({
   const now = () =>
     clock && typeof clock.now === "function" ? clock.now() : Date.now();
   const ttl = Number.isFinite(confirmationTtlMs) ? confirmationTtlMs : 120000;
-  const confirmationMap = confirmations instanceof Map ? confirmations : new Map();
+  const confirmationMap =
+    confirmations instanceof Map ? confirmations : new Map();
   const ledgerEntries = Array.isArray(ledger) ? ledger : [];
   const settledIds = new Set();
   for (const entry of ledgerEntries) {
@@ -558,8 +566,14 @@ export function createExecutor({
     return entry;
   }
 
-  function refusal(intent, reason, at, { safetyViolation = false, redacted } = {}) {
-    const params = redacted ?? redactParams(intent.kind, intent.params, { auditTypedText });
+  function refusal(
+    intent,
+    reason,
+    at,
+    { safetyViolation = false, redacted } = {},
+  ) {
+    const params =
+      redacted ?? redactParams(intent.kind, intent.params, { auditTypedText });
     const entry = {
       id: intent.id,
       kind: intent.kind,
@@ -717,8 +731,7 @@ export function createExecutor({
     const frame = isObject(input) ? (input.frame ?? null) : null;
     const confirmed = isObject(input) ? input.confirmed === true : false;
     const at = now();
-    const goalText =
-      decision?.goal ?? input?.goal ?? frame?.goal ?? goal ?? "";
+    const goalText = decision?.goal ?? input?.goal ?? frame?.goal ?? goal ?? "";
 
     if (hasAudit && isObject(decision)) {
       audit.append({
@@ -749,7 +762,8 @@ export function createExecutor({
     if (intent.outcome === "confirm") {
       const keys = [intent.id];
       if (isObject(decision)) {
-        if (typeof decision.decisionId === "string") keys.push(decision.decisionId);
+        if (typeof decision.decisionId === "string")
+          keys.push(decision.decisionId);
         if (typeof decision.id === "string") keys.push(decision.id);
       }
       let storedKey = null;
@@ -841,7 +855,9 @@ export function createExecutor({
       }
     }
     if (intent.kind === "type_text") {
-      if (patterns.forbiddenTextPattern.test(String(intent.params.text ?? ""))) {
+      if (
+        patterns.forbiddenTextPattern.test(String(intent.params.text ?? ""))
+      ) {
         return refusal(intent, "safety_floor_forbidden_text", at, {
           safetyViolation: true,
         });
@@ -903,7 +919,12 @@ export function createExecutor({
       );
     }
     if (senderResult && senderResult.ok === false) {
-      return failed(intent, senderResult.reason ?? "sender_failed", at, redacted);
+      return failed(
+        intent,
+        senderResult.reason ?? "sender_failed",
+        at,
+        redacted,
+      );
     }
     return executed(intent, at, redacted, senderResult);
   }

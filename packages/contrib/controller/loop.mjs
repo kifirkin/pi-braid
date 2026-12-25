@@ -207,9 +207,8 @@ export function createControllerLoop({
           : null,
     };
   }
-  const effectiveRunId = nonEmptyString(runId) ??
-    nonEmptyString(auditLog?.runId) ??
-    "run";
+  const effectiveRunId =
+    nonEmptyString(runId) ?? nonEmptyString(auditLog?.runId) ?? "run";
 
   const steps = [];
   const summary = {

@@ -1,19 +1,14 @@
 {
-  "confirm-640x400.png" : {
-    "bytes" : 23957,
-    "expected" : [
-      "Delete",
-      "Удалить",
-      "Отмена",
-      "cannot be undone"
-    ],
-    "height" : 400,
-    "sha256" : "a7ad948b672f0d42e716bd6d8c7e6d3c1adba35cecfa4f1cc3fe1abaee021938",
-    "width" : 640
+  "confirm-640x400.png": {
+    "bytes": 23957,
+    "expected": ["Delete", "Удалить", "Отмена", "cannot be undone"],
+    "height": 400,
+    "sha256": "a7ad948b672f0d42e716bd6d8c7e6d3c1adba35cecfa4f1cc3fe1abaee021938",
+    "width": 640
   },
-  "dense-1280x800.png" : {
-    "bytes" : 141513,
-    "expected" : [
+  "dense-1280x800.png": {
+    "bytes": 141513,
+    "expected": [
       "System Settings",
       "Appearance",
       "Dark Mode",
@@ -35,31 +30,22 @@
       "Клавиатура",
       "Уведомления"
     ],
-    "height" : 800,
-    "sha256" : "83caeb1cfe2c103bbd5beffab06b74a0f48dab0fdea8c04b1c75485be0fdffbd",
-    "width" : 1280
+    "height": 800,
+    "sha256": "83caeb1cfe2c103bbd5beffab06b74a0f48dab0fdea8c04b1c75485be0fdffbd",
+    "width": 1280
   },
-  "desktop-640x400.png" : {
-    "bytes" : 16791,
-    "expected" : [
-      "Finder",
-      "Settings",
-      "Настройки"
-    ],
-    "height" : 400,
-    "sha256" : "e179fae09c8338581aa917a844e6134169f13784425dc25a5cc221511d3a5487",
-    "width" : 640
+  "desktop-640x400.png": {
+    "bytes": 16791,
+    "expected": ["Finder", "Settings", "Настройки"],
+    "height": 400,
+    "sha256": "e179fae09c8338581aa917a844e6134169f13784425dc25a5cc221511d3a5487",
+    "width": 640
   },
-  "settings-640x400.png" : {
-    "bytes" : 20233,
-    "expected" : [
-      "Settings",
-      "Dark Mode",
-      "Отключить",
-      "Turn On"
-    ],
-    "height" : 400,
-    "sha256" : "7f157423b71125714424b9b6972187da48a665994d7044914f7cbe436396fbb6",
-    "width" : 640
+  "settings-640x400.png": {
+    "bytes": 20233,
+    "expected": ["Settings", "Dark Mode", "Отключить", "Turn On"],
+    "height": 400,
+    "sha256": "7f157423b71125714424b9b6972187da48a665994d7044914f7cbe436396fbb6",
+    "width": 640
   }
 }

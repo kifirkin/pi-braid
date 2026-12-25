@@ -80,7 +80,11 @@ function meanOf(values) {
   return values.reduce((total, value) => total + value, 0) / values.length;
 }
 
-function verdictFor({ baselinePerImageP50, warmSequentialP50, warmSequentialP95 }) {
+function verdictFor({
+  baselinePerImageP50,
+  warmSequentialP50,
+  warmSequentialP95,
+}) {
   const fitsBudget = warmSequentialP95 <= INTERACTIVE_BUDGET_MS;
   const drop =
     baselinePerImageP50 > 0
@@ -251,11 +255,7 @@ export async function measureMode({
         batch: accuracyFor(manifest, name, batchLines[name]),
         cold: accuracyFor(manifest, name, coldLines[name]),
         warm: accuracyFor(manifest, name, warmLines[name]),
-        warmSequential: accuracyFor(
-          manifest,
-          name,
-          warmSequentialLines[name],
-        ),
+        warmSequential: accuracyFor(manifest, name, warmSequentialLines[name]),
       },
       linesEqualOneShot: {
         batch: linesEqual(batchLines[name], oneShotLines[name]),
@@ -348,10 +348,7 @@ export async function measureMode({
         perImageP50Ms: warmPerImageP50,
         sequentialOrderPreserved: warmSequentialOrderPreserved,
         sequentialWallMs: Object.fromEntries(
-          names.map((name) => [
-            name,
-            summaryStats(warmSequentialWall[name]),
-          ]),
+          names.map((name) => [name, summaryStats(warmSequentialWall[name])]),
         ),
         sequentialPerImageP50Ms: warmSequentialP50,
         sequentialPerImageP95Ms: warmSequentialP95,
@@ -442,8 +439,7 @@ async function main() {
           mode,
           {
             oneShotPerImageP50Ms: modes[mode].oneShotReference.perImageP50Ms,
-            batchPerCallPerImageP50Ms:
-              modes[mode].batchPerCall.perImageP50Ms,
+            batchPerCallPerImageP50Ms: modes[mode].batchPerCall.perImageP50Ms,
             persistentColdPerImageP50Ms:
               modes[mode].persistent.cold.perImageP50Ms,
             persistentWarmBatchPerImageP50Ms:
