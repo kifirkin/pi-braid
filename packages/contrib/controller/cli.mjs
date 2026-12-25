@@ -35,7 +35,12 @@ import {
   createJevController,
   createLiveTransport,
 } from "./controller.mjs";
-import { compileSafety, loadConfig, resolveAuditDir } from "./config.mjs";
+import {
+  compileSafety,
+  loadConfig,
+  resolveAuditDir,
+  resolveConfirmStateDir,
+} from "./config.mjs";
 import {
   createAxAdapter,
   createCaptureAdapter,
@@ -45,6 +50,7 @@ import {
 } from "./adapters.mjs";
 import { createExecutor, plan as planExecutor } from "./executor.mjs";
 import { createAuditLog } from "./audit.mjs";
+import { answerConfirm } from "./confirm-channel.mjs";
 import { createControllerLoop } from "./loop.mjs";
 import { runStatus } from "./status.mjs";
 import {
@@ -100,11 +106,12 @@ export const USAGE = `usage: cli.mjs <command> [options]
   live send --action <json|@file> [--enable]
   decide --state <json|@file> [--goal X] [--image <path>] [--provider id] [--live] [--json]
   replay <trace.jsonl> [--json]
-  run --goal <goal> --trace <trace.jsonl> [--runs-dir <dir>] [--max-steps N] [--json]
-  run --live --goal <goal> [--enable] [--persistent] [--runs-dir <dir>] [--max-steps N] [--json]
+  run --goal <goal> --trace <trace.jsonl> [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]
+  run --live --goal <goal> [--enable] [--persistent] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]
+  confirm <confirmId> --ok | --decline [--state-dir <dir>] [--json]
   executor plan --decision-json <json|@file>
   bench [frames]
-  status [--json] [--config <path>] [--runs-dir <dir>]
+  status [--json] [--config <path>] [--runs-dir <dir>] [--state-dir <dir>]
   config check [--config <path>] [--json]
   probe [--live] [--image <path>] [--provider id] [--json]
   probe --vision [--systemone <url> <model>] [--json <path>]
@@ -1722,6 +1729,8 @@ function parseRunArgs(argv) {
     persistent: false,
     json: false,
     maxSteps: null,
+    waitConfirm: false,
+    stateDir: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -1747,6 +1756,11 @@ function parseRunArgs(argv) {
       options.enable = true;
     } else if (arg === "--persistent") {
       options.persistent = true;
+    } else if (arg === "--wait-confirm") {
+      options.waitConfirm = true;
+    } else if (arg === "--state-dir") {
+      options.stateDir = takeValue(argv, i, arg);
+      i++;
     } else if (arg === "--json") {
       options.json = true;
     } else {
@@ -1754,6 +1768,9 @@ function parseRunArgs(argv) {
     }
   }
   if (!options.goal) throw new Error("run: --goal <goal> is required");
+  if (options.stateDir && !options.waitConfirm) {
+    throw new Error("run: --state-dir requires --wait-confirm");
+  }
   if (options.live && options.trace) {
     throw new Error("run: --trace belongs to the offline path and not --live");
   }
@@ -1772,13 +1789,28 @@ function runIdFor(name) {
   return base || "run";
 }
 
+/** Confirmation mailbox for a run that passes --wait-confirm; null otherwise.
+ *  keepAlive holds the CLI process open until the answer file lands. */
+function runConfirmChannel(options, config, env, extra) {
+  if (!options.waitConfirm) return null;
+  const dir = options.stateDir
+    ? resolve(options.stateDir)
+    : resolveConfirmStateDir(config, { env });
+  if (!dir) {
+    throw new Error(
+      "run: --wait-confirm cannot resolve the confirmation state dir; pass --state-dir",
+    );
+  }
+  return { ...(extra ?? {}), dir, keepAlive: true };
+}
+
 function liveRefusal(log, reason, status) {
   const refusal = { ok: false, refused: true, reason, status };
   log(JSON.stringify(refusal, null, 2));
   return refusal;
 }
 
-function formatRunTable(result, auditPath) {
+function formatRunTable(result, auditPath, { channelDir = null } = {}) {
   const lines = [];
   lines.push(
     `status: ${result.status}${result.reason ? ` (${result.reason})` : ""}`,
@@ -1799,9 +1831,15 @@ function formatRunTable(result, auditPath) {
     lines.push(
       `pending confirmation: ${result.pending.confirmId} (${result.pending.question})`,
     );
-    lines.push(
-      "  the confirmation is answered in-process with confirm(confirmId, { ok: true | false }); a CLI invocation ends here and persists no pending state",
-    );
+    if (channelDir) {
+      lines.push(
+        `  answer with: cli.mjs confirm ${result.pending.confirmId} --ok|--decline --state-dir ${channelDir}`,
+      );
+    } else {
+      lines.push(
+        "  the confirmation is answered in-process with confirm(confirmId, { ok: true | false }); a CLI invocation ends here and persists no pending state",
+      );
+    }
   }
   lines.push(`summary: ${JSON.stringify(result.summary)}`);
   lines.push(`audit: ${auditPath}`);
@@ -1816,12 +1854,20 @@ async function runFixtureLoop(options, config, deps) {
   const frames = trace.events
     .filter((event) => event.type === "frame")
     .sort((a, b) => a.seq - b.seq);
-  const clock = deps.clock ?? createVirtualClock(meta.startMs ?? 0);
+  const clock =
+    deps.clock ??
+    (options.waitConfirm
+      ? { now: () => Date.now() }
+      : createVirtualClock(meta.startMs ?? 0));
   let index = 0;
   const perceive = () => {
     if (index >= frames.length) return null;
     const frame = frames[index++];
-    if (Number.isFinite(frame.tMs) && frame.tMs >= clock.now()) {
+    if (
+      typeof clock.set === "function" &&
+      Number.isFinite(frame.tMs) &&
+      frame.tMs >= clock.now()
+    ) {
       clock.set(frame.tMs);
     }
     const out = { seq: frame.seq, tMs: frame.tMs };
@@ -1878,8 +1924,10 @@ async function runFixtureLoop(options, config, deps) {
     auditTypedText: config.executor.auditTypedText,
     clock,
   });
+  const channel = runConfirmChannel(options, config, deps.env, deps.confirmChannel);
   const loop = createControllerLoop({
     goal,
+    runId,
     perceive,
     decide,
     executor,
@@ -1890,6 +1938,7 @@ async function runFixtureLoop(options, config, deps) {
       maxSteps: options.maxSteps ?? config.loop.maxSteps,
       maxConsecutiveRefusals: config.loop.maxConsecutiveRefusals,
     },
+    confirmationChannel: channel,
   });
   const result = await loop.run();
   const output = {
@@ -1900,7 +1949,12 @@ async function runFixtureLoop(options, config, deps) {
     live: false,
   };
   if (options.json) log(JSON.stringify(output, null, 2));
-  else log(formatRunTable(result, audit.path));
+  else
+    log(
+      formatRunTable(result, audit.path, {
+        channelDir: channel ? channel.dir : null,
+      }),
+    );
   return output;
 }
 
@@ -2008,8 +2062,10 @@ async function runLiveLoop(options, config, deps) {
     auditTypedText: config.executor.auditTypedText,
     clock,
   });
+  const channel = runConfirmChannel(options, config, env, deps.confirmChannel);
   const loop = createControllerLoop({
     goal,
+    runId,
     perceive: boundaries.perceive,
     decide: boundaries.decide,
     executor,
@@ -2020,6 +2076,7 @@ async function runLiveLoop(options, config, deps) {
       maxSteps: options.maxSteps ?? config.loop.maxSteps,
       maxConsecutiveRefusals: config.loop.maxConsecutiveRefusals,
     },
+    confirmationChannel: channel,
   });
   let result;
   try {
@@ -2035,7 +2092,12 @@ async function runLiveLoop(options, config, deps) {
     live: true,
   };
   if (options.json) log(JSON.stringify(output, null, 2));
-  else log(formatRunTable(result, audit.path));
+  else
+    log(
+      formatRunTable(result, audit.path, {
+        channelDir: channel ? channel.dir : null,
+      }),
+    );
   return output;
 }
 
@@ -2065,6 +2127,7 @@ export async function runLoop(
     clock = null,
     runId = null,
     createRunner = null,
+    confirmChannel = null,
   } = {},
 ) {
   const options = parseRunArgs(argv);
@@ -2085,6 +2148,7 @@ export async function runLoop(
     clock,
     runId,
     createRunner,
+    confirmChannel,
   };
   if (options.live) {
     const disabled = liveDisabled(config, options.enable);
@@ -2095,6 +2159,78 @@ export async function runLoop(
     return runLiveLoop(options, config, deps);
   }
   return runFixtureLoop(options, config, deps);
+}
+
+function parseConfirmArgs(argv) {
+  const options = {
+    confirmId: null,
+    decision: null,
+    stateDir: null,
+    json: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--ok" || arg === "--decline") {
+      if (options.decision !== null) {
+        throw new Error("confirm: use exactly one of --ok or --decline");
+      }
+      options.decision = arg === "--ok";
+    } else if (arg === "--state-dir") {
+      options.stateDir = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--json") {
+      options.json = true;
+    } else if (arg.startsWith("--")) {
+      throw new Error(`confirm: unknown argument ${arg}`);
+    } else if (options.confirmId === null) {
+      options.confirmId = arg;
+    } else {
+      throw new Error(`confirm: unexpected argument ${arg}`);
+    }
+  }
+  if (!options.confirmId) {
+    throw new Error("confirm: usage is `confirm <confirmId> --ok|--decline`");
+  }
+  if (options.decision === null) {
+    throw new Error("confirm: one of --ok or --decline is required");
+  }
+  return options;
+}
+
+/**
+ * confirm subcommand: answer the pending question in the on-disk mailbox.
+ * Exits non-zero (refused: true) for no pending, a mismatched id, an expired
+ * question or an id already answered; otherwise writes the answer file and
+ * prints the written answer.
+ */
+export function runConfirm(
+  argv,
+  { env = process.env, log = console.log, configPath, now = Date.now() } = {},
+) {
+  const options = parseConfirmArgs(argv);
+  const config = loadConfig({ env, configPath }).config;
+  const dir = options.stateDir
+    ? resolve(options.stateDir)
+    : resolveConfirmStateDir(config, { env });
+  if (!dir) {
+    throw new Error(
+      "confirm: cannot resolve the confirmation state dir; pass --state-dir",
+    );
+  }
+  const result = answerConfirm(dir, {
+    confirmId: options.confirmId,
+    ok: options.decision,
+    now,
+  });
+  if (options.json) {
+    log(JSON.stringify(result, null, 2));
+  } else if (result.refused === true) {
+    const expected = result.expected ? ` (expected ${result.expected})` : "";
+    log(`confirm refused: ${result.reason}${expected}`);
+  } else {
+    log(`confirm ${result.confirmId}: ${result.ok ? "confirmed" : "declined"}`);
+  }
+  return result;
 }
 
 /** executor subcommand: dry-run preview of one decision as an action intent. */
@@ -2291,6 +2427,11 @@ async function main(argv = process.argv.slice(2)) {
   }
   if (cmd === "run") {
     const result = await runLoop(rest);
+    if (result && result.refused === true) process.exitCode = 1;
+    return;
+  }
+  if (cmd === "confirm") {
+    const result = runConfirm(rest);
     if (result && result.refused === true) process.exitCode = 1;
     return;
   }

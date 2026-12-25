@@ -404,6 +404,7 @@ module root mirrors the defaults.
 | `assets`                       | `minShortSide 320`, `maxBytes 2097152`                                                                                                                      | image asset guards                                                                                  |
 | `executor`                     | `enabled true`, `confirmationTtlMs 120000`, `auditDir "controller/runs"`, `auditTypedText false`, `refusalCodes [...]`, `dryRunSender true`                 | auditDir resolves under the braid home when relative; dryRunSender is the only sender class shipped |
 | `loop`                         | `maxSteps 20`, `maxConsecutiveRefusals 2`                                                                                                                   | step budget and consecutive refusal budget for the controller loop                                  |
+| `confirm`                      | `stateDir "controller"`                                                                                                                                    | confirmation mailbox directory, resolves under the braid home when relative                     |
 | `live`                         | `enabled false`, `captureMaxEdge 1280`, `jpegQuality 80`, `axMaxDepth 8`, `axMaxNodes 200`, `ocrFallbackBelow 5`                                            | macOS live adapters: off by default, preflight-only status checks, never prompts                    |
 
 `loadConfig()` returns `{ config, warnings, path, exists }`. Unknown keys warn and are
@@ -429,10 +430,11 @@ One entry: `node packages/contrib/controller/cli.mjs <command>`.
 | `perceive --image <path> [--image <path> ...] [--batch <p1,p2,...>] [--persistent] [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]` | runs the OCR helper (or the config's OCR mode/languages) plus `buildState`, prints state, timing, OCR line count and element count; a single `--image` keeps that output, repeated flags or `--batch <p1,p2,...>` run the warm batch helper and print `{ images, totalMs, results }` with per-image `ocrMs`, `buildMs` and `totalMs`; `--persistent` (or config `ocr.persistent`) sends the batch through the resident helper instead of a per-call spawn |
 | `decide --state <json                                                                                         | @file> [--goal X] [--image <path>] [--provider id] [--live] [--json]`                                                                                                                                                                                                                                                                                                                                                                       | dry-run builds the request and prints state, questions, asset metadata and request byte count without network; `--live` sends one routed decision over at most 2 gateway calls and prints provider, model, latency, usage, attempts and answers |
 | `replay <trace.jsonl> [--json]`                                                                               | replays a trace through the fixture transport and JEV controller (or stub controller for a trace with no recorded answers), prints the score                                                                                                                                                                                                                                                                                                |
-| `run --goal <goal> --trace <trace.jsonl> [--runs-dir <dir>] [--max-steps N] [--json]`                         | offline loop over the trace frames: fixture transport, dry-run sender, audit file under the runs dir (a fresh temp dir when the flag is absent); prints the summary, step table and audit path. A trace with a confirm decision ends `awaiting_confirmation` with the confirm id: a CLI invocation persists no pending state, so the confirmation turn is answered in-process (`loop.confirm(confirmId, { ok })`) from the voice seat or UI |
-| `run --live --goal <goal> [--enable] [--persistent] [--runs-dir <dir>] [--max-steps N] [--json]`             | live loop over perceiveLive, the routed decision client and createLiveSender; refuses `live_disabled` unless the config or `--enable` opts in, then refuses with the helper `--status` preflight code before the loop or any request starts; `--persistent` (or config `ocr.persistent`) keeps one resident OCR helper across frames and closes it when the loop ends |
+| `run --goal <goal> --trace <trace.jsonl> [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]` | offline loop over the trace frames: fixture transport, dry-run sender, audit file under the runs dir (a fresh temp dir when the flag is absent); prints the summary, step table and audit path. A trace with a confirm decision ends `awaiting_confirmation` with the confirm id unless `--wait-confirm` arms the mailbox, in which case the run waits for an answer file from another process. Without `--wait-confirm` no pending state is persisted and the confirmation turn is answered in-process (`loop.confirm(confirmId, { ok })`) |
+| `run --live --goal <goal> [--enable] [--persistent] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]` | live loop over perceiveLive, the routed decision client and createLiveSender; refuses `live_disabled` unless the config or `--enable` opts in, then refuses with the helper `--status` preflight code before the loop or any request starts; `--persistent` (or config `ocr.persistent`) keeps one resident OCR helper across frames and closes it when the loop ends; `--wait-confirm` arms the on-disk confirmation mailbox |
+| `confirm <confirmId> --ok \| --decline [--state-dir <dir>] [--json]`                                          | answers the pending question in the mailbox: validates the id (`confirmation_mismatch` names the expected id), refuses an expired question (`confirmation_expired`), an already answered id (`already_answered`) and a missing question (`no_pending_confirmation`), writes `answer-confirm.json` atomically; exits 0 with the written answer, 1 on a refusal |
 | `bench [frames]`                                                                                              | three synthetic-trace throughput runs, best reported                                                                                                                                                                                                                                                                                                                                                                                        |
-| `status [--json] [--config <path>] [--runs-dir <dir>]`                                                        | read-only snapshot of the effective config, provider key presence (boolean only), helper availability and the audit run counts over the runs directory; `--json` prints the snapshot object, otherwise a short human table; exits 0 even when config or runs dir is missing                                                                                                                                                                 |
+| `status [--json] [--config <path>] [--runs-dir <dir>] [--state-dir <dir>]`                                       | read-only snapshot of the effective config, provider key presence (boolean only), helper availability, the audit run counts over the runs directory and the confirm mailbox state (`confirm.pending`); `--json` prints the snapshot object, otherwise a short human table; exits 0 even when config, runs dir or state dir is missing |
 | `config check [--config <path>] [--json]`                                                                     | validates the effective config and prints the path, existence, warnings and effective config                                                                                                                                                                                                                                                                                                                                                |
 | `probe [--live] [--image <path>] [--provider id] [--json]`                                                    | without `--live` prints the plan and spends no call; `--live` runs one text decision and one image-asset decision with the 640x400 fixture screen (or `--image`), budget 4 gateway calls total, falling over per leg and recording failures                                                                                                                                                                                                 |
 | `probe --vision [--systemone <url> <model>] [--json <path>]`                                                  | the legacy vision probe legs with their own budgets and skip conditions                                                                                                                                                                                                                                                                                                                                                                     |
@@ -707,6 +709,68 @@ executor's outcome gate: dangerous target, forbidden label/text/name, stale fram
 missing target and duplicate checks still run, and a confirmed dangerous proposal is
 still refused and surfaced (`safetyViolation: true`). The pending is consumed whether
 the attempt executed or was refused, and the run resumes normal deciding.
+
+### Confirmation channel (on-disk mailbox)
+
+`confirm-channel.mjs` turns the confirmation turn into two plain JSON files in one
+state directory, so a surface outside the loop process can answer a paused run. The
+default state directory is `<braid home>/controller` (override with `--state-dir` or
+config `confirm.stateDir`); it is created 0700 and each file is written atomically
+(temp file + rename) with mode 0600.
+
+```
+pending-confirm.json
+{
+  runId:     string | null,
+  goal:      string,
+  confirmId: "confirm-<16 hex>",
+  proposed:  { action, target?, text?, key?, ... },   // primitives only, redacted as the audit stores it
+  label:     string | null,
+  frameSeq:  number | null,
+  askedAt:   number,
+  expiresAt: number
+}
+
+answer-confirm.json
+{ confirmId: "confirm-<16 hex>", ok: boolean, at: number }
+```
+
+Only plain primitive fields of the proposal are copied to the file, and typed text
+follows the audit's redaction (`[text:<len>]` by default, `[redacted]` for a
+password-like label). No key or unredacted typed text is written, and the confirm id
+must match `confirm-<16 hex>` in every writer and reader.
+
+Lifecycle:
+
+```
+loop step: confirm decision
+  -> clear stale answer, write pending-confirm.json
+  -> run() waits on pollAnswer(confirmId, pollMs default 500, unref'd timer)
+       |  matching answer file            -> loop.confirm(id, { ok })
+       |                                      ok true:  pending armed one-shot, continue in-process
+       |                                      ok false: stopped_by_owner (terminal)
+       |  clock > expiresAt               -> confirmation_expired refusal path, resume deciding
+       |  abort signal                    -> run() returns awaiting_confirmation with files intact
+  -> clear pending-confirm.json and answer-confirm.json
+```
+
+`pollAnswer` resolves `{ ok, answer }` on a matching answer, `{ expired: true }` on
+the TTL and `{ aborted: true }` on the signal; an answer carrying another id is
+ignored. The timer is unref'd by default (`keepAlive: true` for the CLI, which must
+stay open until the answer lands). The loop option is off by default:
+`createControllerLoop({ ..., confirmationChannel: { dir, pollMs, clock, signal,
+keepAlive, onAwaiting } })`; a run without it behaves exactly as before and writes
+nothing. `runId` names the run in the pending file. The audit entries of an answered
+or expired confirmation are unchanged.
+
+The CLI surface is `run --wait-confirm [--state-dir <dir>]` (offline `--trace` uses
+wall-clock time while waiting so an external `confirm` agrees on the TTL) and
+`confirm <confirmId> --ok|--decline [--state-dir <dir>] [--json]`; a `confirm`
+answer is refused with `no_pending_confirmation`, `confirmation_mismatch`,
+`confirmation_expired`, `already_answered` or `invalid_confirm_id`. `status --json`
+carries an additive `confirm: { stateDir, pending: null | { confirmId, goal,
+expiresAt, expired } }` read from the same directory and never throws on a missing
+or malformed file.
 
 ### Effect verification
 

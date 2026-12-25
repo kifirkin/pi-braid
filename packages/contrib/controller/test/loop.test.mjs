@@ -123,28 +123,7 @@ function traceOf(events) {
 }
 
 function riskyExtendedTrace() {
-  const base = readTrace(RISKY_TRACE);
-  const events = base.events.slice();
-  const label = events.pop();
-  events.push(
-    frameEvent(
-      2,
-      800,
-      {
-        app: "Telegram",
-        window_title: "Аня — чат",
-        focused: null,
-        elements: [
-          { id: "e1", role: "status", label: "Прочитано" },
-          { id: "e2", role: "text", label: "Аня: Хорошо, жду" },
-        ],
-      },
-      jevAnswers({ action: "stop", goalReached: 0.9 }),
-      "fixture-risky-2",
-    ),
-  );
-  events.push(label);
-  return traceOf(events);
+  return readTrace(RISKY_TRACE);
 }
 
 function dangerousTrace() {

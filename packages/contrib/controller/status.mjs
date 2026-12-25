@@ -22,9 +22,11 @@ import {
   applyEnvOverrides,
   loadConfig,
   resolveAuditDir,
+  resolveConfirmStateDir,
   resolveConfigPath,
   validateConfig,
 } from "./config.mjs";
+import { isPendingExpired, readPending } from "./confirm-channel.mjs";
 import { resolveProviderKey } from "./decision-client.mjs";
 import { defaultCacheRoot, ocrBinaryPath } from "./perception/perception.mjs";
 
@@ -288,6 +290,7 @@ export function buildControllerStatus({
   env = process.env,
   configPath,
   runsDir,
+  stateDir,
   now = Date.now(),
   zshenvText,
   resolveKey: resolveKeyFn = resolveProviderKey,
@@ -312,6 +315,25 @@ export function buildControllerStatus({
 
   const dir = runsDir ? resolve(runsDir) : resolveAuditDir(config, { env });
   const runs = scanRuns(dir);
+  const confirmDir = stateDir
+    ? resolve(stateDir)
+    : resolveConfirmStateDir(config, { env });
+  let confirmPending = null;
+  if (confirmDir) {
+    try {
+      const pending = readPending(confirmDir);
+      if (pending) {
+        confirmPending = {
+          confirmId: pending.confirmId,
+          goal: pending.goal,
+          expiresAt: pending.expiresAt,
+          expired: isPendingExpired(pending, generatedAt),
+        };
+      }
+    } catch {
+      confirmPending = null;
+    }
+  }
 
   return {
     generatedAt,
@@ -342,6 +364,10 @@ export function buildControllerStatus({
       },
     },
     runs,
+    confirm: {
+      stateDir: confirmDir,
+      pending: confirmPending,
+    },
     helpers: {
       swiftc:
         executableOnPath(
@@ -357,7 +383,12 @@ export function buildControllerStatus({
 }
 
 function parseStatusArgs(argv) {
-  const options = { json: false, configPath: null, runsDir: null };
+  const options = {
+    json: false,
+    configPath: null,
+    runsDir: null,
+    stateDir: null,
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--json") {
@@ -370,6 +401,10 @@ function parseStatusArgs(argv) {
       if (i + 1 >= argv.length)
         throw new Error("status: --runs-dir needs a value");
       options.runsDir = argv[++i];
+    } else if (arg === "--state-dir") {
+      if (i + 1 >= argv.length)
+        throw new Error("status: --state-dir needs a value");
+      options.stateDir = argv[++i];
     } else {
       throw new Error(`status: unknown argument ${arg}`);
     }
@@ -419,6 +454,14 @@ export function formatStatusTable(snapshot) {
   lines.push(
     `            latestAt ${runs.latestAt ?? "-"}, latestRunId ${runs.latestRunId ?? "-"}`,
   );
+  const confirmPending = snapshot.confirm?.pending ?? null;
+  lines.push(
+    `confirm     ${snapshot.confirm?.stateDir ?? "-"}: ${
+      confirmPending
+        ? `${confirmPending.confirmId} ${confirmPending.expired ? "expired" : "pending"} (expiresAt ${confirmPending.expiresAt})`
+        : "no pending"
+    }`,
+  );
   lines.push(
     `helpers     swiftc ${helpers.swiftc ? "yes" : "no"}, ocrBinaryCached ${helpers.ocrBinaryCached ? "yes" : "no"}`,
   );
@@ -435,6 +478,7 @@ export function runStatus(
     env,
     configPath: options.configPath,
     runsDir: options.runsDir,
+    stateDir: options.stateDir,
     ...deps,
   });
   if (options.json) log(JSON.stringify(snapshot, null, 2));

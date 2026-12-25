@@ -72,6 +72,8 @@ export const DEFAULT_EXECUTOR = {
 
 export const DEFAULT_LOOP = { ...DEFAULT_LOOP_LIMITS };
 
+export const DEFAULT_CONFIRM = { stateDir: "controller" };
+
 /** Fresh copy of the built-in defaults. */
 export function defaultConfig() {
   return {
@@ -102,6 +104,7 @@ export function defaultConfig() {
       refusalCodes: [...DEFAULT_EXECUTOR.refusalCodes],
     },
     loop: { ...DEFAULT_LOOP },
+    confirm: { ...DEFAULT_CONFIRM },
     live: { ...DEFAULT_LIVE },
   };
 }
@@ -416,6 +419,21 @@ function validateLoop(user, path, warnings) {
   }
 }
 
+function validateConfirm(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(Object.keys(DEFAULT_CONFIRM));
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    if (key === "stateDir") {
+      expectString(user[key], at);
+    }
+  }
+}
+
 function pickKnown(base, user) {
   if (Array.isArray(base)) return Array.isArray(user) ? [...user] : [...base];
   if (isPlainObject(base) && isPlainObject(user)) {
@@ -469,6 +487,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
       refusalCodes: [...base.executor.refusalCodes],
     },
     loop: { ...base.loop },
+    confirm: { ...base.confirm },
     live: { ...base.live },
   };
   const validators = {
@@ -482,6 +501,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
     assets: validateAssets,
     executor: validateExecutor,
     loop: validateLoop,
+    confirm: validateConfirm,
     live: validateLive,
   };
   for (const key of Object.keys(input)) {
@@ -542,6 +562,7 @@ export function applyEnvOverrides(config, { env = process.env } = {}) {
     ocr: { ...config.ocr, languages: [...config.ocr.languages] },
     providers: config.providers.map((p) => ({ ...p })),
     loop: { ...config.loop },
+    confirm: { ...config.confirm },
     live: { ...config.live },
   };
   const numeric = [
@@ -692,6 +713,15 @@ export function loadConfig({ env = process.env, configPath } = {}) {
  *  relative; null when no absolute braid home can be derived. */
 export function resolveAuditDir(config, { env = process.env } = {}) {
   const raw = String(config?.executor?.auditDir ?? DEFAULT_EXECUTOR.auditDir);
+  if (isAbsolute(raw)) return raw;
+  const root = braidRoot({ env });
+  return root === null ? null : join(root, raw);
+}
+
+/** Resolve the confirmation mailbox state directory against the braid home
+ *  when it is relative; null when no absolute braid home can be derived. */
+export function resolveConfirmStateDir(config, { env = process.env } = {}) {
+  const raw = String(config?.confirm?.stateDir ?? DEFAULT_CONFIRM.stateDir);
   if (isAbsolute(raw)) return raw;
   const root = braidRoot({ env });
   return root === null ? null : join(root, raw);

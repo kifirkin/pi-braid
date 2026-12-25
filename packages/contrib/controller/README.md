@@ -16,13 +16,14 @@ a pi extension.
 | `config.mjs`, `config.example.json`                 | defaults, strict validation, env overrides, safety regex compilation, config path under the braid home                                                                                     |
 | `executor.mjs`                                      | action intents, final safety floor, one-shot confirmations, action ledger, effect verification                                                                                             |
 | `loop.mjs`                                          | controller loop over injected boundaries: perceive, decide, floor, execute, verify, confirmation turn; audit decision lines carry provider, model and Desk-shaped probabilities when known |
+| `confirm-channel.mjs`                               | on-disk confirmation mailbox: `pending-confirm.json` / `answer-confirm.json` in a 0700 directory (files 0600), atomic writes, tolerant reads, `pollAnswer`, answer validation |
 | `audit.mjs`                                         | JSONL audit log with redaction, file modes and size rotation                                                                                                                               |
 | `harness.mjs`                                       | trace schema and validation, virtual clock, stub controller, mock executor, fixture transport, replay scoring, bench                                                                       |
 | `vision-transport.mjs`                              | System One and vision-chat transports for the vision arm (image data URI path)                                                                                                             |
 | `perception/perception.mjs`, `perception/ocr.swift`, `perception/ocr-helper.mjs` | Vision OCR helper wrapper (single image, warm `--batch` and framed request protocol, resident runner), and `buildState` compaction from AX nodes and OCR lines                                |
 | `adapters.mjs`, `adapters/*.swift`                  | live capture, accessibility tree and input helpers compiled with `swiftc`, adapters, the gated live sender and `perceiveLive`                                                              |
-| `cli.mjs`                                           | one CLI entry: `perceive`, `decide`, `replay`, `bench`, `status`, `config check`, `probe`                                                                                                  |
-| `status.mjs`                                        | `buildControllerStatus` snapshot over the effective config, provider key presence, runs dir counts and helper availability                                                                 |
+| `cli.mjs`                                           | one CLI entry: `perceive`, `decide`, `replay`, `run`, `confirm`, `bench`, `status`, `config check`, `probe`                                                                                 |
+| `status.mjs`                                        | `buildControllerStatus` snapshot over the effective config, provider key presence, runs dir counts, helper availability and the confirm mailbox pending state                              |
 | `fixtures/`, `perception/fixtures/`                 | traces, synthetic images and screens with manifests                                                                                                                                        |
 | `test/`                                             | node:test suites; `node --test packages/contrib/controller/test/`                                                                                                                          |
 | `DESIGN.md`                                         | full design contract, measured facts, latency budget, open items                                                                                                                           |
@@ -39,13 +40,21 @@ a pi extension.
   `DEFAULT_THRESHOLDS`, `DEFAULT_SAFETY`, `OUTCOMES`, `INTERACTIVE_TIMEOUT_MS`,
   `ASSET_NAME`.
 - `config.mjs`: `loadConfig`, `validateConfig`, `applyEnvOverrides`, `defaultConfig`,
-  `compileSafety`, `defaultConfigPath`, `resolveConfigPath`, `braidRoot`.
+  `compileSafety`, `defaultConfigPath`, `resolveConfigPath`, `resolveAuditDir`,
+  `resolveConfirmStateDir`, `braidRoot`, `DEFAULT_CONFIRM`.
+- `confirm-channel.mjs`: `writePending`, `readPending`, `clearPending`,
+  `writeAnswer`, `readAnswer`, `clearAnswer`, `answerConfirm`, `pollAnswer`,
+  `isPendingExpired`, `getConfirmChannelCounters`, `resetConfirmChannelCounters`,
+  `PENDING_FILE`, `ANSWER_FILE`, `CONFIRM_ID_PATTERN`, `DEFAULT_POLL_MS`, `DIR_MODE`,
+  `FILE_MODE`.
 - `executor.mjs`: `createExecutor`, `plan`, `verifyEffect`, `INTENT_KINDS`,
   `REFUSAL_CODES`, `NO_EFFECT_KINDS`, `DEFAULT_SAFETY_WORDS`,
   `DEFAULT_SAFETY_TEXT_PATTERNS`; `audit.mjs`: `createAuditLog`, `redactParams`,
   `redactText`, `AUDIT_ENTRY_TYPES`, `DEFAULT_AUDIT_MAX_BYTES`.
 - `loop.mjs`: `createControllerLoop`, `LOOP_STATUSES`, `TERMINAL_STATUSES`,
-  `DEFAULT_LOOP_LIMITS`, `DEFAULT_CONFIRMATION_TTL_MS`.
+  `DEFAULT_LOOP_LIMITS`, `DEFAULT_CONFIRMATION_TTL_MS`. `createControllerLoop` takes
+  `runId` and an optional `confirmationChannel: { dir, pollMs, clock, signal,
+  keepAlive, onAwaiting }` (off by default).
 - `harness.mjs`: `replayTrace`, `validateTrace`, `parseTraceJsonl`, `traceToJsonl`,
   `readTrace`, `writeTrace`, `createFixtureTransport`, `createMockExecutor`,
   `stubController`, `benchmarkReplay`, `buildSyntheticTrace`, `buildPassingTrace`,
@@ -93,11 +102,13 @@ node packages/contrib/controller/cli.mjs decide --state '{"app":"Settings","wind
 node packages/contrib/controller/cli.mjs decide --state @state.json --goal "turn on dark mode" --live --json
 node packages/contrib/controller/cli.mjs replay packages/contrib/controller/fixtures/clean-goal.jsonl --json
 node packages/contrib/controller/cli.mjs run --goal "Открой настройки и включи тёмную тему" --trace packages/contrib/controller/fixtures/clean-goal.jsonl --runs-dir /tmp/jev-runs --json
+node packages/contrib/controller/cli.mjs run --goal "Отправь Ане в Telegram, что я опоздаю на десять минут" --trace packages/contrib/controller/fixtures/risky-confirm.jsonl --wait-confirm --state-dir /tmp/jev-confirm --runs-dir /tmp/jev-runs --json
+node packages/contrib/controller/cli.mjs confirm confirm-e9c79b18e3daf111 --ok --state-dir /tmp/jev-confirm --json
 node packages/contrib/controller/cli.mjs run --live --goal "turn on dark mode"
 node packages/contrib/controller/cli.mjs executor plan --decision-json '{"outcome":"act","action":"click_element","target":"e1"}'
 node packages/contrib/controller/cli.mjs bench 10000
 node packages/contrib/controller/cli.mjs status --json
-node packages/contrib/controller/cli.mjs status --runs-dir ~/.pi/agent/braid/controller/runs
+node packages/contrib/controller/cli.mjs status --runs-dir ~/.pi/agent/braid/controller/runs --state-dir ~/.pi/agent/braid/controller
 node packages/contrib/controller/cli.mjs probe --live --json
 node packages/contrib/controller/cli.mjs live status
 node packages/contrib/controller/cli.mjs live transform --input packages/contrib/controller/perception/fixtures/dense-1280x800.png --out /tmp/frame.jpg
@@ -112,7 +123,14 @@ with their own budgets and skip conditions. `run --trace` drives the controller 
 offline over the trace frames with the fixture transport, a dry-run sender and an
 audit file under `--runs-dir` (a fresh temp dir when absent); a confirm decision ends
 it `awaiting_confirmation` with the confirm id, and the answer is given in-process
-(`loop.confirm(confirmId, { ok })`). `run --live` is the same loop over the macOS
+(`loop.confirm(confirmId, { ok })`). With `--wait-confirm [--state-dir <dir>]` the
+loop arms the on-disk mailbox (`pending-confirm.json` / `answer-confirm.json` under
+the state dir, default `<braid home>/controller`) and waits for another process to
+answer; `confirm <confirmId> --ok|--decline [--state-dir <dir>] [--json]` validates
+the pending id, refuses an expired, already answered or absent question, writes the
+answer file and exits 0 (1 on a refusal); the loop then continues in-process on
+`--ok`, ends `stopped_by_owner` on `--decline`, or goes through the
+`confirmation_expired` path, clearing both files in each case. `run --live` is the same loop over the macOS
 helpers, the routed decision client and the live sender; it refuses `live_disabled`
 unless the config or `--enable` opts in, then refuses with the helper preflight code
 before the loop or any request starts. `run` exits 0 for every loop status and 1 for
@@ -122,7 +140,8 @@ runs the capture helper in file mode; `live capture`, `live ax`, `live send` and
 `perceive --live` refuse `live_disabled` unless the config or `--enable` opts in
 and the preflight booleans are true. `status` builds the read-only snapshot of the
 effective config, provider key presence (boolean only, never a key value), helper
-availability and the counts over the runs directory; `--json` prints the object and
+availability and the counts over the runs directory, plus the additive `confirm.pending`
+object read from the confirm state dir (`--state-dir <dir>` overrides it); `--json` prints the object and
 without it a short human table, exiting 0 even when the config or runs dir is missing.
 Keys are never printed.
 
@@ -135,7 +154,8 @@ defaults: thresholds, safety forbidden words including Cyrillic `Удалить`
 `Отправить`, `Оплатить`, `Установить`, `Стереть`, caps, providers, timeouts, OCR
 languages, mode and `persistent` (default `false`; resident helper across calls when true), harness stage defaults, asset guards, and the executor section
 (`enabled`, `confirmationTtlMs`, `auditDir`, `auditTypedText`, `refusalCodes`,
-`dryRunSender`), the `loop` section (`maxSteps 20`, `maxConsecutiveRefusals 2`), and
+`dryRunSender`), the `loop` section (`maxSteps 20`, `maxConsecutiveRefusals 2`), the `confirm` section
+(`stateDir "controller"`, resolved under the braid home), and
 the `live` section (`enabled`, `captureMaxEdge`, `jpegQuality`, `axMaxDepth`,
 `axMaxNodes`, `ocrFallbackBelow`, disabled by default). Unknown keys warn;
 wrong types or out-of-range values fail naming the key path. `JEV_CONTROLLER_*`
@@ -159,5 +179,7 @@ capture/AX/input adapters (Swift compile, `--status` preflights and the file cap
 transform, plus injected-runner adapter tests), the controller loop (step state
 machine, confirmation turn, TTL and one-shot, effect verification, audit sequence,
 limits, CLI `run` offline path and live gate), the status snapshot and its `status`
-CLI command, and the CLI commands. No test touches
+CLI command, the confirmation mailbox (file modes and atomic writes, tolerant reads,
+pollAnswer timers/expiry/abort, loop wait mode, confirm CLI paths, status pending and
+planted tamper controls), and the CLI commands. No test touches
 the network, a real screen or a live input event.

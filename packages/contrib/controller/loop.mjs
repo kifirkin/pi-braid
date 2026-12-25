@@ -8,6 +8,13 @@
 // the executor stays the last gate before any sender call.
 import { createHash } from "node:crypto";
 import { createAuditLog, redactText } from "./audit.mjs";
+import {
+  DEFAULT_POLL_MS,
+  clearAnswer,
+  clearPending,
+  pollAnswer,
+  writePending,
+} from "./confirm-channel.mjs";
 import { normalizeProbabilities, stateHash } from "./controller.mjs";
 import { NO_EFFECT_KINDS } from "./executor.mjs";
 
@@ -111,6 +118,12 @@ function defaultQuestion(proposed) {
  * clock: { now() } (virtual in replay and tests); Date.now() otherwise.
  * limits: { maxSteps, maxConsecutiveRefusals }; confirmationTtlMs: lifetime of
  *   a pending question and, after the owner answers, of the confirmation.
+ * confirmationChannel: off by default. When given ({ dir, pollMs, clock,
+ *   signal, keepAlive, onAwaiting }), a confirm decision writes the pending
+ *   question to the on-disk mailbox and run() waits for an answer file before
+ *   continuing; a matching answer calls confirm(id, { ok }) and clears both
+ *   files, expiry goes through the confirmation_expired path and clears them.
+ * runId names the run in the pending file.
  */
 export function createControllerLoop({
   goal = "",
@@ -122,6 +135,8 @@ export function createControllerLoop({
   limits = {},
   confirmationTtlMs = DEFAULT_CONFIRMATION_TTL_MS,
   auditTypedText = undefined,
+  runId = null,
+  confirmationChannel = null,
 } = {}) {
   if (typeof perceive !== "function") {
     throw new Error("controller loop: perceive must be a function");
@@ -164,6 +179,37 @@ export function createControllerLoop({
     auditLog = createAuditLog({ ...audit, clock: audit.clock ?? clock });
     if (auditTypedText === undefined) typedText = audit.auditTypedText === true;
   }
+
+  let channel = null;
+  if (confirmationChannel !== null && confirmationChannel !== undefined) {
+    if (
+      !isObject(confirmationChannel) ||
+      typeof confirmationChannel.dir !== "string" ||
+      !confirmationChannel.dir.trim()
+    ) {
+      throw new Error(
+        "controller loop: confirmationChannel.dir must be a non-empty string",
+      );
+    }
+    channel = {
+      dir: confirmationChannel.dir,
+      pollMs:
+        Number.isFinite(confirmationChannel.pollMs) &&
+        confirmationChannel.pollMs > 0
+          ? confirmationChannel.pollMs
+          : DEFAULT_POLL_MS,
+      clock: confirmationChannel.clock ?? null,
+      signal: confirmationChannel.signal ?? null,
+      keepAlive: confirmationChannel.keepAlive === true,
+      onAwaiting:
+        typeof confirmationChannel.onAwaiting === "function"
+          ? confirmationChannel.onAwaiting
+          : null,
+    };
+  }
+  const effectiveRunId = nonEmptyString(runId) ??
+    nonEmptyString(auditLog?.runId) ??
+    "run";
 
   const steps = [];
   const summary = {
@@ -340,6 +386,54 @@ export function createControllerLoop({
       pendingVerify = null;
       applyVerify(target, { verified: false, reason: "no_next_frame" }, now());
     }
+  }
+
+  function clearChannelFiles() {
+    if (!channel) return;
+    clearPending(channel.dir);
+    clearAnswer(channel.dir);
+  }
+
+  // The proposal written to the mailbox carries the same redaction the audit
+  // decision entry does: never the raw typed text unless auditTypedText.
+  function channelProposal(pendingEntry) {
+    const out = { ...pendingEntry.proposed };
+    if (typeof out.text === "string") {
+      out.text = redactText(out.text, {
+        auditTypedText: typedText,
+        label: pendingEntry.label,
+      });
+    }
+    return out;
+  }
+
+  // A pending question past its TTL is cleared and audited as refused; the
+  // run returns to normal deciding. Shared by confirm() and the channel wait.
+  function expirePending(at) {
+    const expired = pending;
+    pending = null;
+    summary.refused++;
+    auditEntry({
+      at,
+      type: "refused",
+      intentId: expired.confirmId,
+      kind: expired.proposed?.action ?? null,
+      reason: "confirmation_expired",
+      frameSeq: expired.frameSeq,
+      safetyViolation: false,
+      confirmId: expired.confirmId,
+      params: { ...expired.proposed },
+      label: expired.label ?? null,
+    });
+    status = "running";
+    reason = null;
+    question = null;
+    clearChannelFiles();
+    return {
+      ok: false,
+      reason: "confirmation_expired",
+      confirmId: expired.confirmId,
+    };
   }
 
   function finish(name, finishReason, extra = {}) {
@@ -550,6 +644,7 @@ export function createControllerLoop({
           label: expired.label ?? null,
         });
         consecutiveRefusals = 0;
+        clearChannelFiles();
         pendingFrame = { frame, state };
         return snapshot();
       }
@@ -600,6 +695,7 @@ export function createControllerLoop({
         confirmed: true,
       });
       pending = null;
+      clearChannelFiles();
       const attempt = recordAttempt(record, entry, frame, state, at, {
         actionAttempt: true,
       });
@@ -646,6 +742,7 @@ export function createControllerLoop({
     // An unanswered question past its TTL is dropped before this decision.
     if (pending && pending.confirmed !== true && at > pending.expiresAt) {
       pending = null;
+      clearChannelFiles();
     }
 
     summary.decisions++;
@@ -759,6 +856,30 @@ export function createControllerLoop({
           nonEmptyString(decision.model) ?? nonEmptyString(decideResult?.model),
         probabilities: normalizeProbabilities(decision.probabilities),
       };
+      if (channel) {
+        try {
+          clearAnswer(channel.dir);
+          writePending(channel.dir, {
+            runId: effectiveRunId,
+            goal,
+            confirmId: pendingEntry.confirmId,
+            proposed: channelProposal(pendingEntry),
+            label: pendingEntry.label,
+            frameSeq: pendingEntry.frameSeq,
+            askedAt: pendingEntry.decidedAt,
+            expiresAt: pendingEntry.expiresAt,
+          });
+        } catch (err) {
+          pending = null;
+          finish("error", "confirm_channel_error", {
+            error: {
+              reason: "confirm_channel_error",
+              message: String(err?.message ?? err),
+            },
+          });
+          return snapshot();
+        }
+      }
       pending = pendingEntry;
       summary.confirmationsAsked++;
       pushStep({
@@ -790,10 +911,62 @@ export function createControllerLoop({
     return snapshot();
   }
 
+  // Wait for the channel answer to the current question and fold it into the
+  // same confirm(id, { ok }) lifecycle the in-process caller uses.
+  async function waitForChannelAnswer() {
+    const asked = pending;
+    if (!asked || !channel) return;
+    if (channel.onAwaiting) {
+      try {
+        channel.onAwaiting(clone(publicPending()));
+      } catch (err) {
+        pending = null;
+        finish("error", "confirm_channel_error", {
+          error: {
+            reason: "confirm_channel_error",
+            message: String(err?.message ?? err),
+          },
+        });
+        return;
+      }
+    }
+    const polled = await pollAnswer({
+      dir: channel.dir,
+      confirmId: asked.confirmId,
+      clock: channel.clock ?? clock,
+      intervalMs: channel.pollMs,
+      signal: channel.signal,
+      expiresAt: asked.expiresAt,
+      keepAlive: channel.keepAlive,
+    });
+    if (!pending || pending.confirmId !== asked.confirmId) {
+      clearChannelFiles();
+      return;
+    }
+    if (polled?.aborted === true) return;
+    if (polled?.expired === true) {
+      expirePending(now());
+      return;
+    }
+    if (isObject(polled?.answer)) {
+      confirm(asked.confirmId, { ok: polled.answer.ok === true });
+      clearChannelFiles();
+    }
+  }
+
   async function run() {
     if (TERMINAL_STATUSES.has(status)) return snapshot();
-    while (status === "running") {
-      await step();
+    while (true) {
+      if (status === "running") {
+        await step();
+        continue;
+      }
+      if (status === "awaiting_confirmation" && channel && pending) {
+        await waitForChannelAnswer();
+        if (status === "awaiting_confirmation") break;
+        continue;
+      }
+      break;
     }
     return snapshot();
   }
@@ -820,29 +993,7 @@ export function createControllerLoop({
     }
     const at = now();
     if (at > pending.expiresAt) {
-      const expired = pending;
-      pending = null;
-      summary.refused++;
-      auditEntry({
-        at,
-        type: "refused",
-        intentId: expired.confirmId,
-        kind: expired.proposed?.action ?? null,
-        reason: "confirmation_expired",
-        frameSeq: expired.frameSeq,
-        safetyViolation: false,
-        confirmId: expired.confirmId,
-        params: { ...expired.proposed },
-        label: expired.label ?? null,
-      });
-      status = "running";
-      reason = null;
-      question = null;
-      return {
-        ok: false,
-        reason: "confirmation_expired",
-        confirmId: expired.confirmId,
-      };
+      return expirePending(at);
     }
     if (pending.confirmed === true) {
       return {
@@ -862,6 +1013,7 @@ export function createControllerLoop({
         frameSeq: declined.frameSeq,
       });
       finish("stopped_by_owner", "owner_declined");
+      clearChannelFiles();
       return { ok: true, confirmed: false, status: "stopped_by_owner" };
     }
     pending.confirmed = true;

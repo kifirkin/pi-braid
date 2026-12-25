@@ -96,6 +96,9 @@
     "maxSteps": 20,
     "maxConsecutiveRefusals": 2
   },
+  "confirm": {
+    "stateDir": "controller"
+  },
   "live": {
     "enabled": false,
     "captureMaxEdge": 1280,
