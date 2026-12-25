@@ -377,6 +377,175 @@ export function runOcr({
   return parseOcrJson(result.stdout);
 }
 
+/** Parse batch NDJSON: one object per input path, in order. Throws on a parse
+ *  failure, a non-object line, or a line count that does not match the paths
+ *  sent, because a silent misalignment would attach results to the wrong
+ *  images. */
+function parseOcrBatchOutput(stdout, expected) {
+  const text = String(stdout ?? "");
+  const rows = text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line, index) => {
+      let parsed;
+      try {
+        parsed = JSON.parse(line);
+      } catch (err) {
+        throw new Error(
+          `perception: OCR batch line ${index + 1} is not JSON: ${err.message}`,
+        );
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error(
+          `perception: OCR batch line ${index + 1} must be a JSON object`,
+        );
+      }
+      return parsed;
+    });
+  if (rows.length !== expected) {
+    throw new Error(
+      `perception: OCR batch returned ${rows.length} results for ${expected} paths`,
+    );
+  }
+  return rows;
+}
+
+/** Run the compiled OCR helper once in --batch mode over every path. Returns
+ *  one result per path in input order: `{ path, ok: true, width, height, ms,
+ *  lines }` or `{ path, ok: false, error }`. `run` replaces the spawnSync call
+ *  with `({ binary, args, input }) => spawnSync-shaped result`. */
+export function ocrBatch(
+  paths,
+  {
+    languages = DEFAULT_LANGUAGES,
+    fast = false,
+    run = null,
+    binary,
+    sourcePath = OCR_SWIFT_PATH,
+    cacheRoot = defaultCacheRoot(),
+    swiftc = "swiftc",
+  } = {},
+) {
+  if (!Array.isArray(paths)) {
+    throw new Error("perception: paths must be an array for batch OCR");
+  }
+  const list = paths.map((path) => {
+    if (typeof path !== "string" || !path.trim()) {
+      throw new Error("perception: batch OCR paths must be non-empty strings");
+    }
+    return path;
+  });
+  if (!list.length) return [];
+
+  const bin =
+    binary ?? ensureOcrBinary({ sourcePath, cacheRoot, swiftc }).binary;
+  const args = ["--batch"];
+  const langs = Array.isArray(languages) ? languages : DEFAULT_LANGUAGES;
+  if (langs.length) args.push("--languages", langs.join(","));
+  if (fast) args.push("--fast");
+  const input = `${list.map((path) => resolve(path)).join("\n")}\n`;
+  const runner =
+    typeof run === "function"
+      ? run
+      : ({ binary: binPath, args: argv, input: stdin }) =>
+          spawnSync(binPath, argv, { encoding: "utf8", input: stdin });
+  const result = runner({ binary: bin, args, input });
+  if (!result || typeof result !== "object") {
+    throw new Error("perception: OCR batch runner returned no result");
+  }
+  if (result.error) {
+    throw new Error(
+      `perception: OCR helper could not start: ${result.error.message}`,
+    );
+  }
+  if (result.status !== 0) {
+    const detail = String(result.stderr ?? "").trim();
+    const err = new Error(
+      `perception: OCR helper exited ${result.status}${detail ? `: ${detail}` : ""}`,
+    );
+    err.status = result.status === 2 ? 2 : 1;
+    throw err;
+  }
+  const rows = parseOcrBatchOutput(result.stdout, list.length);
+  return rows.map((row, index) => {
+    const path = list[index];
+    if (row.ok === false) {
+      const error =
+        typeof row.error === "string" && row.error.trim()
+          ? row.error
+          : "OCR helper refused the path";
+      return { path, ok: false, error };
+    }
+    if (row.ok !== true || !Array.isArray(row.lines)) {
+      throw new Error(
+        `perception: OCR batch result for ${path} needs { ok: true, lines: [] }`,
+      );
+    }
+    return {
+      path,
+      ok: true,
+      width: row.width,
+      height: row.height,
+      ms: row.ms,
+      lines: row.lines,
+    };
+  });
+}
+
+/** Batch counterpart of `perceive`: OCR every path in one helper process, then
+ *  build the ControllerState per readable image through the same buildState
+ *  path. Results stay in input order; a refused path keeps `{ ok: false, error }`
+ *  and carries no state. */
+export function perceiveBatch(
+  paths,
+  {
+    app = "",
+    windowTitle = "",
+    ax = null,
+    axNodes = [],
+    screenshot = null,
+    status = null,
+    fast = false,
+    languages = DEFAULT_LANGUAGES,
+    caps = {},
+    run = null,
+    binary = null,
+    sourcePath = OCR_SWIFT_PATH,
+    cacheRoot = defaultCacheRoot(),
+    swiftc = "swiftc",
+  } = {},
+) {
+  const items = ocrBatch(paths, {
+    languages,
+    fast,
+    run,
+    binary: binary ?? undefined,
+    sourcePath,
+    cacheRoot,
+    swiftc,
+  });
+  const axNodesResolved = ax?.axNodes ?? axNodes;
+  const results = items.map((item) => {
+    if (!item.ok) return item;
+    const buildStarted = performance.now();
+    const state = buildState({
+      app: app || ax?.app || "",
+      windowTitle: windowTitle || ax?.windowTitle || "",
+      width: item.width,
+      height: item.height,
+      ocrLines: item.lines ?? [],
+      axNodes: axNodesResolved,
+      screenshot,
+      status,
+      caps,
+    });
+    const buildMs = roundMs(performance.now() - buildStarted);
+    return { ...item, state, buildMs };
+  });
+  return { results };
+}
+
 /** Load an AX fixture: either an array of nodes or { app, windowTitle, axNodes }. */
 export function loadAxFixture(path) {
   const data = JSON.parse(readFileSync(resolve(path), "utf8"));

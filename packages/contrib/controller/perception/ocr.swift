@@ -3,6 +3,13 @@
 // normalized 0..1 in top-left origin (Vision reports bottom-left).
 //
 // Usage: ocr <image.png|jpg> [--languages ru-RU,en-US] [--fast]
+//        ocr --batch [--languages ru-RU,en-US] [--fast]
+//
+// Batch mode reuses one process for the whole run: it reads one image path per
+// stdin line (blank lines skipped; `-` is a literal path, not stdin), and writes
+// one JSON line per path in order, { ok: true, width, height, ms, lines } or
+// { ok: false, error } so a bad path does not end the batch. Exits 0 after all
+// lines.
 import AppKit
 import Foundation
 import Vision
@@ -13,6 +20,7 @@ struct Options {
     var imagePath = ""
     var languages = defaultLanguages
     var fast = false
+    var batch = false
 }
 
 func usageError(_ message: String) -> Never {
@@ -28,6 +36,8 @@ func parseOptions(_ args: [String]) -> Options {
         switch arg {
         case "--fast":
             options.fast = true
+        case "--batch":
+            options.batch = true
         case "--languages":
             guard i + 1 < args.count else {
                 usageError("--languages needs a comma-separated list")
@@ -41,6 +51,7 @@ func parseOptions(_ args: [String]) -> Options {
             options.languages = list
         case "--help", "-h":
             print("usage: ocr <image> [--languages ru-RU,en-US] [--fast]")
+            print("       ocr --batch [--languages ru-RU,en-US] [--fast]")
             exit(0)
         default:
             if arg.hasPrefix("--") {
@@ -53,7 +64,11 @@ func parseOptions(_ args: [String]) -> Options {
         }
         i += 1
     }
-    if options.imagePath.isEmpty {
+    if options.batch {
+        if !options.imagePath.isEmpty {
+            usageError("--batch reads paths from stdin and does not take an image path")
+        }
+    } else if options.imagePath.isEmpty {
         usageError("usage: ocr <image> [--languages ru-RU,en-US] [--fast]")
     }
     return options
@@ -73,64 +88,104 @@ func clamp01(_ value: CGFloat) -> CGFloat {
     return min(1, max(0, value))
 }
 
-let options = parseOptions(Array(CommandLine.arguments.dropFirst()))
-let imageURL = URL(fileURLWithPath: options.imagePath)
-
-guard isReadableFile(options.imagePath) else {
-    usageError("cannot read file at \(options.imagePath)")
-}
-guard let imageSource = CGImageSourceCreateWithURL(imageURL as CFURL, nil),
-    let cgImage = CGImageSourceCreateImageAtIndex(imageSource, 0, nil)
-else {
-    usageError("not a decodable image at \(options.imagePath)")
+enum RecognizeResult {
+    case success([String: Any])
+    case failure(String)
 }
 
-let request = VNRecognizeTextRequest()
-request.recognitionLevel = options.fast ? .fast : .accurate
-request.usesLanguageCorrection = true
-if let supported = try? request.supportedRecognitionLanguages() {
-    let wanted = options.languages.filter { supported.contains($0) }
-    if !wanted.isEmpty {
-        request.recognitionLanguages = wanted
+func makeRequest(_ options: Options) -> VNRecognizeTextRequest {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = options.fast ? .fast : .accurate
+    request.usesLanguageCorrection = true
+    if let supported = try? request.supportedRecognitionLanguages() {
+        let wanted = options.languages.filter { supported.contains($0) }
+        if !wanted.isEmpty {
+            request.recognitionLanguages = wanted
+        }
     }
+    return request
 }
 
-let started = CFAbsoluteTimeGetCurrent()
-let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-do {
-    try handler.perform([request])
-} catch {
-    usageError("recognition failed: \(error.localizedDescription)")
-}
-let elapsedMs = (CFAbsoluteTimeGetCurrent() - started) * 1000
+/// Decode one image and run recognition. Returns the single-mode payload fields
+/// or a message the caller turns into a usage error (single) or an error line
+/// (batch).
+func recognizeImage(at path: String, options: Options) -> RecognizeResult {
+    guard isReadableFile(path) else {
+        return .failure("cannot read file at \(path)")
+    }
+    let imageURL = URL(fileURLWithPath: path)
+    guard let imageSource = CGImageSourceCreateWithURL(imageURL as CFURL, nil),
+        let cgImage = CGImageSourceCreateImageAtIndex(imageSource, 0, nil)
+    else {
+        return .failure("not a decodable image at \(path)")
+    }
 
-var lines: [[String: Any]] = []
-for observation in request.results ?? [] {
-    guard let candidate = observation.topCandidates(1).first else { continue }
-    let box = observation.boundingBox
-    let x = clamp01(box.origin.x)
-    let width = clamp01(box.size.width)
-    let height = clamp01(box.size.height)
-    // Vision's origin is bottom-left; the JSON contract is top-left.
-    let y = clamp01(1 - box.origin.y - box.size.height)
-    lines.append([
-        "text": candidate.string,
-        "confidence": round6(CGFloat(candidate.confidence)),
-        "bbox": [
-            "x": round6(x),
-            "y": round6(y),
-            "w": round6(width),
-            "h": round6(height),
-        ],
+    let request = makeRequest(options)
+    let started = CFAbsoluteTimeGetCurrent()
+    let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+    do {
+        try handler.perform([request])
+    } catch {
+        return .failure("recognition failed: \(error.localizedDescription)")
+    }
+    let elapsedMs = (CFAbsoluteTimeGetCurrent() - started) * 1000
+
+    var lines: [[String: Any]] = []
+    for observation in request.results ?? [] {
+        guard let candidate = observation.topCandidates(1).first else { continue }
+        let box = observation.boundingBox
+        let x = clamp01(box.origin.x)
+        let width = clamp01(box.size.width)
+        let height = clamp01(box.size.height)
+        // Vision's origin is bottom-left; the JSON contract is top-left.
+        let y = clamp01(1 - box.origin.y - box.size.height)
+        lines.append([
+            "text": candidate.string,
+            "confidence": round6(CGFloat(candidate.confidence)),
+            "bbox": [
+                "x": round6(x),
+                "y": round6(y),
+                "w": round6(width),
+                "h": round6(height),
+            ],
+        ])
+    }
+
+    return .success([
+        "width": cgImage.width,
+        "height": cgImage.height,
+        "ms": (elapsedMs * 1000).rounded() / 1000,
+        "lines": lines,
     ])
 }
 
-let payload: [String: Any] = [
-    "width": cgImage.width,
-    "height": cgImage.height,
-    "ms": (elapsedMs * 1000).rounded() / 1000,
-    "lines": lines,
-]
-let data = try! JSONSerialization.data(withJSONObject: payload, options: [])
-FileHandle.standardOutput.write(data)
-FileHandle.standardOutput.write(Data("\n".utf8))
+func writeJsonLine(_ payload: [String: Any]) {
+    let data = try! JSONSerialization.data(withJSONObject: payload, options: [])
+    FileHandle.standardOutput.write(data)
+    FileHandle.standardOutput.write(Data("\n".utf8))
+}
+
+let options = parseOptions(Array(CommandLine.arguments.dropFirst()))
+
+if options.batch {
+    while let rawLine = readLine(strippingNewline: true) {
+        let path = rawLine.trimmingCharacters(in: .whitespaces)
+        if path.isEmpty { continue }
+        switch recognizeImage(at: path, options: options) {
+        case .success(let payload):
+            var line = payload
+            line["ok"] = true
+            writeJsonLine(line)
+        case .failure(let error):
+            writeJsonLine(["ok": false, "error": error])
+        }
+    }
+    exit(0)
+}
+
+switch recognizeImage(at: options.imagePath, options: options) {
+case .success(let payload):
+    writeJsonLine(payload)
+case .failure(let error):
+    usageError(error)
+}

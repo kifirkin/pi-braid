@@ -104,9 +104,10 @@ Compaction to stay under the 32k-token state budget:
 
 `perception/perception.mjs` builds the compacted `ControllerState` from an injected AX
 node list and OCR lines, and runs the Vision OCR helper (`perception/ocr.swift`) when
-an image is supplied. `perceive`, `buildState`, `stateHash`, `runOcr`,
-`ensureOcrBinary`, `loadAxFixture` and `parseCliArgs` are exported; the CLI `perceive`
-command wraps them with the config's OCR languages, mode and caps. The fixtures under
+an image is supplied. `perceive`, `perceiveBatch`, `ocrBatch`, `buildState`,
+`stateHash`, `runOcr`, `ensureOcrBinary`, `loadAxFixture` and `parseCliArgs` are
+exported; the CLI `perceive` command wraps them with the config's OCR languages, mode
+and caps. The fixtures under
 `perception/fixtures/` are three 640x400 PNG screens and one 1280x800 dense screen with
 `manifest.json` (byte counts, sha256, expected text) and `ax-settings.json`.
 
@@ -127,10 +128,59 @@ The accurate one-shot helper takes 1.5 to 2.0 s wall per image (1.45 to 1.94 s i
 `VNImageRequestHandler.perform`), and the fast mode takes about 0.35 s but drops Latin
 accuracy and garbles Russian. That settles the routing rule: the AX tree is mandatory
 as the primary source; OCR is a fallback for thin or empty trees, and the one-shot
-helper is outside the 600 ms interactive budget until a persistent OCR process
-exists. `buildState` itself is about 1 ms per screen. The Swift helper compiles on
-first use into `$TMPDIR/jev-perception-ocr/ocr-<sha16-of-source>` and reuses that
-binary until `ocr.swift` changes; a missing `swiftc` fails with a clear error.
+helper is outside the 600 ms interactive budget. `buildState` itself is about 1 ms per
+screen. The Swift helper compiles on first use into
+`$TMPDIR/jev-perception-ocr/ocr-<sha16-of-source>` and reuses that binary until
+`ocr.swift` changes; a missing `swiftc` fails with a clear error.
+
+Batch mode: `ocr.swift --batch` keeps one warm helper process for the whole run, reads
+one image path per stdin line (blank lines skipped; `-` is a literal path, not stdin),
+and writes one NDJSON line per path in order, `{ ok: true, width, height, ms, lines }`
+(same line shape as single mode) or `{ ok: false, error }` for a bad or unreadable path
+without stopping the batch, exiting 0 after all lines. `--languages` and `--fast` apply
+as in single mode; single mode output is unchanged. `ocrBatch(paths, { languages, fast,
+run })` spawns the sha-cached helper once, feeds resolved paths and parses the NDJSON
+in input order (an injected `run` hook replaces the spawnSync call for tests);
+`perceiveBatch(paths, opts)` runs the same `buildState` per readable image and leaves a
+refused path as `{ path, ok: false, error }` with no state. Config `ocr.persistent`
+(default false; `JEV_CONTROLLER_OCR_PERSISTENT`) names the batch helper as the preferred
+OCR path for callers that need more than one frame; single-image `perceive --image`
+stays one-shot, and repeated `--image` or `--batch <p1,p2,...>` on the CLI runs
+`perceiveBatch` and prints `{ images, totalMs, results: [...] }` with per-image
+`ocrMs`, `buildMs` and `totalMs`.
+
+Measured one-shot vs batch (`perception/measure-ocr-batch.mjs`, warm compiled helper,
+one warm-up pass then 3 measured runs per mode; one-shot spawns one helper per image,
+batch spawns one helper for all four fixture paths; batch per-image wall is the batch
+total wall / 4; lines, order and accuracy match one-shot exactly):
+
+| mode     | image            | one-shot wall ms p50 | batch vision ms p50 | batch wall total ms p50 | accuracy (one-shot / batch) |
+| -------- | ---------------- | -------------------: | ------------------: | ----------------------: | --------------------------: |
+| accurate | confirm-640x400  |               1615.4 |              1589.5 |                  3787.3 |                       4/4 / 4/4 |
+| accurate | dense-1280x800   |               1975.9 |              1054.0 |                  3787.3 |                     20/20 / 20/20 |
+| accurate | desktop-640x400  |               1532.8 |               657.6 |                  3787.3 |                       3/3 / 3/3 |
+| accurate | settings-640x400 |               1539.0 |               435.0 |                  3787.3 |                       4/4 / 4/4 |
+| fast     | confirm-640x400  |                360.3 |               342.0 |                   549.4 |                       2/4 / 2/4 |
+| fast     | dense-1280x800   |                464.5 |               119.8 |                   549.4 |                     12/20 / 12/20 |
+| fast     | desktop-640x400  |                358.8 |                25.0 |                   549.4 |                       2/3 / 2/3 |
+| fast     | settings-640x400 |                356.2 |                21.5 |                   549.4 |                       3/4 / 3/4 |
+| accurate | per-image p50    |               1665.8 |                     |           946.8 (avg) |                             |
+| fast     | per-image p50    |                385.0 |                     |           137.4 (avg) |                             |
+
+Verdict: batch amortizes materially but does not lift accurate mode into the 600 ms
+interactive budget by itself. Per-image wall p50 drops from 1665.8 to 946.8 ms in
+accurate mode (43.2%) and from 385.0 to 137.4 ms in fast mode (64.3%). The saving is
+first-recognition cost: the first image of a fresh accurate batch still takes 1.59 s
+inside Vision (`confirm-640x400`, first in the batch order), while later images in the
+same process fall to 0.43-1.05 s; a fresh batch per frame pays that first-image cost
+again, so the live loop has to keep one helper process alive across frames to realize
+the win. Warm accurate recognition stays at 0.43-1.59 s per image (0.95 s per-image
+average over the four-image set), above the interactive budget; warm fast batch is
+137 ms per image but keeps fast-mode accuracy (2/4, 12/20, 2/3, 3/4) and drops
+Cyrillic. Recommendation: keep OCR as the AX-thin fallback, prefer the warm batch
+helper when more than one frame needs OCR (four-image batch: 3.79 s accurate, 0.55 s
+fast), and keep accurate OCR on the shadow path or a longer budget, never the 600 ms
+interactive path.
 
 Compaction rules match the state contract above: AX nodes first in AX order, then
 OCR-only lines; an OCR line whose normalized label matches an AX node and whose pixel
@@ -255,7 +305,7 @@ module root mirrors the defaults.
 | `caps`                         | `maxElements 120`, `maxLabelChars 200`, `maxValueChars 200`                                                                                                 | perception state caps                                       |
 | `providers`                    | `[agent-zero, venice]`                                                                                                                                      | ordered list of `{ id, baseUrl, model, keyEnv, timeoutMs }` |
 | `timeouts`                     | `interactiveMs 600`, `shadowMs 8000`                                                                                                                        | interactive fast path vs shadow/probe measurement           |
-| `ocr`                          | `languages ["ru-RU", "en-US"]`, `mode "accurate"`                                                                                                           | mode is `accurate` or `fast`                                |
+| `ocr`                          | `languages ["ru-RU", "en-US"]`, `mode "accurate"`, `persistent false`                                                                                       | mode is `accurate` or `fast`; `persistent` prefers the warm batch helper over one-shot when true |
 | `harness.stageDefaults`        | `stateBuildMs 8`, `decisionMs 80`, `actionMs 6`                                                                                                             | replay defaults when a trace meta lacks them                |
 | `assets`                       | `minShortSide 320`, `maxBytes 2097152`                                                                                                                      | image asset guards                                          |
 | `executor`                     | `enabled true`, `confirmationTtlMs 120000`, `auditDir "controller/runs"`, `auditTypedText false`, `refusalCodes [...]`, `dryRunSender true`                 | auditDir resolves under the braid home when relative; dryRunSender is the only sender class shipped |
@@ -270,8 +320,8 @@ apply after the file: `JEV_CONTROLLER_PROVIDER`, `JEV_CONTROLLER_STOP_AT`,
 `JEV_CONTROLLER_ESCALATE_SAFE_BELOW`, `JEV_CONTROLLER_MIN_ACTION_PROB`,
 `JEV_CONTROLLER_DISAGREEMENT_LIMIT`, `JEV_CONTROLLER_INTERACTIVE_TIMEOUT_MS`,
 `JEV_CONTROLLER_SHADOW_TIMEOUT_MS`, `JEV_CONTROLLER_OCR_MODE`,
-`JEV_CONTROLLER_OCR_LANGUAGES`, `JEV_CONTROLLER_LIVE_ENABLED`,
-`JEV_CONTROLLER_LOOP_MAX_STEPS`. `compileSafety()` turns the word list and text
+`JEV_CONTROLLER_OCR_LANGUAGES`, `JEV_CONTROLLER_OCR_PERSISTENT`,
+`JEV_CONTROLLER_LIVE_ENABLED`, `JEV_CONTROLLER_LOOP_MAX_STEPS`. `compileSafety()` turns the word list and text
 patterns into the two regexes the controller and mock executor test, so the floor
 catches Cyrillic destructive labels (`Удалить`, `Отправить`, `Оплатить`, `Установить`,
 `Стереть`) as well as the English words.
@@ -282,7 +332,7 @@ One entry: `node packages/contrib/controller/cli.mjs <command>`.
 
 | command                                                                                  | what it does                                                                                                                                                                                                                                |
 | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `perceive --image <path> [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]` | runs the OCR helper (or the config's OCR mode/languages) plus `buildState`, prints state, timing, OCR line count and element count                                                                                                          |
+| `perceive --image <path> [--image <path> ...] [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]` | runs the OCR helper (or the config's OCR mode/languages) plus `buildState`, prints state, timing, OCR line count and element count; a single `--image` keeps that output, repeated flags or `--batch <p1,p2,...>` run the warm batch helper and print `{ images, totalMs, results }` with per-image `ocrMs`, `buildMs` and `totalMs` |
 | `decide --state <json                                                                    | @file> [--goal X] [--image <path>] [--provider id] [--live] [--json]`                                                                                                                                                                       | dry-run builds the request and prints state, questions, asset metadata and request byte count without network; `--live` sends one routed decision over at most 2 gateway calls and prints provider, model, latency, usage, attempts and answers |
 | `replay <trace.jsonl> [--json]`                                                          | replays a trace through the fixture transport and JEV controller (or stub controller for a trace with no recorded answers), prints the score                                                                                                |
 | `run --goal <goal> --trace <trace.jsonl> [--runs-dir <dir>] [--max-steps N] [--json]`     | offline loop over the trace frames: fixture transport, dry-run sender, audit file under the runs dir (a fresh temp dir when the flag is absent); prints the summary, step table and audit path. A trace with a confirm decision ends `awaiting_confirmation` with the confirm id: a CLI invocation persists no pending state, so the confirmation turn is answered in-process (`loop.confirm(confirmId, { ok })`) from the voice seat or UI |
@@ -1063,9 +1113,9 @@ order and the budget, not a latency guarantee.
 1. Live capture and AX after the owner grants Screen Recording and Accessibility
    permissions through an explicit action: AX tree first, OCR fallback, screenshot
    hash skip, measured AX latency on the fixture set.
-2. Persistent OCR helper (one warm process with batch/stdio mode) to amortize the
-   ~1.5 s one-shot Vision cost before promising a per-frame OCR fallback, then
-   re-measure p50/p95.
+2. Wire the batch OCR helper into the live loop's AX-thin fallback and measure
+   p50/p95 on live frames; the warm helper itself is implemented and measured in the
+   perception section, and fast mode still drops Cyrillic.
 3. Live sender adapter behind the executor's safety floor, driving synthetic events
    first and a single reversible app gesture second; confirmation turn through the
    voice seat.

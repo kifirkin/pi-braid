@@ -40,6 +40,7 @@ export const DEFAULT_CAPS = {
 export const DEFAULT_OCR = {
   languages: ["ru-RU", "en-US"],
   mode: "accurate",
+  persistent: false,
 };
 
 export const DEFAULT_HARNESS = {
@@ -89,7 +90,11 @@ export function defaultConfig() {
       interactiveMs: INTERACTIVE_TIMEOUT_MS,
       shadowMs: SHADOW_TIMEOUT_MS,
     },
-    ocr: { languages: [...DEFAULT_OCR.languages], mode: DEFAULT_OCR.mode },
+    ocr: {
+      languages: [...DEFAULT_OCR.languages],
+      mode: DEFAULT_OCR.mode,
+      persistent: DEFAULT_OCR.persistent,
+    },
     harness: { stageDefaults: { ...DEFAULT_HARNESS.stageDefaults } },
     assets: { ...DEFAULT_ASSETS },
     executor: {
@@ -282,7 +287,7 @@ function validateTimeouts(user, path, warnings) {
 
 function validateOcr(user, path, warnings) {
   expectObject(user, path);
-  const allowed = new Set(["languages", "mode"]);
+  const allowed = new Set(Object.keys(DEFAULT_OCR));
   for (const key of Object.keys(user)) {
     const at = `${path}.${key}`;
     if (!allowed.has(key)) {
@@ -291,6 +296,8 @@ function validateOcr(user, path, warnings) {
     }
     if (key === "languages") {
       expectStringArray(user[key], at);
+    } else if (key === "persistent") {
+      if (typeof user[key] !== "boolean") fail(at, "must be a boolean");
     } else if (user[key] !== "accurate" && user[key] !== "fast") {
       fail(
         at,
@@ -371,7 +378,11 @@ function validateExecutor(user, path, warnings) {
       continue;
     }
     const value = user[key];
-    if (key === "enabled" || key === "auditTypedText" || key === "dryRunSender") {
+    if (
+      key === "enabled" ||
+      key === "auditTypedText" ||
+      key === "dryRunSender"
+    ) {
       if (typeof value !== "boolean") fail(at, "must be a boolean");
     } else if (key === "confirmationTtlMs") {
       expectFiniteNumber(value, at, { integer: true, min: 1 });
@@ -611,6 +622,21 @@ export function applyEnvOverrides(config, { env = process.env } = {}) {
       .filter(Boolean);
     if (!list.length) fail("env.JEV_CONTROLLER_OCR_LANGUAGES", "list is empty");
     out.ocr.languages = list;
+  }
+  const ocrPersistent = String(env?.JEV_CONTROLLER_OCR_PERSISTENT ?? "")
+    .trim()
+    .toLowerCase();
+  if (ocrPersistent) {
+    if (ocrPersistent === "1" || ocrPersistent === "true") {
+      out.ocr.persistent = true;
+    } else if (ocrPersistent === "0" || ocrPersistent === "false") {
+      out.ocr.persistent = false;
+    } else {
+      fail(
+        "env.JEV_CONTROLLER_OCR_PERSISTENT",
+        `must be true or false (got ${JSON.stringify(ocrPersistent)})`,
+      );
+    }
   }
   const liveEnabled = String(env?.JEV_CONTROLLER_LIVE_ENABLED ?? "")
     .trim()

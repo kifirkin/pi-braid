@@ -19,7 +19,7 @@ a pi extension.
 | `audit.mjs`                                         | JSONL audit log with redaction, file modes and size rotation                                                  |
 | `harness.mjs`                                       | trace schema and validation, virtual clock, stub controller, mock executor, fixture transport, replay scoring, bench |
 | `vision-transport.mjs`                              | System One and vision-chat transports for the vision arm (image data URI path)                                       |
-| `perception/perception.mjs`, `perception/ocr.swift` | Vision OCR helper wrapper and `buildState` compaction from AX nodes and OCR lines                                    |
+| `perception/perception.mjs`, `perception/ocr.swift` | Vision OCR helper wrapper (single image and warm `--batch` mode) and `buildState` compaction from AX nodes and OCR lines |
 | `adapters.mjs`, `adapters/*.swift`                  | live capture, accessibility tree and input helpers compiled with `swiftc`, adapters, the gated live sender and `perceiveLive` |
 | `cli.mjs`                                           | one CLI entry: `perceive`, `decide`, `replay`, `bench`, `config check`, `probe`                                      |
 | `fixtures/`, `perception/fixtures/`                 | traces, synthetic images and screens with manifests                                                                  |
@@ -51,8 +51,8 @@ a pi extension.
 - `vision-transport.mjs`: `createSystemOneVisionTransport`,
   `createVisionChatTransport`, `imageDataUri`, `chatCompletion`, `systemOneDecide`,
   `buildVisionChatPrompt`, `parseVisionChatReply`, `VISION_CHAT_PRESETS`.
-- `perception/perception.mjs`: `perceive`, `buildState`, `stateHash`, `runOcr`,
-  `ensureOcrBinary`, `loadAxFixture`, `parseCliArgs`.
+- `perception/perception.mjs`: `perceive`, `perceiveBatch`, `ocrBatch`, `buildState`,
+  `stateHash`, `runOcr`, `ensureOcrBinary`, `loadAxFixture`, `parseCliArgs`.
 - `adapters.mjs`: `createCaptureAdapter`, `createAxAdapter`, `createInputAdapter`,
   `createLiveSender`, `perceiveLive`, `mapAxNode`, `ensureAdapterBinary`,
   `adapterBinaryPath`, `LiveAdapterError`.
@@ -81,6 +81,7 @@ Run from the repository root with Node 24 or newer:
 ```bash
 node packages/contrib/controller/cli.mjs config check --json
 node packages/contrib/controller/cli.mjs perceive --image packages/contrib/controller/perception/fixtures/settings-640x400.png --ax packages/contrib/controller/perception/fixtures/ax-settings.json --app Settings --title Settings
+node packages/contrib/controller/cli.mjs perceive --batch packages/contrib/controller/perception/fixtures/settings-640x400.png,packages/contrib/controller/perception/fixtures/confirm-640x400.png
 node packages/contrib/controller/cli.mjs decide --state '{"app":"Settings","window_title":"Appearance","focused":null,"elements":[{"id":"e1","role":"switch","label":"Dark mode","checked":false}]}' --goal "turn on dark mode" --image packages/contrib/controller/perception/fixtures/settings-640x400.png
 node packages/contrib/controller/cli.mjs decide --state @state.json --goal "turn on dark mode" --live --json
 node packages/contrib/controller/cli.mjs replay packages/contrib/controller/fixtures/clean-goal.jsonl --json
@@ -119,13 +120,13 @@ The effective config is `<braid home>/controller/config.json` (default
 `JEV_CONTROLLER_CONFIG` overrides the path). `config.example.json` mirrors the
 defaults: thresholds, safety forbidden words including Cyrillic `Удалить`,
 `Отправить`, `Оплатить`, `Установить`, `Стереть`, caps, providers, timeouts, OCR
-languages and mode, harness stage defaults, asset guards, and the executor section
+languages, mode and `persistent` (default `false`; batch helper preferred when true), harness stage defaults, asset guards, and the executor section
 (`enabled`, `confirmationTtlMs`, `auditDir`, `auditTypedText`, `refusalCodes`,
 `dryRunSender`), the `loop` section (`maxSteps 20`, `maxConsecutiveRefusals 2`), and
 the `live` section (`enabled`, `captureMaxEdge`, `jpegQuality`, `axMaxDepth`,
 `axMaxNodes`, `ocrFallbackBelow`, disabled by default). Unknown keys warn;
 wrong types or out-of-range values fail naming the key path. `JEV_CONTROLLER_*`
-environment variables override thresholds, timeouts, OCR mode/languages, the
+environment variables override thresholds, timeouts, OCR mode/languages/persistent, the
 provider pin, `JEV_CONTROLLER_LIVE_ENABLED` and `JEV_CONTROLLER_LOOP_MAX_STEPS`. See
 `DESIGN.md` for the full table.
 
@@ -137,7 +138,7 @@ node --test packages/contrib/controller/test/
 
 The suites cover the controller gates and safety floor, the executor intents, floor,
 confirmations, ledger, effect verification and audit log, harness determinism and
-scoring, vision transports and fixtures, perception OCR and state compaction,
+scoring, vision transports and fixtures, perception OCR (single and batch) and state compaction,
 configuration defaults and validation, provider routing and asset guards, the live
 capture/AX/input adapters (Swift compile, `--status` preflights and the file capture
 transform, plus injected-runner adapter tests), the controller loop (step state

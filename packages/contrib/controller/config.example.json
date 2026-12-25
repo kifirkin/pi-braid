@@ -54,7 +54,8 @@
   },
   "ocr": {
     "languages": ["ru-RU", "en-US"],
-    "mode": "accurate"
+    "mode": "accurate",
+    "persistent": false
   },
   "harness": {
     "stageDefaults": {

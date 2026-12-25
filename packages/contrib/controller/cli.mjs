@@ -5,6 +5,7 @@
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -57,6 +58,7 @@ import {
   DEFAULT_LANGUAGES,
   loadAxFixture,
   perceive,
+  perceiveBatch,
   parseCliArgs,
 } from "./perception/perception.mjs";
 
@@ -85,7 +87,8 @@ export {
 export const CONTROLLER_DIR = dirname(fileURLToPath(import.meta.url));
 export const USAGE = `usage: cli.mjs <command> [options]
 
-  perceive --image <path> [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]
+  perceive --image <path> [--image <path> ...] [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]
+  perceive --batch <path1,path2,...> [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]
   perceive --live [--enable] [--app X] [--title Y] [--fast] [--languages a,b]
   live status [--json]
   live transform --input <png|jpg> --out <png|jpg> [--max-edge N] [--jpeg-quality N]
@@ -1160,6 +1163,8 @@ export async function runDecide(
 function parsePerceiveArgs(argv) {
   const options = {
     image: null,
+    images: [],
+    batch: [],
     app: "",
     windowTitle: "",
     ax: null,
@@ -1171,7 +1176,15 @@ function parsePerceiveArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--image") {
-      options.image = takeValue(argv, i, arg);
+      options.images.push(takeValue(argv, i, arg));
+      i++;
+    } else if (arg === "--batch") {
+      const list = takeValue(argv, i, arg)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!list.length) throw new Error("perception: --batch list is empty");
+      options.batch.push(...list);
       i++;
     } else if (arg === "--live") {
       options.live = true;
@@ -1200,11 +1213,12 @@ function parsePerceiveArgs(argv) {
       throw new Error(`perception: unknown argument ${arg}`);
     }
   }
-  if (!options.image && !options.live) {
+  if (!options.images.length && !options.batch.length && !options.live) {
     throw new Error(
-      "usage: cli.mjs perceive --image <png> [--app X] [--title Y] [--ax fixture.json] [--fast]",
+      "usage: cli.mjs perceive --image <png> [--image <png> ...] | --batch <png,png,...> [--app X] [--title Y] [--ax fixture.json] [--fast]",
     );
   }
+  options.image = options.images[0] ?? options.batch[0] ?? null;
   return options;
 }
 
@@ -1293,6 +1307,42 @@ export function runPerceive(
     return result;
   }
   const axFixture = options.ax ? loadAxFixture(options.ax) : null;
+  const paths = [...options.images, ...options.batch];
+  const batchMode = options.batch.length > 0 || options.images.length > 1;
+  if (batchMode) {
+    const started = performance.now();
+    const { results } = perceiveBatch(paths, {
+      app: options.app,
+      windowTitle: options.windowTitle,
+      ax: axFixture,
+      fast,
+      languages,
+      caps: config.caps,
+    });
+    const totalMs = Number((performance.now() - started).toFixed(3));
+    const payload = {
+      images: results.length,
+      totalMs,
+      results: results.map((item) =>
+        item.ok
+          ? {
+              path: item.path,
+              ok: true,
+              width: item.width,
+              height: item.height,
+              ocrMs: item.ms,
+              buildMs: item.buildMs,
+              totalMs: Number((item.ms + item.buildMs).toFixed(3)),
+              ocrLines: item.lines.length,
+              elements: item.state.elements.length,
+              state: item.state,
+            }
+          : { path: item.path, ok: false, error: item.error },
+      ),
+    };
+    log(JSON.stringify(payload, null, 2));
+    return payload;
+  }
   const result = perceive({
     image: options.image,
     app: options.app,

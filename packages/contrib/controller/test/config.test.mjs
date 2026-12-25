@@ -61,6 +61,7 @@ test("defaults carry the thresholds, caps, provider order and Cyrillic safety wo
   assert.deepEqual(config.ocr, {
     languages: ["ru-RU", "en-US"],
     mode: "accurate",
+    persistent: false,
   });
   assert.deepEqual(config.harness.stageDefaults, {
     stateBuildMs: 8,
