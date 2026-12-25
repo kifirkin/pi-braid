@@ -509,7 +509,10 @@ test("client reads the file, an environment variable wins per key, and a malform
       join(badDir, "config.json"),
       JSON.stringify({ addressee: "shadow", mystery: 1 }),
     );
-    const malformed = await startClient(badDir);
+    // The jev arm needs a gateway key before shadow turns on; CI has no ~/.zshenv.
+    const malformed = await startClient(badDir, {
+      AGENT_ZERO_API_KEY_P0: "test-key",
+    });
     try {
       await malformed.waitForKind("voice_config");
       const records = logRecords(malformed.logFile);
