@@ -104,10 +104,11 @@ Compaction to stay under the 32k-token state budget:
 
 `perception/perception.mjs` builds the compacted `ControllerState` from an injected AX
 node list and OCR lines, and runs the Vision OCR helper (`perception/ocr.swift`) when
-an image is supplied. `perceive`, `perceiveBatch`, `ocrBatch`, `buildState`,
-`stateHash`, `runOcr`, `ensureOcrBinary`, `loadAxFixture` and `parseCliArgs` are
-exported; the CLI `perceive` command wraps them with the config's OCR languages, mode
-and caps. The fixtures under
+an image is supplied. `perceive`, `perceiveBatch`, `perceiveBatchPersistent`, `ocrBatch`,
+`buildState`, `stateHash`, `runOcr`, `ensureOcrBinary`, `loadAxFixture` and
+`parseCliArgs` are exported, and `perception/ocr-helper.mjs` exports
+`createPersistentOcrRunner`; the CLI `perceive` command wraps them with the config's
+OCR languages, mode and caps. The fixtures under
 `perception/fixtures/` are three 640x400 PNG screens and one 1280x800 dense screen with
 `manifest.json` (byte counts, sha256, expected text) and `ax-settings.json`.
 
@@ -134,20 +135,66 @@ screen. The Swift helper compiles on first use into
 `ocr.swift` changes; a missing `swiftc` fails with a clear error.
 
 Batch mode: `ocr.swift --batch` keeps one warm helper process for the whole run, reads
-one image path per stdin line (blank lines skipped; `-` is a literal path, not stdin),
-and writes one NDJSON line per path in order, `{ ok: true, width, height, ms, lines }`
+one request per stdin line (blank lines skipped; `-` is a literal path, not stdin), and
+writes one NDJSON line per request in order, `{ ok: true, width, height, ms, lines }`
 (same line shape as single mode) or `{ ok: false, error }` for a bad or unreadable path
 without stopping the batch, exiting 0 after all lines. `--languages` and `--fast` apply
-as in single mode; single mode output is unchanged. `ocrBatch(paths, { languages, fast,
-run })` spawns the sha-cached helper once, feeds resolved paths and parses the NDJSON
-in input order (an injected `run` hook replaces the spawnSync call for tests);
-`perceiveBatch(paths, opts)` runs the same `buildState` per readable image and leaves a
-refused path as `{ path, ok: false, error }` with no state. Config `ocr.persistent`
-(default false; `JEV_CONTROLLER_OCR_PERSISTENT`) names the batch helper as the preferred
-OCR path for callers that need more than one frame; single-image `perceive --image`
-stays one-shot, and repeated `--image` or `--batch <p1,p2,...>` on the CLI runs
-`perceiveBatch` and prints `{ images, totalMs, results: [...] }` with per-image
-`ocrMs`, `buildMs` and `totalMs`.
+as in single mode; single mode output is unchanged. A request line is either a plain
+image path, served with the process options and answered in the legacy shape with no
+`id`, or a framed JSON object `{ id?, path, fast?, languages? }`: the response echoes
+`id` and honors the per-request `fast` and `languages`, so one resident process serves
+calls with different options and the caller can correlate answers by `id` regardless
+of arrival order. A malformed JSON request answers `{ ok: false, error }` with the
+request id when it parsed, instead of exiting. Sample lines:
+
+```
+-> {"id":"ocr-1","path":"/abs/settings.png","fast":true,"languages":["ru-RU","en-US"]}
+-> /abs/confirm.png
+<- {"ok":true,"id":"ocr-1","width":640,"height":400,"ms":28.4,"lines":[...]}
+<- {"ok":true,"width":640,"height":400,"ms":1021.2,"lines":[...]}
+<- {"ok":false,"id":"ocr-2","error":"cannot read file at /missing.png"}
+```
+
+`ocrBatch(paths, { languages, fast, run })` spawns the sha-cached helper once, feeds
+resolved plain paths and parses the NDJSON in input order (an injected `run` hook
+replaces the spawnSync call for tests). `perceiveBatch(paths, opts)` runs the same
+`buildState` per readable image and leaves a refused path as `{ path, ok: false,
+error }` with no state.
+
+Resident runner (`perception/ocr-helper.mjs`): `createPersistentOcrRunner({ binary,
+sourcePath, cacheRoot, swiftc, idleTimeoutMs = 120000, requestTimeoutMs = 60000 })`
+returns `{ run, close, stats }`. `run(paths, { fast, languages })` resolves to the same
+per-path shapes `ocrBatch` returns, in input order, after matching each response to its
+request `id`. The helper process is spawned lazily with `--batch` and reused while the
+active key matches: compiled binary path, binary mtime, `fast` and `languages`; a key
+change ends the old child and spawns a fresh one. Concurrent `run` calls are queued and
+serialized over the pipe; one operation sends all path requests and awaits all id
+matches, so out-of-order replies stay aligned. A response that is missing an `id`,
+carries an unknown `id`, is not JSON, or lacks `{ ok: true, lines }` is a protocol
+failure: the operation rejects, the child is ended and the next call spawns fresh. A
+per-path helper error (`{ ok: false, error }`) stays a per-path result and the process
+keeps serving. A child exit, stdout EOF, stdin error or spawn error rejects the
+in-flight call once and retries it on a fresh child; a second failure surfaces as an
+`OcrHelperError` with `code` such as `OCR_HELPER_EXIT`, `OCR_HELPER_TIMEOUT` or
+`OCR_HELPER_BAD_ID`. After the last call completes and the queue drains, the idle
+timer (default 120 s, `unref`'d) closes the child; the child and its stdio handles are
+`unref`'d while idle and referenced during an in-flight call, so the host process can
+exit cleanly without waiting for the timer. `close()` clears the timer, rejects any
+in-flight call and terminates the child, awaiting its exit so no zombie remains;
+`stats()` reports counters (`spawns`, `respawns`, `crashes`, `requests`, `responses`,
+`errors`, `protocolErrors`, `timeouts`, `idleCloses`, `closes`, `lastError`) plus
+`active`, `pid`, `binary`, `pending` and `queued`.
+
+Config `ocr.persistent` (default false; `JEV_CONTROLLER_OCR_PERSISTENT`) and the
+`--persistent` CLI flag on `perceive --batch`, `perceive --live` and `run --live`
+select the resident runner; default false keeps the per-call spawn path (`ocrBatch` or
+one-shot `runOcr`). `perceive --batch --persistent` runs the resident runner over the
+batch and closes it before exit; `perceive --live` and `run --live` keep one runner
+handle across frames as the `ocrRunner` option of `perceiveLive`, which returns a
+Promise when a runner handle is supplied and stays synchronous over an injected `ocr`
+runner otherwise. Single-image `perceive --image` stays one-shot, and repeated
+`--image` or `--batch <p1,p2,...>` on the CLI prints `{ images, totalMs, results:
+[...] }` with per-image `ocrMs`, `buildMs` and `totalMs`.
 
 Measured one-shot vs batch (`perception/measure-ocr-batch.mjs`, warm compiled helper,
 one warm-up pass then 3 measured runs per mode; one-shot spawns one helper per image,
@@ -181,6 +228,39 @@ Cyrillic. Recommendation: keep OCR as the AX-thin fallback, prefer the warm batc
 helper when more than one frame needs OCR (four-image batch: 3.79 s accurate, 0.55 s
 fast), and keep accurate OCR on the shadow path or a longer budget, never the 600 ms
 interactive path.
+
+Measured resident runner vs per-call batch (`perception/measure-ocr-persistent.mjs`,
+warm compiled helper, one warm-up pass then 3 measured runs per mode over the four
+fixtures; cold is a fresh runner's first call over all four paths, warm sequential is
+single-image calls on the same resident process after a warm-up call; per-image wall is
+Node's spawn-to-result time, lines equal one-shot exactly):
+
+| mode     | image            | one-shot wall p50 | per-call batch per-img p50 | cold per-img p50 | warm sequential p50 / p95 | accuracy (warm) |
+| -------- | ---------------- | ----------------: | -------------------------: | ---------------: | ------------------------: | --------------: |
+| accurate | confirm-640x400  |            1855.4 |                     1039.5 |           1067.7 |              454.3 / 552.7 |             4/4 |
+| accurate | dense-1280x800   |            2198.8 |                     1039.5 |           1067.7 |            1044.3 / 1065.4 |           20/20 |
+| accurate | desktop-640x400  |            1906.2 |                     1039.5 |           1067.7 |              434.3 / 560.1 |             3/3 |
+| accurate | settings-640x400 |            1855.6 |                     1039.5 |           1067.7 |              426.2 / 500.1 |             4/4 |
+| fast     | confirm-640x400  |             458.8 |                      159.7 |            195.1 |               36.0 / 41.8 |             2/4 |
+| fast     | dense-1280x800   |             561.7 |                      159.7 |            195.1 |              138.1 / 138.2 |           12/20 |
+| fast     | desktop-640x400  |             423.9 |                      159.7 |            195.1 |               27.0 / 28.0 |             2/3 |
+| fast     | settings-640x400 |             500.7 |                      159.7 |            195.1 |               26.4 / 34.3 |             3/4 |
+| accurate | per-image mean   |            1954.0 |                     1039.5 |           1067.7 |              589.8 / 669.6 |                 |
+| fast     | per-image mean   |             486.3 |                      159.7 |            195.1 |               56.9 / 60.6 |                 |
+
+Verdict: the resident helper removes the per-call process start and recognition
+warmup that the per-call batch still paid. Warm accurate per-image wall p50 falls to
+589.8 ms (43.3% below per-call batch, 553 ms when the four images share one warm
+batch call), but the dense 1280x800 screen still takes 1.04 s, so the per-image mean
+p95 is 669.6 ms: accurate OCR sits at the edge of the 600 ms interactive budget rather
+than under it for every screen. Warm fast per-image wall is 56.9 ms p50 and 60.6 ms p95
+(64.4% below per-call batch), well inside the budget, and keeps fast-mode accuracy.
+Cold first call costs about one per-call batch (1068 ms accurate per image) because
+process start and first recognition are paid once. Lines, order and accuracy match
+one-shot in every mode. The latency numbers live in
+`perception/fixtures/ocr-persistent-latency.json`; the recommendation stands to route
+cheap screens through the warm fast helper and keep accurate OCR on the shadow path or
+a longer budget, with the resident runner keeping the process alive across frames.
 
 Compaction rules match the state contract above: AX nodes first in AX order, then
 OCR-only lines; an OCR line whose normalized label matches an AX node and whose pixel
@@ -319,7 +399,7 @@ module root mirrors the defaults.
 | `caps`                         | `maxElements 120`, `maxLabelChars 200`, `maxValueChars 200`                                                                                                 | perception state caps                                                                               |
 | `providers`                    | `[agent-zero, venice]`                                                                                                                                      | ordered list of `{ id, baseUrl, model, keyEnv, timeoutMs }`                                         |
 | `timeouts`                     | `interactiveMs 600`, `shadowMs 8000`                                                                                                                        | interactive fast path vs shadow/probe measurement                                                   |
-| `ocr`                          | `languages ["ru-RU", "en-US"]`, `mode "accurate"`, `persistent false`                                                                                       | mode is `accurate` or `fast`; `persistent` prefers the warm batch helper over one-shot when true    |
+| `ocr`                          | `languages ["ru-RU", "en-US"]`, `mode "accurate"`, `persistent false`                                                                                       | mode is `accurate` or `fast`; `persistent` reuses one resident helper across calls (`--persistent` on `perceive --batch/--live`, `run --live`) |
 | `harness.stageDefaults`        | `stateBuildMs 8`, `decisionMs 80`, `actionMs 6`                                                                                                             | replay defaults when a trace meta lacks them                                                        |
 | `assets`                       | `minShortSide 320`, `maxBytes 2097152`                                                                                                                      | image asset guards                                                                                  |
 | `executor`                     | `enabled true`, `confirmationTtlMs 120000`, `auditDir "controller/runs"`, `auditTypedText false`, `refusalCodes [...]`, `dryRunSender true`                 | auditDir resolves under the braid home when relative; dryRunSender is the only sender class shipped |
@@ -346,11 +426,11 @@ One entry: `node packages/contrib/controller/cli.mjs <command>`.
 
 | command                                                                                                       | what it does                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `perceive --image <path> [--image <path> ...] [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]` | runs the OCR helper (or the config's OCR mode/languages) plus `buildState`, prints state, timing, OCR line count and element count; a single `--image` keeps that output, repeated flags or `--batch <p1,p2,...>` run the warm batch helper and print `{ images, totalMs, results }` with per-image `ocrMs`, `buildMs` and `totalMs`                                                                                                        |
+| `perceive --image <path> [--image <path> ...] [--batch <p1,p2,...>] [--persistent] [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]` | runs the OCR helper (or the config's OCR mode/languages) plus `buildState`, prints state, timing, OCR line count and element count; a single `--image` keeps that output, repeated flags or `--batch <p1,p2,...>` run the warm batch helper and print `{ images, totalMs, results }` with per-image `ocrMs`, `buildMs` and `totalMs`; `--persistent` (or config `ocr.persistent`) sends the batch through the resident helper instead of a per-call spawn |
 | `decide --state <json                                                                                         | @file> [--goal X] [--image <path>] [--provider id] [--live] [--json]`                                                                                                                                                                                                                                                                                                                                                                       | dry-run builds the request and prints state, questions, asset metadata and request byte count without network; `--live` sends one routed decision over at most 2 gateway calls and prints provider, model, latency, usage, attempts and answers |
 | `replay <trace.jsonl> [--json]`                                                                               | replays a trace through the fixture transport and JEV controller (or stub controller for a trace with no recorded answers), prints the score                                                                                                                                                                                                                                                                                                |
 | `run --goal <goal> --trace <trace.jsonl> [--runs-dir <dir>] [--max-steps N] [--json]`                         | offline loop over the trace frames: fixture transport, dry-run sender, audit file under the runs dir (a fresh temp dir when the flag is absent); prints the summary, step table and audit path. A trace with a confirm decision ends `awaiting_confirmation` with the confirm id: a CLI invocation persists no pending state, so the confirmation turn is answered in-process (`loop.confirm(confirmId, { ok })`) from the voice seat or UI |
-| `run --live --goal <goal> [--enable] [--runs-dir <dir>] [--max-steps N] [--json]`                             | live loop over perceiveLive, the routed decision client and createLiveSender; refuses `live_disabled` unless the config or `--enable` opts in, then refuses with the helper `--status` preflight code before the loop or any request starts                                                                                                                                                                                                 |
+| `run --live --goal <goal> [--enable] [--persistent] [--runs-dir <dir>] [--max-steps N] [--json]`             | live loop over perceiveLive, the routed decision client and createLiveSender; refuses `live_disabled` unless the config or `--enable` opts in, then refuses with the helper `--status` preflight code before the loop or any request starts; `--persistent` (or config `ocr.persistent`) keeps one resident OCR helper across frames and closes it when the loop ends |
 | `bench [frames]`                                                                                              | three synthetic-trace throughput runs, best reported                                                                                                                                                                                                                                                                                                                                                                                        |
 | `status [--json] [--config <path>] [--runs-dir <dir>]`                                                        | read-only snapshot of the effective config, provider key presence (boolean only), helper availability and the audit run counts over the runs directory; `--json` prints the snapshot object, otherwise a short human table; exits 0 even when config or runs dir is missing                                                                                                                                                                 |
 | `config check [--config <path>] [--json]`                                                                     | validates the effective config and prints the path, existence, warnings and effective config                                                                                                                                                                                                                                                                                                                                                |

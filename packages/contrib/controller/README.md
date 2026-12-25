@@ -19,7 +19,7 @@ a pi extension.
 | `audit.mjs`                                         | JSONL audit log with redaction, file modes and size rotation                                                                                                                               |
 | `harness.mjs`                                       | trace schema and validation, virtual clock, stub controller, mock executor, fixture transport, replay scoring, bench                                                                       |
 | `vision-transport.mjs`                              | System One and vision-chat transports for the vision arm (image data URI path)                                                                                                             |
-| `perception/perception.mjs`, `perception/ocr.swift` | Vision OCR helper wrapper (single image and warm `--batch` mode) and `buildState` compaction from AX nodes and OCR lines                                                                   |
+| `perception/perception.mjs`, `perception/ocr.swift`, `perception/ocr-helper.mjs` | Vision OCR helper wrapper (single image, warm `--batch` and framed request protocol, resident runner), and `buildState` compaction from AX nodes and OCR lines                                |
 | `adapters.mjs`, `adapters/*.swift`                  | live capture, accessibility tree and input helpers compiled with `swiftc`, adapters, the gated live sender and `perceiveLive`                                                              |
 | `cli.mjs`                                           | one CLI entry: `perceive`, `decide`, `replay`, `bench`, `status`, `config check`, `probe`                                                                                                  |
 | `status.mjs`                                        | `buildControllerStatus` snapshot over the effective config, provider key presence, runs dir counts and helper availability                                                                 |
@@ -53,8 +53,10 @@ a pi extension.
 - `vision-transport.mjs`: `createSystemOneVisionTransport`,
   `createVisionChatTransport`, `imageDataUri`, `chatCompletion`, `systemOneDecide`,
   `buildVisionChatPrompt`, `parseVisionChatReply`, `VISION_CHAT_PRESETS`.
-- `perception/perception.mjs`: `perceive`, `perceiveBatch`, `ocrBatch`, `buildState`,
-  `stateHash`, `runOcr`, `ensureOcrBinary`, `loadAxFixture`, `parseCliArgs`.
+- `perception/perception.mjs`: `perceive`, `perceiveBatch`, `perceiveBatchPersistent`,
+  `ocrBatch`, `buildState`, `stateHash`, `runOcr`, `ensureOcrBinary`, `loadAxFixture`,
+  `parseCliArgs`; `perception/ocr-helper.mjs`: `createPersistentOcrRunner`,
+  `OcrHelperError`, `DEFAULT_IDLE_TIMEOUT_MS`, `DEFAULT_REQUEST_TIMEOUT_MS`.
 - `adapters.mjs`: `createCaptureAdapter`, `createAxAdapter`, `createInputAdapter`,
   `createLiveSender`, `perceiveLive`, `mapAxNode`, `ensureAdapterBinary`,
   `adapterBinaryPath`, `LiveAdapterError`.
@@ -86,6 +88,7 @@ Run from the repository root with Node 24 or newer:
 node packages/contrib/controller/cli.mjs config check --json
 node packages/contrib/controller/cli.mjs perceive --image packages/contrib/controller/perception/fixtures/settings-640x400.png --ax packages/contrib/controller/perception/fixtures/ax-settings.json --app Settings --title Settings
 node packages/contrib/controller/cli.mjs perceive --batch packages/contrib/controller/perception/fixtures/settings-640x400.png,packages/contrib/controller/perception/fixtures/confirm-640x400.png
+node packages/contrib/controller/cli.mjs perceive --batch packages/contrib/controller/perception/fixtures/settings-640x400.png,packages/contrib/controller/perception/fixtures/confirm-640x400.png --persistent
 node packages/contrib/controller/cli.mjs decide --state '{"app":"Settings","window_title":"Appearance","focused":null,"elements":[{"id":"e1","role":"switch","label":"Dark mode","checked":false}]}' --goal "turn on dark mode" --image packages/contrib/controller/perception/fixtures/settings-640x400.png
 node packages/contrib/controller/cli.mjs decide --state @state.json --goal "turn on dark mode" --live --json
 node packages/contrib/controller/cli.mjs replay packages/contrib/controller/fixtures/clean-goal.jsonl --json
@@ -130,7 +133,7 @@ The effective config is `<braid home>/controller/config.json` (default
 `JEV_CONTROLLER_CONFIG` overrides the path). `config.example.json` mirrors the
 defaults: thresholds, safety forbidden words including Cyrillic `Удалить`,
 `Отправить`, `Оплатить`, `Установить`, `Стереть`, caps, providers, timeouts, OCR
-languages, mode and `persistent` (default `false`; batch helper preferred when true), harness stage defaults, asset guards, and the executor section
+languages, mode and `persistent` (default `false`; resident helper across calls when true), harness stage defaults, asset guards, and the executor section
 (`enabled`, `confirmationTtlMs`, `auditDir`, `auditTypedText`, `refusalCodes`,
 `dryRunSender`), the `loop` section (`maxSteps 20`, `maxConsecutiveRefusals 2`), and
 the `live` section (`enabled`, `captureMaxEdge`, `jpegQuality`, `axMaxDepth`,
@@ -148,7 +151,9 @@ node --test packages/contrib/controller/test/
 
 The suites cover the controller gates and safety floor, the executor intents, floor,
 confirmations, ledger, effect verification and audit log, harness determinism and
-scoring, vision transports and fixtures, perception OCR (single and batch) and state compaction,
+scoring, vision transports and fixtures, perception OCR (single, batch and the resident
+helper protocol: shared spawn, id correlation, split lines, respawn, error path,
+close, options and mtime keys, config default) and state compaction,
 configuration defaults and validation, provider routing and asset guards, the live
 capture/AX/input adapters (Swift compile, `--status` preflights and the file capture
 transform, plus injected-runner adapter tests), the controller loop (step state

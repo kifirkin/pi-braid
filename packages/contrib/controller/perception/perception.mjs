@@ -493,6 +493,30 @@ export function ocrBatch(
   });
 }
 
+function attachBatchStates(
+  items,
+  { app = "", windowTitle = "", ax = null, axNodes = [], screenshot = null, status = null, caps = {} } = {},
+) {
+  const axNodesResolved = ax?.axNodes ?? axNodes;
+  return items.map((item) => {
+    if (!item.ok) return item;
+    const buildStarted = performance.now();
+    const state = buildState({
+      app: app || ax?.app || "",
+      windowTitle: windowTitle || ax?.windowTitle || "",
+      width: item.width,
+      height: item.height,
+      ocrLines: item.lines ?? [],
+      axNodes: axNodesResolved,
+      screenshot,
+      status,
+      caps,
+    });
+    const buildMs = roundMs(performance.now() - buildStarted);
+    return { ...item, state, buildMs };
+  });
+}
+
 /** Batch counterpart of `perceive`: OCR every path in one helper process, then
  *  build the ControllerState per readable image through the same buildState
  *  path. Results stay in input order; a refused path keeps `{ ok: false, error }`
@@ -525,25 +549,55 @@ export function perceiveBatch(
     cacheRoot,
     swiftc,
   });
-  const axNodesResolved = ax?.axNodes ?? axNodes;
-  const results = items.map((item) => {
-    if (!item.ok) return item;
-    const buildStarted = performance.now();
-    const state = buildState({
-      app: app || ax?.app || "",
-      windowTitle: windowTitle || ax?.windowTitle || "",
-      width: item.width,
-      height: item.height,
-      ocrLines: item.lines ?? [],
-      axNodes: axNodesResolved,
+  return {
+    results: attachBatchStates(items, {
+      app,
+      windowTitle,
+      ax,
+      axNodes,
       screenshot,
       status,
       caps,
-    });
-    const buildMs = roundMs(performance.now() - buildStarted);
-    return { ...item, state, buildMs };
-  });
-  return { results };
+    }),
+  };
+}
+
+/** Same state assembly as `perceiveBatch`, over a resident helper runner
+ *  ({ run, close, stats }) whose `run(paths, { fast, languages })` resolves to
+ *  the ocrBatch-shaped items. Async because the resident helper speaks over a
+ *  pipe; the caller owns the runner lifecycle (close when idle or done). */
+export async function perceiveBatchPersistent(
+  runner,
+  paths,
+  {
+    app = "",
+    windowTitle = "",
+    ax = null,
+    axNodes = [],
+    screenshot = null,
+    status = null,
+    fast = false,
+    languages = DEFAULT_LANGUAGES,
+    caps = {},
+  } = {},
+) {
+  if (!runner || typeof runner.run !== "function") {
+    throw new Error(
+      "perception: perceiveBatchPersistent needs a runner with run()",
+    );
+  }
+  const items = await runner.run(paths, { fast, languages });
+  return {
+    results: attachBatchStates(items, {
+      app,
+      windowTitle,
+      ax,
+      axNodes,
+      screenshot,
+      status,
+      caps,
+    }),
+  };
 }
 
 /** Load an AX fixture: either an array of nodes or { app, windowTitle, axNodes }. */

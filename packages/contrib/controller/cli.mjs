@@ -60,8 +60,10 @@ import {
   loadAxFixture,
   perceive,
   perceiveBatch,
+  perceiveBatchPersistent,
   parseCliArgs,
 } from "./perception/perception.mjs";
+import { createPersistentOcrRunner } from "./perception/ocr-helper.mjs";
 
 export {
   DEFAULT_MODEL,
@@ -89,8 +91,8 @@ export const CONTROLLER_DIR = dirname(fileURLToPath(import.meta.url));
 export const USAGE = `usage: cli.mjs <command> [options]
 
   perceive --image <path> [--image <path> ...] [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]
-  perceive --batch <path1,path2,...> [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]
-  perceive --live [--enable] [--app X] [--title Y] [--fast] [--languages a,b]
+  perceive --batch <path1,path2,...> [--persistent] [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]
+  perceive --live [--persistent] [--enable] [--app X] [--title Y] [--fast] [--languages a,b]
   live status [--json]
   live transform --input <png|jpg> --out <png|jpg> [--max-edge N] [--jpeg-quality N]
   live capture [--out <path>] [--enable]
@@ -99,7 +101,7 @@ export const USAGE = `usage: cli.mjs <command> [options]
   decide --state <json|@file> [--goal X] [--image <path>] [--provider id] [--live] [--json]
   replay <trace.jsonl> [--json]
   run --goal <goal> --trace <trace.jsonl> [--runs-dir <dir>] [--max-steps N] [--json]
-  run --live --goal <goal> [--enable] [--runs-dir <dir>] [--max-steps N] [--json]
+  run --live --goal <goal> [--enable] [--persistent] [--runs-dir <dir>] [--max-steps N] [--json]
   executor plan --decision-json <json|@file>
   bench [frames]
   status [--json] [--config <path>] [--runs-dir <dir>]
@@ -1174,6 +1176,7 @@ function parsePerceiveArgs(argv) {
     languages: null,
     live: false,
     enable: false,
+    persistent: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -1192,6 +1195,8 @@ function parsePerceiveArgs(argv) {
       options.live = true;
     } else if (arg === "--enable") {
       options.enable = true;
+    } else if (arg === "--persistent") {
+      options.persistent = true;
     } else if (arg === "--app") {
       options.app = takeValue(argv, i, arg);
       i++;
@@ -1217,7 +1222,7 @@ function parsePerceiveArgs(argv) {
   }
   if (!options.images.length && !options.batch.length && !options.live) {
     throw new Error(
-      "usage: cli.mjs perceive --image <png> [--image <png> ...] | --batch <png,png,...> [--app X] [--title Y] [--ax fixture.json] [--fast]",
+      "usage: cli.mjs perceive --image <png> [--image <png> ...] | --batch <png,png,...> [--persistent] [--app X] [--title Y] [--ax fixture.json] [--fast]",
     );
   }
   options.image = options.images[0] ?? options.batch[0] ?? null;
@@ -1227,6 +1232,38 @@ function parsePerceiveArgs(argv) {
 function liveDisabled(config, enable) {
   if (config.live.enabled === true || enable === true) return null;
   return { ok: false, refused: true, reason: "live_disabled" };
+}
+
+function persistentEnabled(options, config) {
+  return options.persistent === true || config.ocr.persistent === true;
+}
+
+function formatPerceiveBatchPayload(results, totalMs) {
+  return {
+    images: results.length,
+    totalMs,
+    results: results.map((item) =>
+      item.ok
+        ? {
+            path: item.path,
+            ok: true,
+            width: item.width,
+            height: item.height,
+            ocrMs: item.ms,
+            buildMs: item.buildMs,
+            totalMs: Number((item.ms + item.buildMs).toFixed(3)),
+            ocrLines: item.lines.length,
+            elements: item.state.elements.length,
+            state: item.state,
+          }
+        : { path: item.path, ok: false, error: item.error },
+    ),
+  };
+}
+
+function makePersistentRunner(deps) {
+  if (typeof deps.createRunner === "function") return deps.createRunner({});
+  return createPersistentOcrRunner({});
 }
 
 /** perceive subcommand: OCR helper (or injected runner) plus buildState.
@@ -1242,6 +1279,7 @@ export function runPerceive(
     run = null,
     capture = null,
     ax = null,
+    createRunner = null,
   } = {},
 ) {
   const options = parsePerceiveArgs(argv);
@@ -1252,6 +1290,8 @@ export function runPerceive(
     : config.ocr.languages?.length
       ? config.ocr.languages
       : DEFAULT_LANGUAGES;
+  const persistent = persistentEnabled(options, config);
+  const deps = { createRunner };
   if (options.live) {
     const disabled = liveDisabled(config, options.enable);
     if (disabled) {
@@ -1294,6 +1334,28 @@ export function runPerceive(
       log(JSON.stringify(refusal, null, 2));
       return refusal;
     }
+    if (persistent) {
+      const runner = makePersistentRunner(deps);
+      return Promise.resolve(
+        perceiveLive({
+          capture: captureAdapter,
+          ax: axAdapter,
+          ocr: runOcr,
+          ocrRunner: runner,
+          app: options.app,
+          windowTitle: options.windowTitle,
+          ocrFallbackBelow: config.live.ocrFallbackBelow,
+          caps: config.caps,
+          languages,
+          fast,
+        }),
+      )
+        .then((result) => {
+          log(JSON.stringify(result, null, 2));
+          return result;
+        })
+        .finally(() => runner.close());
+    }
     const result = perceiveLive({
       capture: captureAdapter,
       ax: axAdapter,
@@ -1312,6 +1374,25 @@ export function runPerceive(
   const paths = [...options.images, ...options.batch];
   const batchMode = options.batch.length > 0 || options.images.length > 1;
   if (batchMode) {
+    if (persistent) {
+      const runner = makePersistentRunner(deps);
+      const started = performance.now();
+      return perceiveBatchPersistent(runner, paths, {
+        app: options.app,
+        windowTitle: options.windowTitle,
+        ax: axFixture,
+        fast,
+        languages,
+        caps: config.caps,
+      })
+        .then(({ results }) => {
+          const totalMs = Number((performance.now() - started).toFixed(3));
+          const payload = formatPerceiveBatchPayload(results, totalMs);
+          log(JSON.stringify(payload, null, 2));
+          return payload;
+        })
+        .finally(() => runner.close());
+    }
     const started = performance.now();
     const { results } = perceiveBatch(paths, {
       app: options.app,
@@ -1322,26 +1403,7 @@ export function runPerceive(
       caps: config.caps,
     });
     const totalMs = Number((performance.now() - started).toFixed(3));
-    const payload = {
-      images: results.length,
-      totalMs,
-      results: results.map((item) =>
-        item.ok
-          ? {
-              path: item.path,
-              ok: true,
-              width: item.width,
-              height: item.height,
-              ocrMs: item.ms,
-              buildMs: item.buildMs,
-              totalMs: Number((item.ms + item.buildMs).toFixed(3)),
-              ocrLines: item.lines.length,
-              elements: item.state.elements.length,
-              state: item.state,
-            }
-          : { path: item.path, ok: false, error: item.error },
-      ),
-    };
+    const payload = formatPerceiveBatchPayload(results, totalMs);
     log(JSON.stringify(payload, null, 2));
     return payload;
   }
@@ -1657,6 +1719,7 @@ function parseRunArgs(argv) {
     runsDir: null,
     live: false,
     enable: false,
+    persistent: false,
     json: false,
     maxSteps: null,
   };
@@ -1682,6 +1745,8 @@ function parseRunArgs(argv) {
       options.live = true;
     } else if (arg === "--enable") {
       options.enable = true;
+    } else if (arg === "--persistent") {
+      options.persistent = true;
     } else if (arg === "--json") {
       options.json = true;
     } else {
@@ -1845,6 +1910,7 @@ async function runLiveLoop(options, config, deps) {
   const goal = options.goal;
   const clock = deps.clock ?? null;
   let boundaries;
+  let persistentRunner = null;
   if (
     typeof deps.perceive === "function" &&
     typeof deps.decide === "function" &&
@@ -1883,12 +1949,19 @@ async function runLiveLoop(options, config, deps) {
     if (!(inputStatus?.accessibilityTrusted && inputStatus?.postEventAccess)) {
       return liveRefusal(log, "accessibility_not_granted", inputStatus);
     }
+    if (persistentEnabled(options, config)) {
+      persistentRunner =
+        typeof deps.createRunner === "function"
+          ? deps.createRunner({})
+          : createPersistentOcrRunner({});
+    }
     let seq = 0;
     const perceive = () =>
       perceiveLive({
         capture: captureAdapter,
         ax: axAdapter,
         ocr: typeof deps.runOcr === "function" ? deps.runOcr : undefined,
+        ocrRunner: persistentRunner ?? undefined,
         ocrFallbackBelow: config.live.ocrFallbackBelow,
         caps: config.caps,
         languages: config.ocr.languages,
@@ -1948,7 +2021,12 @@ async function runLiveLoop(options, config, deps) {
       maxConsecutiveRefusals: config.loop.maxConsecutiveRefusals,
     },
   });
-  const result = await loop.run();
+  let result;
+  try {
+    result = await loop.run();
+  } finally {
+    if (persistentRunner) await persistentRunner.close();
+  }
   const output = {
     ...result,
     auditPath: audit.path,
@@ -1986,6 +2064,7 @@ export async function runLoop(
     baseDir = CONTROLLER_DIR,
     clock = null,
     runId = null,
+    createRunner = null,
   } = {},
 ) {
   const options = parseRunArgs(argv);
@@ -2005,6 +2084,7 @@ export async function runLoop(
     baseDir,
     clock,
     runId,
+    createRunner,
   };
   if (options.live) {
     const disabled = liveDisabled(config, options.enable);
@@ -2193,7 +2273,7 @@ async function main(argv = process.argv.slice(2)) {
   }
   if (cmd === "perceive") {
     try {
-      const result = runPerceive(rest);
+      const result = await runPerceive(rest);
       if (result && result.refused === true) process.exitCode = 1;
     } catch (err) {
       console.error(err.message);

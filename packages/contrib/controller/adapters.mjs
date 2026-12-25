@@ -921,14 +921,49 @@ function resolveAxResult(ax) {
   };
 }
 
-/**
- * Compose one live perception frame: capture, AX dump, buildState, and OCR
- * only as a fallback when the AX tree has fewer than ocrFallbackBelow nodes.
- * `capture` and `ax` accept an adapter, a function, or an already-built
- * result; `ocr` is a perception runOcr-shaped runner. Returns
- * { state, frame, timing }.
- */
-export function perceiveLive({
+function resolveLiveFrameInputs(capture, ax) {
+  const captureStarted = performance.now();
+  const captured = resolveCaptureResult(capture);
+  const captureMs = performance.now() - captureStarted;
+  const axStarted = performance.now();
+  const dumped = resolveAxResult(ax);
+  const axMs = performance.now() - axStarted;
+  return { captured, captureMs, dumped, axMs };
+}
+
+function liveResult({
+  state,
+  image,
+  screenshot,
+  seq,
+  captureMs,
+  axMs,
+  ocrMs,
+  buildMs,
+  started,
+}) {
+  const totalMs = performance.now() - started;
+  const frame = {
+    seq,
+    tMs: roundMs(totalMs),
+    state,
+    image,
+    screenshot,
+  };
+  return {
+    state,
+    frame,
+    timing: {
+      captureMs: roundMs(captureMs),
+      axMs: roundMs(axMs),
+      ocrMs: roundMs(ocrMs),
+      buildMs: roundMs(buildMs),
+      totalMs: roundMs(totalMs),
+    },
+  };
+}
+
+function perceiveLiveSync({
   capture = null,
   ax = null,
   ocr = null,
@@ -944,15 +979,10 @@ export function perceiveLive({
     ? ocrFallbackBelow
     : DEFAULT_OCR_FALLBACK_BELOW;
   const started = performance.now();
-
-  const captureStarted = performance.now();
-  const captured = resolveCaptureResult(capture);
-  const captureMs = performance.now() - captureStarted;
-
-  const axStarted = performance.now();
-  const dumped = resolveAxResult(ax);
-  const axMs = performance.now() - axStarted;
-
+  const { captured, captureMs, dumped, axMs } = resolveLiveFrameInputs(
+    capture,
+    ax,
+  );
   const image = captured.image;
   const appName = app || dumped.app || "";
   const title = windowTitle || dumped.windowTitle || "";
@@ -993,24 +1023,116 @@ export function perceiveLive({
     });
     buildMs = performance.now() - buildStarted;
   }
-
-  const totalMs = performance.now() - started;
-  const frame = {
-    seq,
-    tMs: roundMs(totalMs),
+  return liveResult({
     state,
     image,
     screenshot,
-  };
-  return {
+    seq,
+    captureMs,
+    axMs,
+    ocrMs,
+    buildMs,
+    started,
+  });
+}
+
+async function perceiveLiveViaRunner({
+  capture = null,
+  ax = null,
+  ocrRunner = null,
+  app = "",
+  windowTitle = "",
+  ocrFallbackBelow = DEFAULT_OCR_FALLBACK_BELOW,
+  caps = {},
+  languages = DEFAULT_LANGUAGES,
+  fast = false,
+  seq = 0,
+} = {}) {
+  const threshold = Number.isFinite(ocrFallbackBelow)
+    ? ocrFallbackBelow
+    : DEFAULT_OCR_FALLBACK_BELOW;
+  const started = performance.now();
+  const { captured, captureMs, dumped, axMs } = resolveLiveFrameInputs(
+    capture,
+    ax,
+  );
+  const image = captured.image;
+  const appName = app || dumped.app || "";
+  const title = windowTitle || dumped.windowTitle || "";
+  const axNodes = dumped.nodes;
+  const screenshot = { path: image.path, sha256: image.sha256 };
+
+  let state;
+  let ocrMs = 0;
+  let buildMs = 0;
+  if (axNodes.length < threshold) {
+    const ocrStarted = performance.now();
+    const items = await ocrRunner.run([image.path], { fast, languages });
+    ocrMs = performance.now() - ocrStarted;
+    const item = Array.isArray(items) ? items[0] : null;
+    if (!item) {
+      throw new LiveAdapterError(
+        "ocr_missing",
+        "controller live: persistent OCR runner returned no result",
+      );
+    }
+    if (!item.ok) {
+      throw new LiveAdapterError(
+        "ocr_failed",
+        `controller live: OCR failed: ${item.error ?? "unknown error"}`,
+      );
+    }
+    const buildStarted = performance.now();
+    state = buildState({
+      app: appName,
+      windowTitle: title,
+      width: item.width ?? image.width,
+      height: item.height ?? image.height,
+      ocrLines: item.lines ?? [],
+      axNodes,
+      screenshot,
+      caps,
+    });
+    buildMs = performance.now() - buildStarted;
+  } else {
+    const buildStarted = performance.now();
+    state = buildState({
+      app: appName,
+      windowTitle: title,
+      width: image.width,
+      height: image.height,
+      ocrLines: [],
+      axNodes,
+      screenshot,
+      caps,
+    });
+    buildMs = performance.now() - buildStarted;
+  }
+  return liveResult({
     state,
-    frame,
-    timing: {
-      captureMs: roundMs(captureMs),
-      axMs: roundMs(axMs),
-      ocrMs: roundMs(ocrMs),
-      buildMs: roundMs(buildMs),
-      totalMs: roundMs(totalMs),
-    },
-  };
+    image,
+    screenshot,
+    seq,
+    captureMs,
+    axMs,
+    ocrMs,
+    buildMs,
+    started,
+  });
+}
+
+/**
+ * Compose one live perception frame: capture, AX dump, buildState, and OCR
+ * only as a fallback when the AX tree has fewer than ocrFallbackBelow nodes.
+ * `capture` and `ax` accept an adapter, a function, or an already-built
+ * result; `ocr` is a perception runOcr-shaped runner. `ocrRunner` is an
+ * optional resident helper handle ({ run, close, stats }): when supplied the
+ * frame uses its run([path], { fast, languages }) and returns a Promise, and
+ * without it the call stays synchronous over the injected `ocr` runner.
+ */
+export function perceiveLive(options = {}) {
+  if (options.ocrRunner && typeof options.ocrRunner.run === "function") {
+    return perceiveLiveViaRunner(options);
+  }
+  return perceiveLiveSync(options);
 }

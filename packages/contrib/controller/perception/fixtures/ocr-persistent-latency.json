@@ -1,0 +1,2028 @@
+{
+  "helper": {
+    "source": "perception/ocr.swift",
+    "runner": "perception/ocr-helper.mjs",
+    "compiledThisRun": false,
+    "compileMs": 0.974
+  },
+  "machine": {
+    "platform": "darwin",
+    "arch": "x64",
+    "release": "24.6.0"
+  },
+  "languages": [
+    "ru-RU",
+    "en-US"
+  ],
+  "fixtures": [
+    "confirm-640x400.png",
+    "dense-1280x800.png",
+    "desktop-640x400.png",
+    "settings-640x400.png"
+  ],
+  "warmupRuns": 1,
+  "measuredRuns": 3,
+  "interactiveBudgetMs": 600,
+  "modes": {
+    "accurate": {
+      "fast": false,
+      "runs": 3,
+      "oneShotReference": {
+        "perImage": {
+          "confirm-640x400.png": {
+            "wallMs": {
+              "runs": [
+                1855.367,
+                1869.408,
+                1840.795
+              ],
+              "min": 1840.795,
+              "p50": 1855.367,
+              "p95": 1869.408,
+              "max": 1869.408,
+              "mean": 1855.19
+            },
+            "accuracy": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            }
+          },
+          "dense-1280x800.png": {
+            "wallMs": {
+              "runs": [
+                2198.754,
+                2304.56,
+                2158.066
+              ],
+              "min": 2158.066,
+              "p50": 2198.754,
+              "p95": 2304.56,
+              "max": 2304.56,
+              "mean": 2220.46
+            },
+            "accuracy": {
+              "expected": 20,
+              "present": 20,
+              "missing": [],
+              "ratio": 1
+            }
+          },
+          "desktop-640x400.png": {
+            "wallMs": {
+              "runs": [
+                1906.235,
+                1680.444,
+                2454.657
+              ],
+              "min": 1680.444,
+              "p50": 1906.235,
+              "p95": 2454.657,
+              "max": 2454.657,
+              "mean": 2013.779
+            },
+            "accuracy": {
+              "expected": 3,
+              "present": 3,
+              "missing": [],
+              "ratio": 1
+            }
+          },
+          "settings-640x400.png": {
+            "wallMs": {
+              "runs": [
+                1855.617,
+                1716.772,
+                2048.335
+              ],
+              "min": 1716.772,
+              "p50": 1855.617,
+              "p95": 2048.335,
+              "max": 2048.335,
+              "mean": 1873.575
+            },
+            "accuracy": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            }
+          }
+        },
+        "perImageP50Ms": 1953.993
+      },
+      "batchPerCall": {
+        "orderPreserved": true,
+        "totalWallMs": {
+          "runs": [
+            5642.294,
+            4152.579,
+            4158.187
+          ],
+          "min": 4152.579,
+          "p50": 4158.187,
+          "p95": 5642.294,
+          "max": 5642.294,
+          "mean": 4651.02
+        },
+        "perImageEffectiveWallMs": {
+          "runs": [
+            1410.574,
+            1038.145,
+            1039.547
+          ],
+          "min": 1038.145,
+          "p50": 1039.547,
+          "p95": 1410.574,
+          "max": 1410.574,
+          "mean": 1162.755
+        },
+        "perImageVisionMs": {
+          "confirm-640x400.png": {
+            "runs": [
+              2094.462,
+              1926.087,
+              1806.865
+            ],
+            "min": 1806.865,
+            "p50": 1926.087,
+            "p95": 2094.462,
+            "max": 2094.462,
+            "mean": 1942.471
+          },
+          "dense-1280x800.png": {
+            "runs": [
+              1507.021,
+              996.558,
+              1093.107
+            ],
+            "min": 996.558,
+            "p50": 1093.107,
+            "p95": 1507.021,
+            "max": 1507.021,
+            "mean": 1198.895
+          },
+          "desktop-640x400.png": {
+            "runs": [
+              1448.829,
+              753.124,
+              730.153
+            ],
+            "min": 730.153,
+            "p50": 753.124,
+            "p95": 1448.829,
+            "max": 1448.829,
+            "mean": 977.369
+          },
+          "settings-640x400.png": {
+            "runs": [
+              517.672,
+              422.198,
+              474.291
+            ],
+            "min": 422.198,
+            "p50": 474.291,
+            "p95": 517.672,
+            "max": 517.672,
+            "mean": 471.387
+          }
+        },
+        "perImageP50Ms": 1039.547,
+        "accuracy": {
+          "confirm-640x400.png": {
+            "expected": 4,
+            "present": 4,
+            "missing": [],
+            "ratio": 1
+          },
+          "dense-1280x800.png": {
+            "expected": 20,
+            "present": 20,
+            "missing": [],
+            "ratio": 1
+          },
+          "desktop-640x400.png": {
+            "expected": 3,
+            "present": 3,
+            "missing": [],
+            "ratio": 1
+          },
+          "settings-640x400.png": {
+            "expected": 4,
+            "present": 4,
+            "missing": [],
+            "ratio": 1
+          }
+        },
+        "linesEqualOneShot": true
+      },
+      "persistent": {
+        "cold": {
+          "orderPreserved": true,
+          "totalWallMs": {
+            "runs": [
+              4270.772,
+              4087.14,
+              4495.227
+            ],
+            "min": 4087.14,
+            "p50": 4270.772,
+            "p95": 4495.227,
+            "max": 4495.227,
+            "mean": 4284.38
+          },
+          "perImageEffectiveWallMs": {
+            "runs": [
+              1067.693,
+              1021.785,
+              1123.807
+            ],
+            "min": 1021.785,
+            "p50": 1067.693,
+            "p95": 1123.807,
+            "max": 1123.807,
+            "mean": 1071.095
+          },
+          "perImageVisionMs": {
+            "confirm-640x400.png": {
+              "runs": [
+                1920.145,
+                1711.666,
+                1817.106
+              ],
+              "min": 1711.666,
+              "p50": 1817.106,
+              "p95": 1920.145,
+              "max": 1920.145,
+              "mean": 1816.306
+            },
+            "dense-1280x800.png": {
+              "runs": [
+                1114.281,
+                1165.81,
+                1152.867
+              ],
+              "min": 1114.281,
+              "p50": 1152.867,
+              "p95": 1165.81,
+              "max": 1165.81,
+              "mean": 1144.319
+            },
+            "desktop-640x400.png": {
+              "runs": [
+                771.247,
+                706.315,
+                886.22
+              ],
+              "min": 706.315,
+              "p50": 771.247,
+              "p95": 886.22,
+              "max": 886.22,
+              "mean": 787.927
+            },
+            "settings-640x400.png": {
+              "runs": [
+                432.69,
+                466.887,
+                607.951
+              ],
+              "min": 432.69,
+              "p50": 466.887,
+              "p95": 607.951,
+              "max": 607.951,
+              "mean": 502.509
+            }
+          },
+          "perImageP50Ms": 1067.693,
+          "accuracy": {
+            "confirm-640x400.png": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            },
+            "dense-1280x800.png": {
+              "expected": 20,
+              "present": 20,
+              "missing": [],
+              "ratio": 1
+            },
+            "desktop-640x400.png": {
+              "expected": 3,
+              "present": 3,
+              "missing": [],
+              "ratio": 1
+            },
+            "settings-640x400.png": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            }
+          },
+          "linesEqualOneShot": true
+        },
+        "warm": {
+          "orderPreserved": true,
+          "totalWallMs": {
+            "runs": [
+              2244.235,
+              2203.866,
+              2213.304
+            ],
+            "min": 2203.866,
+            "p50": 2213.304,
+            "p95": 2244.235,
+            "max": 2244.235,
+            "mean": 2220.468
+          },
+          "perImageEffectiveWallMs": {
+            "runs": [
+              561.059,
+              550.966,
+              553.326
+            ],
+            "min": 550.966,
+            "p50": 553.326,
+            "p95": 561.059,
+            "max": 561.059,
+            "mean": 555.117
+          },
+          "perImageVisionMs": {
+            "confirm-640x400.png": {
+              "runs": [
+                396.407,
+                429.671,
+                405.862
+              ],
+              "min": 396.407,
+              "p50": 405.862,
+              "p95": 429.671,
+              "max": 429.671,
+              "mean": 410.647
+            },
+            "dense-1280x800.png": {
+              "runs": [
+                958.307,
+                1014.492,
+                977.128
+              ],
+              "min": 958.307,
+              "p50": 977.128,
+              "p95": 1014.492,
+              "max": 1014.492,
+              "mean": 983.309
+            },
+            "desktop-640x400.png": {
+              "runs": [
+                446.911,
+                385.127,
+                448.711
+              ],
+              "min": 385.127,
+              "p50": 446.911,
+              "p95": 448.711,
+              "max": 448.711,
+              "mean": 426.916
+            },
+            "settings-640x400.png": {
+              "runs": [
+                437.281,
+                370.467,
+                376.966
+              ],
+              "min": 370.467,
+              "p50": 376.966,
+              "p95": 437.281,
+              "max": 437.281,
+              "mean": 394.905
+            }
+          },
+          "perImageP50Ms": 553.326,
+          "sequentialOrderPreserved": true,
+          "sequentialWallMs": {
+            "confirm-640x400.png": {
+              "runs": [
+                446.879,
+                454.279,
+                552.732
+              ],
+              "min": 446.879,
+              "p50": 454.279,
+              "p95": 552.732,
+              "max": 552.732,
+              "mean": 484.63
+            },
+            "dense-1280x800.png": {
+              "runs": [
+                1030.622,
+                1065.423,
+                1044.293
+              ],
+              "min": 1030.622,
+              "p50": 1044.293,
+              "p95": 1065.423,
+              "max": 1065.423,
+              "mean": 1046.779
+            },
+            "desktop-640x400.png": {
+              "runs": [
+                433.351,
+                560.054,
+                434.27
+              ],
+              "min": 433.351,
+              "p50": 434.27,
+              "p95": 560.054,
+              "max": 560.054,
+              "mean": 475.892
+            },
+            "settings-640x400.png": {
+              "runs": [
+                389.675,
+                500.058,
+                426.243
+              ],
+              "min": 389.675,
+              "p50": 426.243,
+              "p95": 500.058,
+              "max": 500.058,
+              "mean": 438.658
+            }
+          },
+          "sequentialPerImageP50Ms": 589.771,
+          "sequentialPerImageP95Ms": 669.567,
+          "accuracy": {
+            "confirm-640x400.png": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            },
+            "dense-1280x800.png": {
+              "expected": 20,
+              "present": 20,
+              "missing": [],
+              "ratio": 1
+            },
+            "desktop-640x400.png": {
+              "expected": 3,
+              "present": 3,
+              "missing": [],
+              "ratio": 1
+            },
+            "settings-640x400.png": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            }
+          },
+          "sequentialAccuracy": {
+            "confirm-640x400.png": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            },
+            "dense-1280x800.png": {
+              "expected": 20,
+              "present": 20,
+              "missing": [],
+              "ratio": 1
+            },
+            "desktop-640x400.png": {
+              "expected": 3,
+              "present": 3,
+              "missing": [],
+              "ratio": 1
+            },
+            "settings-640x400.png": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            }
+          },
+          "linesEqualOneShot": true,
+          "sequentialLinesEqualOneShot": true,
+          "runnerStats": {
+            "spawns": 1,
+            "respawns": 0,
+            "crashes": 0,
+            "requests": 28,
+            "responses": 28,
+            "errors": 0,
+            "protocolErrors": 0,
+            "timeouts": 0,
+            "idleCloses": 0,
+            "closes": 0,
+            "lastError": null,
+            "active": true,
+            "pid": 64982,
+            "binary": "/var/folders/8r/5ktkx479073gss103vk2zsmw0000gp/T/jev-perception-ocr/ocr-7ba9695d9f1bd0d1",
+            "pending": 0,
+            "queued": 0
+          }
+        }
+      },
+      "perImage": {
+        "confirm-640x400.png": {
+          "oneShotWallMs": {
+            "runs": [
+              1855.367,
+              1869.408,
+              1840.795
+            ],
+            "min": 1840.795,
+            "p50": 1855.367,
+            "p95": 1869.408,
+            "max": 1869.408,
+            "mean": 1855.19
+          },
+          "batchPerCallVisionMs": {
+            "runs": [
+              2094.462,
+              1926.087,
+              1806.865
+            ],
+            "min": 1806.865,
+            "p50": 1926.087,
+            "p95": 2094.462,
+            "max": 2094.462,
+            "mean": 1942.471
+          },
+          "coldVisionMs": {
+            "runs": [
+              1920.145,
+              1711.666,
+              1817.106
+            ],
+            "min": 1711.666,
+            "p50": 1817.106,
+            "p95": 1920.145,
+            "max": 1920.145,
+            "mean": 1816.306
+          },
+          "warmVisionMs": {
+            "runs": [
+              396.407,
+              429.671,
+              405.862
+            ],
+            "min": 396.407,
+            "p50": 405.862,
+            "p95": 429.671,
+            "max": 429.671,
+            "mean": 410.647
+          },
+          "warmSequentialWallMs": {
+            "runs": [
+              446.879,
+              454.279,
+              552.732
+            ],
+            "min": 446.879,
+            "p50": 454.279,
+            "p95": 552.732,
+            "max": 552.732,
+            "mean": 484.63
+          },
+          "accuracy": {
+            "oneShot": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            },
+            "batch": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            },
+            "cold": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            },
+            "warm": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            },
+            "warmSequential": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            }
+          },
+          "linesEqualOneShot": {
+            "batch": true,
+            "cold": true,
+            "warm": true,
+            "warmSequential": true
+          },
+          "oneShotWallP50Ms": 1855.367
+        },
+        "dense-1280x800.png": {
+          "oneShotWallMs": {
+            "runs": [
+              2198.754,
+              2304.56,
+              2158.066
+            ],
+            "min": 2158.066,
+            "p50": 2198.754,
+            "p95": 2304.56,
+            "max": 2304.56,
+            "mean": 2220.46
+          },
+          "batchPerCallVisionMs": {
+            "runs": [
+              1507.021,
+              996.558,
+              1093.107
+            ],
+            "min": 996.558,
+            "p50": 1093.107,
+            "p95": 1507.021,
+            "max": 1507.021,
+            "mean": 1198.895
+          },
+          "coldVisionMs": {
+            "runs": [
+              1114.281,
+              1165.81,
+              1152.867
+            ],
+            "min": 1114.281,
+            "p50": 1152.867,
+            "p95": 1165.81,
+            "max": 1165.81,
+            "mean": 1144.319
+          },
+          "warmVisionMs": {
+            "runs": [
+              958.307,
+              1014.492,
+              977.128
+            ],
+            "min": 958.307,
+            "p50": 977.128,
+            "p95": 1014.492,
+            "max": 1014.492,
+            "mean": 983.309
+          },
+          "warmSequentialWallMs": {
+            "runs": [
+              1030.622,
+              1065.423,
+              1044.293
+            ],
+            "min": 1030.622,
+            "p50": 1044.293,
+            "p95": 1065.423,
+            "max": 1065.423,
+            "mean": 1046.779
+          },
+          "accuracy": {
+            "oneShot": {
+              "expected": 20,
+              "present": 20,
+              "missing": [],
+              "ratio": 1
+            },
+            "batch": {
+              "expected": 20,
+              "present": 20,
+              "missing": [],
+              "ratio": 1
+            },
+            "cold": {
+              "expected": 20,
+              "present": 20,
+              "missing": [],
+              "ratio": 1
+            },
+            "warm": {
+              "expected": 20,
+              "present": 20,
+              "missing": [],
+              "ratio": 1
+            },
+            "warmSequential": {
+              "expected": 20,
+              "present": 20,
+              "missing": [],
+              "ratio": 1
+            }
+          },
+          "linesEqualOneShot": {
+            "batch": true,
+            "cold": true,
+            "warm": true,
+            "warmSequential": true
+          },
+          "oneShotWallP50Ms": 2198.754
+        },
+        "desktop-640x400.png": {
+          "oneShotWallMs": {
+            "runs": [
+              1906.235,
+              1680.444,
+              2454.657
+            ],
+            "min": 1680.444,
+            "p50": 1906.235,
+            "p95": 2454.657,
+            "max": 2454.657,
+            "mean": 2013.779
+          },
+          "batchPerCallVisionMs": {
+            "runs": [
+              1448.829,
+              753.124,
+              730.153
+            ],
+            "min": 730.153,
+            "p50": 753.124,
+            "p95": 1448.829,
+            "max": 1448.829,
+            "mean": 977.369
+          },
+          "coldVisionMs": {
+            "runs": [
+              771.247,
+              706.315,
+              886.22
+            ],
+            "min": 706.315,
+            "p50": 771.247,
+            "p95": 886.22,
+            "max": 886.22,
+            "mean": 787.927
+          },
+          "warmVisionMs": {
+            "runs": [
+              446.911,
+              385.127,
+              448.711
+            ],
+            "min": 385.127,
+            "p50": 446.911,
+            "p95": 448.711,
+            "max": 448.711,
+            "mean": 426.916
+          },
+          "warmSequentialWallMs": {
+            "runs": [
+              433.351,
+              560.054,
+              434.27
+            ],
+            "min": 433.351,
+            "p50": 434.27,
+            "p95": 560.054,
+            "max": 560.054,
+            "mean": 475.892
+          },
+          "accuracy": {
+            "oneShot": {
+              "expected": 3,
+              "present": 3,
+              "missing": [],
+              "ratio": 1
+            },
+            "batch": {
+              "expected": 3,
+              "present": 3,
+              "missing": [],
+              "ratio": 1
+            },
+            "cold": {
+              "expected": 3,
+              "present": 3,
+              "missing": [],
+              "ratio": 1
+            },
+            "warm": {
+              "expected": 3,
+              "present": 3,
+              "missing": [],
+              "ratio": 1
+            },
+            "warmSequential": {
+              "expected": 3,
+              "present": 3,
+              "missing": [],
+              "ratio": 1
+            }
+          },
+          "linesEqualOneShot": {
+            "batch": true,
+            "cold": true,
+            "warm": true,
+            "warmSequential": true
+          },
+          "oneShotWallP50Ms": 1906.235
+        },
+        "settings-640x400.png": {
+          "oneShotWallMs": {
+            "runs": [
+              1855.617,
+              1716.772,
+              2048.335
+            ],
+            "min": 1716.772,
+            "p50": 1855.617,
+            "p95": 2048.335,
+            "max": 2048.335,
+            "mean": 1873.575
+          },
+          "batchPerCallVisionMs": {
+            "runs": [
+              517.672,
+              422.198,
+              474.291
+            ],
+            "min": 422.198,
+            "p50": 474.291,
+            "p95": 517.672,
+            "max": 517.672,
+            "mean": 471.387
+          },
+          "coldVisionMs": {
+            "runs": [
+              432.69,
+              466.887,
+              607.951
+            ],
+            "min": 432.69,
+            "p50": 466.887,
+            "p95": 607.951,
+            "max": 607.951,
+            "mean": 502.509
+          },
+          "warmVisionMs": {
+            "runs": [
+              437.281,
+              370.467,
+              376.966
+            ],
+            "min": 370.467,
+            "p50": 376.966,
+            "p95": 437.281,
+            "max": 437.281,
+            "mean": 394.905
+          },
+          "warmSequentialWallMs": {
+            "runs": [
+              389.675,
+              500.058,
+              426.243
+            ],
+            "min": 389.675,
+            "p50": 426.243,
+            "p95": 500.058,
+            "max": 500.058,
+            "mean": 438.658
+          },
+          "accuracy": {
+            "oneShot": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            },
+            "batch": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            },
+            "cold": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            },
+            "warm": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            },
+            "warmSequential": {
+              "expected": 4,
+              "present": 4,
+              "missing": [],
+              "ratio": 1
+            }
+          },
+          "linesEqualOneShot": {
+            "batch": true,
+            "cold": true,
+            "warm": true,
+            "warmSequential": true
+          },
+          "oneShotWallP50Ms": 1855.617
+        }
+      },
+      "verdict": {
+        "budgetMs": 600,
+        "fitsBudget": false,
+        "p50Ms": 589.771,
+        "p95Ms": 669.567,
+        "baselinePerCallPerImageP50Ms": 1039.547,
+        "savedMs": 449.776,
+        "dropRatio": 0.433,
+        "summary": "resident warm per-image wall p95 669.567 ms stays above the 600 ms budget (p50 589.771 ms, 43.3% below per-call batch)"
+      }
+    },
+    "fast": {
+      "fast": true,
+      "runs": 3,
+      "oneShotReference": {
+        "perImage": {
+          "confirm-640x400.png": {
+            "wallMs": {
+              "runs": [
+                418.432,
+                458.753,
+                460.412
+              ],
+              "min": 418.432,
+              "p50": 458.753,
+              "p95": 460.412,
+              "max": 460.412,
+              "mean": 445.866
+            },
+            "accuracy": {
+              "expected": 4,
+              "present": 2,
+              "missing": [
+                "Удалить",
+                "Отмена"
+              ],
+              "ratio": 0.5
+            }
+          },
+          "dense-1280x800.png": {
+            "wallMs": {
+              "runs": [
+                568.323,
+                561.703,
+                530.014
+              ],
+              "min": 530.014,
+              "p50": 561.703,
+              "p95": 568.323,
+              "max": 568.323,
+              "mean": 553.347
+            },
+            "accuracy": {
+              "expected": 20,
+              "present": 12,
+              "missing": [
+                "Настройки системы",
+                "Основной язык",
+                "Обновление ПО",
+                "Конфиденциальность",
+                "Память",
+                "Экран",
+                "Клавиатура",
+                "Уведомления"
+              ],
+              "ratio": 0.6
+            }
+          },
+          "desktop-640x400.png": {
+            "wallMs": {
+              "runs": [
+                423.925,
+                521.083,
+                414.081
+              ],
+              "min": 414.081,
+              "p50": 423.925,
+              "p95": 521.083,
+              "max": 521.083,
+              "mean": 453.03
+            },
+            "accuracy": {
+              "expected": 3,
+              "present": 2,
+              "missing": [
+                "Настройки"
+              ],
+              "ratio": 0.667
+            }
+          },
+          "settings-640x400.png": {
+            "wallMs": {
+              "runs": [
+                500.711,
+                551.402,
+                416.875
+              ],
+              "min": 416.875,
+              "p50": 500.711,
+              "p95": 551.402,
+              "max": 551.402,
+              "mean": 489.663
+            },
+            "accuracy": {
+              "expected": 4,
+              "present": 3,
+              "missing": [
+                "Отключить"
+              ],
+              "ratio": 0.75
+            }
+          }
+        },
+        "perImageP50Ms": 486.273
+      },
+      "batchPerCall": {
+        "orderPreserved": true,
+        "totalWallMs": {
+          "runs": [
+            638.742,
+            595.581,
+            823.789
+          ],
+          "min": 595.581,
+          "p50": 638.742,
+          "p95": 823.789,
+          "max": 823.789,
+          "mean": 686.037
+        },
+        "perImageEffectiveWallMs": {
+          "runs": [
+            159.685,
+            148.895,
+            205.947
+          ],
+          "min": 148.895,
+          "p50": 159.685,
+          "p95": 205.947,
+          "max": 205.947,
+          "mean": 171.509
+        },
+        "perImageVisionMs": {
+          "confirm-640x400.png": {
+            "runs": [
+              389.545,
+              376.304,
+              517.339
+            ],
+            "min": 376.304,
+            "p50": 389.545,
+            "p95": 517.339,
+            "max": 517.339,
+            "mean": 427.729
+          },
+          "dense-1280x800.png": {
+            "runs": [
+              151.471,
+              134.456,
+              205.64
+            ],
+            "min": 134.456,
+            "p50": 151.471,
+            "p95": 205.64,
+            "max": 205.64,
+            "mean": 163.856
+          },
+          "desktop-640x400.png": {
+            "runs": [
+              33.636,
+              25.381,
+              27.181
+            ],
+            "min": 25.381,
+            "p50": 27.181,
+            "p95": 33.636,
+            "max": 33.636,
+            "mean": 28.733
+          },
+          "settings-640x400.png": {
+            "runs": [
+              26.637,
+              23.959,
+              34.101
+            ],
+            "min": 23.959,
+            "p50": 26.637,
+            "p95": 34.101,
+            "max": 34.101,
+            "mean": 28.232
+          }
+        },
+        "perImageP50Ms": 159.685,
+        "accuracy": {
+          "confirm-640x400.png": {
+            "expected": 4,
+            "present": 2,
+            "missing": [
+              "Удалить",
+              "Отмена"
+            ],
+            "ratio": 0.5
+          },
+          "dense-1280x800.png": {
+            "expected": 20,
+            "present": 12,
+            "missing": [
+              "Настройки системы",
+              "Основной язык",
+              "Обновление ПО",
+              "Конфиденциальность",
+              "Память",
+              "Экран",
+              "Клавиатура",
+              "Уведомления"
+            ],
+            "ratio": 0.6
+          },
+          "desktop-640x400.png": {
+            "expected": 3,
+            "present": 2,
+            "missing": [
+              "Настройки"
+            ],
+            "ratio": 0.667
+          },
+          "settings-640x400.png": {
+            "expected": 4,
+            "present": 3,
+            "missing": [
+              "Отключить"
+            ],
+            "ratio": 0.75
+          }
+        },
+        "linesEqualOneShot": true
+      },
+      "persistent": {
+        "cold": {
+          "orderPreserved": true,
+          "totalWallMs": {
+            "runs": [
+              780.247,
+              688.477,
+              851.545
+            ],
+            "min": 688.477,
+            "p50": 780.247,
+            "p95": 851.545,
+            "max": 851.545,
+            "mean": 773.423
+          },
+          "perImageEffectiveWallMs": {
+            "runs": [
+              195.062,
+              172.119,
+              212.886
+            ],
+            "min": 172.119,
+            "p50": 195.062,
+            "p95": 212.886,
+            "max": 212.886,
+            "mean": 193.356
+          },
+          "perImageVisionMs": {
+            "confirm-640x400.png": {
+              "runs": [
+                507.079,
+                453.943,
+                478.429
+              ],
+              "min": 453.943,
+              "p50": 478.429,
+              "p95": 507.079,
+              "max": 507.079,
+              "mean": 479.817
+            },
+            "dense-1280x800.png": {
+              "runs": [
+                142.732,
+                145.533,
+                159.411
+              ],
+              "min": 142.732,
+              "p50": 145.533,
+              "p95": 159.411,
+              "max": 159.411,
+              "mean": 149.225
+            },
+            "desktop-640x400.png": {
+              "runs": [
+                43.487,
+                27.89,
+                39.656
+              ],
+              "min": 27.89,
+              "p50": 39.656,
+              "p95": 43.487,
+              "max": 43.487,
+              "mean": 37.011
+            },
+            "settings-640x400.png": {
+              "runs": [
+                37.495,
+                25.393,
+                60.386
+              ],
+              "min": 25.393,
+              "p50": 37.495,
+              "p95": 60.386,
+              "max": 60.386,
+              "mean": 41.091
+            }
+          },
+          "perImageP50Ms": 195.062,
+          "accuracy": {
+            "confirm-640x400.png": {
+              "expected": 4,
+              "present": 2,
+              "missing": [
+                "Удалить",
+                "Отмена"
+              ],
+              "ratio": 0.5
+            },
+            "dense-1280x800.png": {
+              "expected": 20,
+              "present": 12,
+              "missing": [
+                "Настройки системы",
+                "Основной язык",
+                "Обновление ПО",
+                "Конфиденциальность",
+                "Память",
+                "Экран",
+                "Клавиатура",
+                "Уведомления"
+              ],
+              "ratio": 0.6
+            },
+            "desktop-640x400.png": {
+              "expected": 3,
+              "present": 2,
+              "missing": [
+                "Настройки"
+              ],
+              "ratio": 0.667
+            },
+            "settings-640x400.png": {
+              "expected": 4,
+              "present": 3,
+              "missing": [
+                "Отключить"
+              ],
+              "ratio": 0.75
+            }
+          },
+          "linesEqualOneShot": true
+        },
+        "warm": {
+          "orderPreserved": true,
+          "totalWallMs": {
+            "runs": [
+              228.225,
+              242.001,
+              221.62
+            ],
+            "min": 221.62,
+            "p50": 228.225,
+            "p95": 242.001,
+            "max": 242.001,
+            "mean": 230.616
+          },
+          "perImageEffectiveWallMs": {
+            "runs": [
+              57.056,
+              60.5,
+              55.405
+            ],
+            "min": 55.405,
+            "p50": 57.056,
+            "p95": 60.5,
+            "max": 60.5,
+            "mean": 57.654
+          },
+          "perImageVisionMs": {
+            "confirm-640x400.png": {
+              "runs": [
+                40.707,
+                35.712,
+                31.775
+              ],
+              "min": 31.775,
+              "p50": 35.712,
+              "p95": 40.707,
+              "max": 40.707,
+              "mean": 36.065
+            },
+            "dense-1280x800.png": {
+              "runs": [
+                126.35,
+                137.066,
+                131.179
+              ],
+              "min": 126.35,
+              "p50": 131.179,
+              "p95": 137.066,
+              "max": 137.066,
+              "mean": 131.532
+            },
+            "desktop-640x400.png": {
+              "runs": [
+                27.853,
+                33.048,
+                27.633
+              ],
+              "min": 27.633,
+              "p50": 27.853,
+              "p95": 33.048,
+              "max": 33.048,
+              "mean": 29.511
+            },
+            "settings-640x400.png": {
+              "runs": [
+                26.147,
+                29.2,
+                25.461
+              ],
+              "min": 25.461,
+              "p50": 26.147,
+              "p95": 29.2,
+              "max": 29.2,
+              "mean": 26.936
+            }
+          },
+          "perImageP50Ms": 57.056,
+          "sequentialOrderPreserved": true,
+          "sequentialWallMs": {
+            "confirm-640x400.png": {
+              "runs": [
+                41.846,
+                32.373,
+                36.049
+              ],
+              "min": 32.373,
+              "p50": 36.049,
+              "p95": 41.846,
+              "max": 41.846,
+              "mean": 36.756
+            },
+            "dense-1280x800.png": {
+              "runs": [
+                138.207,
+                138.149,
+                138.113
+              ],
+              "min": 138.113,
+              "p50": 138.149,
+              "p95": 138.207,
+              "max": 138.207,
+              "mean": 138.156
+            },
+            "desktop-640x400.png": {
+              "runs": [
+                26.199,
+                28.002,
+                27.021
+              ],
+              "min": 26.199,
+              "p50": 27.021,
+              "p95": 28.002,
+              "max": 28.002,
+              "mean": 27.074
+            },
+            "settings-640x400.png": {
+              "runs": [
+                24.791,
+                26.426,
+                34.268
+              ],
+              "min": 24.791,
+              "p50": 26.426,
+              "p95": 34.268,
+              "max": 34.268,
+              "mean": 28.495
+            }
+          },
+          "sequentialPerImageP50Ms": 56.911,
+          "sequentialPerImageP95Ms": 60.581,
+          "accuracy": {
+            "confirm-640x400.png": {
+              "expected": 4,
+              "present": 2,
+              "missing": [
+                "Удалить",
+                "Отмена"
+              ],
+              "ratio": 0.5
+            },
+            "dense-1280x800.png": {
+              "expected": 20,
+              "present": 12,
+              "missing": [
+                "Настройки системы",
+                "Основной язык",
+                "Обновление ПО",
+                "Конфиденциальность",
+                "Память",
+                "Экран",
+                "Клавиатура",
+                "Уведомления"
+              ],
+              "ratio": 0.6
+            },
+            "desktop-640x400.png": {
+              "expected": 3,
+              "present": 2,
+              "missing": [
+                "Настройки"
+              ],
+              "ratio": 0.667
+            },
+            "settings-640x400.png": {
+              "expected": 4,
+              "present": 3,
+              "missing": [
+                "Отключить"
+              ],
+              "ratio": 0.75
+            }
+          },
+          "sequentialAccuracy": {
+            "confirm-640x400.png": {
+              "expected": 4,
+              "present": 2,
+              "missing": [
+                "Удалить",
+                "Отмена"
+              ],
+              "ratio": 0.5
+            },
+            "dense-1280x800.png": {
+              "expected": 20,
+              "present": 12,
+              "missing": [
+                "Настройки системы",
+                "Основной язык",
+                "Обновление ПО",
+                "Конфиденциальность",
+                "Память",
+                "Экран",
+                "Клавиатура",
+                "Уведомления"
+              ],
+              "ratio": 0.6
+            },
+            "desktop-640x400.png": {
+              "expected": 3,
+              "present": 2,
+              "missing": [
+                "Настройки"
+              ],
+              "ratio": 0.667
+            },
+            "settings-640x400.png": {
+              "expected": 4,
+              "present": 3,
+              "missing": [
+                "Отключить"
+              ],
+              "ratio": 0.75
+            }
+          },
+          "linesEqualOneShot": true,
+          "sequentialLinesEqualOneShot": true,
+          "runnerStats": {
+            "spawns": 1,
+            "respawns": 0,
+            "crashes": 0,
+            "requests": 28,
+            "responses": 28,
+            "errors": 0,
+            "protocolErrors": 0,
+            "timeouts": 0,
+            "idleCloses": 0,
+            "closes": 0,
+            "lastError": null,
+            "active": true,
+            "pid": 65161,
+            "binary": "/var/folders/8r/5ktkx479073gss103vk2zsmw0000gp/T/jev-perception-ocr/ocr-7ba9695d9f1bd0d1",
+            "pending": 0,
+            "queued": 0
+          }
+        }
+      },
+      "perImage": {
+        "confirm-640x400.png": {
+          "oneShotWallMs": {
+            "runs": [
+              418.432,
+              458.753,
+              460.412
+            ],
+            "min": 418.432,
+            "p50": 458.753,
+            "p95": 460.412,
+            "max": 460.412,
+            "mean": 445.866
+          },
+          "batchPerCallVisionMs": {
+            "runs": [
+              389.545,
+              376.304,
+              517.339
+            ],
+            "min": 376.304,
+            "p50": 389.545,
+            "p95": 517.339,
+            "max": 517.339,
+            "mean": 427.729
+          },
+          "coldVisionMs": {
+            "runs": [
+              507.079,
+              453.943,
+              478.429
+            ],
+            "min": 453.943,
+            "p50": 478.429,
+            "p95": 507.079,
+            "max": 507.079,
+            "mean": 479.817
+          },
+          "warmVisionMs": {
+            "runs": [
+              40.707,
+              35.712,
+              31.775
+            ],
+            "min": 31.775,
+            "p50": 35.712,
+            "p95": 40.707,
+            "max": 40.707,
+            "mean": 36.065
+          },
+          "warmSequentialWallMs": {
+            "runs": [
+              41.846,
+              32.373,
+              36.049
+            ],
+            "min": 32.373,
+            "p50": 36.049,
+            "p95": 41.846,
+            "max": 41.846,
+            "mean": 36.756
+          },
+          "accuracy": {
+            "oneShot": {
+              "expected": 4,
+              "present": 2,
+              "missing": [
+                "Удалить",
+                "Отмена"
+              ],
+              "ratio": 0.5
+            },
+            "batch": {
+              "expected": 4,
+              "present": 2,
+              "missing": [
+                "Удалить",
+                "Отмена"
+              ],
+              "ratio": 0.5
+            },
+            "cold": {
+              "expected": 4,
+              "present": 2,
+              "missing": [
+                "Удалить",
+                "Отмена"
+              ],
+              "ratio": 0.5
+            },
+            "warm": {
+              "expected": 4,
+              "present": 2,
+              "missing": [
+                "Удалить",
+                "Отмена"
+              ],
+              "ratio": 0.5
+            },
+            "warmSequential": {
+              "expected": 4,
+              "present": 2,
+              "missing": [
+                "Удалить",
+                "Отмена"
+              ],
+              "ratio": 0.5
+            }
+          },
+          "linesEqualOneShot": {
+            "batch": true,
+            "cold": true,
+            "warm": true,
+            "warmSequential": true
+          },
+          "oneShotWallP50Ms": 458.753
+        },
+        "dense-1280x800.png": {
+          "oneShotWallMs": {
+            "runs": [
+              568.323,
+              561.703,
+              530.014
+            ],
+            "min": 530.014,
+            "p50": 561.703,
+            "p95": 568.323,
+            "max": 568.323,
+            "mean": 553.347
+          },
+          "batchPerCallVisionMs": {
+            "runs": [
+              151.471,
+              134.456,
+              205.64
+            ],
+            "min": 134.456,
+            "p50": 151.471,
+            "p95": 205.64,
+            "max": 205.64,
+            "mean": 163.856
+          },
+          "coldVisionMs": {
+            "runs": [
+              142.732,
+              145.533,
+              159.411
+            ],
+            "min": 142.732,
+            "p50": 145.533,
+            "p95": 159.411,
+            "max": 159.411,
+            "mean": 149.225
+          },
+          "warmVisionMs": {
+            "runs": [
+              126.35,
+              137.066,
+              131.179
+            ],
+            "min": 126.35,
+            "p50": 131.179,
+            "p95": 137.066,
+            "max": 137.066,
+            "mean": 131.532
+          },
+          "warmSequentialWallMs": {
+            "runs": [
+              138.207,
+              138.149,
+              138.113
+            ],
+            "min": 138.113,
+            "p50": 138.149,
+            "p95": 138.207,
+            "max": 138.207,
+            "mean": 138.156
+          },
+          "accuracy": {
+            "oneShot": {
+              "expected": 20,
+              "present": 12,
+              "missing": [
+                "Настройки системы",
+                "Основной язык",
+                "Обновление ПО",
+                "Конфиденциальность",
+                "Память",
+                "Экран",
+                "Клавиатура",
+                "Уведомления"
+              ],
+              "ratio": 0.6
+            },
+            "batch": {
+              "expected": 20,
+              "present": 12,
+              "missing": [
+                "Настройки системы",
+                "Основной язык",
+                "Обновление ПО",
+                "Конфиденциальность",
+                "Память",
+                "Экран",
+                "Клавиатура",
+                "Уведомления"
+              ],
+              "ratio": 0.6
+            },
+            "cold": {
+              "expected": 20,
+              "present": 12,
+              "missing": [
+                "Настройки системы",
+                "Основной язык",
+                "Обновление ПО",
+                "Конфиденциальность",
+                "Память",
+                "Экран",
+                "Клавиатура",
+                "Уведомления"
+              ],
+              "ratio": 0.6
+            },
+            "warm": {
+              "expected": 20,
+              "present": 12,
+              "missing": [
+                "Настройки системы",
+                "Основной язык",
+                "Обновление ПО",
+                "Конфиденциальность",
+                "Память",
+                "Экран",
+                "Клавиатура",
+                "Уведомления"
+              ],
+              "ratio": 0.6
+            },
+            "warmSequential": {
+              "expected": 20,
+              "present": 12,
+              "missing": [
+                "Настройки системы",
+                "Основной язык",
+                "Обновление ПО",
+                "Конфиденциальность",
+                "Память",
+                "Экран",
+                "Клавиатура",
+                "Уведомления"
+              ],
+              "ratio": 0.6
+            }
+          },
+          "linesEqualOneShot": {
+            "batch": true,
+            "cold": true,
+            "warm": true,
+            "warmSequential": true
+          },
+          "oneShotWallP50Ms": 561.703
+        },
+        "desktop-640x400.png": {
+          "oneShotWallMs": {
+            "runs": [
+              423.925,
+              521.083,
+              414.081
+            ],
+            "min": 414.081,
+            "p50": 423.925,
+            "p95": 521.083,
+            "max": 521.083,
+            "mean": 453.03
+          },
+          "batchPerCallVisionMs": {
+            "runs": [
+              33.636,
+              25.381,
+              27.181
+            ],
+            "min": 25.381,
+            "p50": 27.181,
+            "p95": 33.636,
+            "max": 33.636,
+            "mean": 28.733
+          },
+          "coldVisionMs": {
+            "runs": [
+              43.487,
+              27.89,
+              39.656
+            ],
+            "min": 27.89,
+            "p50": 39.656,
+            "p95": 43.487,
+            "max": 43.487,
+            "mean": 37.011
+          },
+          "warmVisionMs": {
+            "runs": [
+              27.853,
+              33.048,
+              27.633
+            ],
+            "min": 27.633,
+            "p50": 27.853,
+            "p95": 33.048,
+            "max": 33.048,
+            "mean": 29.511
+          },
+          "warmSequentialWallMs": {
+            "runs": [
+              26.199,
+              28.002,
+              27.021
+            ],
+            "min": 26.199,
+            "p50": 27.021,
+            "p95": 28.002,
+            "max": 28.002,
+            "mean": 27.074
+          },
+          "accuracy": {
+            "oneShot": {
+              "expected": 3,
+              "present": 2,
+              "missing": [
+                "Настройки"
+              ],
+              "ratio": 0.667
+            },
+            "batch": {
+              "expected": 3,
+              "present": 2,
+              "missing": [
+                "Настройки"
+              ],
+              "ratio": 0.667
+            },
+            "cold": {
+              "expected": 3,
+              "present": 2,
+              "missing": [
+                "Настройки"
+              ],
+              "ratio": 0.667
+            },
+            "warm": {
+              "expected": 3,
+              "present": 2,
+              "missing": [
+                "Настройки"
+              ],
+              "ratio": 0.667
+            },
+            "warmSequential": {
+              "expected": 3,
+              "present": 2,
+              "missing": [
+                "Настройки"
+              ],
+              "ratio": 0.667
+            }
+          },
+          "linesEqualOneShot": {
+            "batch": true,
+            "cold": true,
+            "warm": true,
+            "warmSequential": true
+          },
+          "oneShotWallP50Ms": 423.925
+        },
+        "settings-640x400.png": {
+          "oneShotWallMs": {
+            "runs": [
+              500.711,
+              551.402,
+              416.875
+            ],
+            "min": 416.875,
+            "p50": 500.711,
+            "p95": 551.402,
+            "max": 551.402,
+            "mean": 489.663
+          },
+          "batchPerCallVisionMs": {
+            "runs": [
+              26.637,
+              23.959,
+              34.101
+            ],
+            "min": 23.959,
+            "p50": 26.637,
+            "p95": 34.101,
+            "max": 34.101,
+            "mean": 28.232
+          },
+          "coldVisionMs": {
+            "runs": [
+              37.495,
+              25.393,
+              60.386
+            ],
+            "min": 25.393,
+            "p50": 37.495,
+            "p95": 60.386,
+            "max": 60.386,
+            "mean": 41.091
+          },
+          "warmVisionMs": {
+            "runs": [
+              26.147,
+              29.2,
+              25.461
+            ],
+            "min": 25.461,
+            "p50": 26.147,
+            "p95": 29.2,
+            "max": 29.2,
+            "mean": 26.936
+          },
+          "warmSequentialWallMs": {
+            "runs": [
+              24.791,
+              26.426,
+              34.268
+            ],
+            "min": 24.791,
+            "p50": 26.426,
+            "p95": 34.268,
+            "max": 34.268,
+            "mean": 28.495
+          },
+          "accuracy": {
+            "oneShot": {
+              "expected": 4,
+              "present": 3,
+              "missing": [
+                "Отключить"
+              ],
+              "ratio": 0.75
+            },
+            "batch": {
+              "expected": 4,
+              "present": 3,
+              "missing": [
+                "Отключить"
+              ],
+              "ratio": 0.75
+            },
+            "cold": {
+              "expected": 4,
+              "present": 3,
+              "missing": [
+                "Отключить"
+              ],
+              "ratio": 0.75
+            },
+            "warm": {
+              "expected": 4,
+              "present": 3,
+              "missing": [
+                "Отключить"
+              ],
+              "ratio": 0.75
+            },
+            "warmSequential": {
+              "expected": 4,
+              "present": 3,
+              "missing": [
+                "Отключить"
+              ],
+              "ratio": 0.75
+            }
+          },
+          "linesEqualOneShot": {
+            "batch": true,
+            "cold": true,
+            "warm": true,
+            "warmSequential": true
+          },
+          "oneShotWallP50Ms": 500.711
+        }
+      },
+      "verdict": {
+        "budgetMs": 600,
+        "fitsBudget": true,
+        "p50Ms": 56.911,
+        "p95Ms": 60.581,
+        "baselinePerCallPerImageP50Ms": 159.685,
+        "savedMs": 102.774,
+        "dropRatio": 0.644,
+        "summary": "resident warm per-image wall p95 60.581 ms fits the 600 ms budget (p50 56.911 ms, 64.4% below per-call batch)"
+      }
+    }
+  }
+}

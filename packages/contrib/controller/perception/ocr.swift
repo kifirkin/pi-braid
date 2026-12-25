@@ -5,11 +5,15 @@
 // Usage: ocr <image.png|jpg> [--languages ru-RU,en-US] [--fast]
 //        ocr --batch [--languages ru-RU,en-US] [--fast]
 //
-// Batch mode reuses one process for the whole run: it reads one image path per
+// Batch mode reuses one process for the whole run: it reads one request per
 // stdin line (blank lines skipped; `-` is a literal path, not stdin), and writes
-// one JSON line per path in order, { ok: true, width, height, ms, lines } or
+// one JSON line per request in order, { ok: true, width, height, ms, lines } or
 // { ok: false, error } so a bad path does not end the batch. Exits 0 after all
-// lines.
+// lines. A plain line is an image path served with the process options. A JSON
+// line is a framed request { id?, path, fast?, languages? }; the response echoes
+// id and honors the per-request options, so one resident process can serve
+// calls with distinct options and a caller can correlate answers out of order.
+// A malformed JSON request answers { ok: false, error } instead of exiting.
 import AppKit
 import Foundation
 import Vision
@@ -165,19 +169,90 @@ func writeJsonLine(_ payload: [String: Any]) {
     FileHandle.standardOutput.write(Data("\n".utf8))
 }
 
+struct FramedRequest {
+    var id: Any?
+    var path: String
+    var options: Options
+    var error: String?
+}
+
+func parseLanguageListValue(_ raw: Any) -> [String]? {
+    if let list = raw as? [String] {
+        let cleaned = list
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return cleaned.isEmpty ? nil : cleaned
+    }
+    if let text = raw as? String {
+        let cleaned = text
+            .split(separator: ",")
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return cleaned.isEmpty ? nil : cleaned
+    }
+    return nil
+}
+
+func parseFramedRequest(_ rawLine: String, base: Options) -> FramedRequest {
+    let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+    if !trimmed.hasPrefix("{") {
+        return FramedRequest(id: nil, path: trimmed, options: base, error: nil)
+    }
+    guard let data = trimmed.data(using: .utf8),
+        let obj = try? JSONSerialization.jsonObject(with: data, options: []),
+        let dict = obj as? [String: Any]
+    else {
+        return FramedRequest(id: nil, path: "", options: base, error: "invalid request JSON")
+    }
+    let rawId = dict["id"]
+    let id: Any? = (rawId is NSNull) ? nil : rawId
+    var requestOptions = base
+    if let fast = dict["fast"] as? Bool {
+        requestOptions.fast = fast
+    } else if dict["fast"] != nil && !(dict["fast"] is NSNull) {
+        return FramedRequest(id: id, path: "", options: base, error: "fast must be a boolean")
+    }
+    if let rawLanguages = dict["languages"], !(rawLanguages is NSNull) {
+        guard let list = parseLanguageListValue(rawLanguages) else {
+            return FramedRequest(id: id, path: "", options: base, error: "languages must be a non-empty list of strings")
+        }
+        requestOptions.languages = list
+    }
+    guard let path = dict["path"] as? String else {
+        return FramedRequest(id: id, path: "", options: base, error: "request needs a string path")
+    }
+    let cleanedPath = path.trimmingCharacters(in: .whitespaces)
+    if cleanedPath.isEmpty {
+        return FramedRequest(id: id, path: "", options: base, error: "request path is empty")
+    }
+    return FramedRequest(id: id, path: cleanedPath, options: requestOptions, error: nil)
+}
+
+func responseWithId(_ payload: [String: Any], id: Any?) -> [String: Any] {
+    guard let id = id else { return payload }
+    var out = payload
+    out["id"] = id
+    return out
+}
+
 let options = parseOptions(Array(CommandLine.arguments.dropFirst()))
 
 if options.batch {
     while let rawLine = readLine(strippingNewline: true) {
-        let path = rawLine.trimmingCharacters(in: .whitespaces)
-        if path.isEmpty { continue }
-        switch recognizeImage(at: path, options: options) {
+        let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { continue }
+        let request = parseFramedRequest(trimmed, base: options)
+        if let error = request.error {
+            writeJsonLine(responseWithId(["ok": false, "error": error], id: request.id))
+            continue
+        }
+        switch recognizeImage(at: request.path, options: request.options) {
         case .success(let payload):
             var line = payload
             line["ok"] = true
-            writeJsonLine(line)
+            writeJsonLine(responseWithId(line, id: request.id))
         case .failure(let error):
-            writeJsonLine(["ok": false, "error": error])
+            writeJsonLine(responseWithId(["ok": false, "error": error], id: request.id))
         }
     }
     exit(0)
