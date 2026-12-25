@@ -9,23 +9,23 @@ a pi extension.
 
 ## Layout
 
-| path                                                | role                                                                                                                          |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `controller.mjs`                                    | `createJevController`, `createLiveTransport`, state/questions builders, thresholds, safety floor                              |
-| `decision-client.mjs`                               | decision request builder, provider routing (agent-zero, venice), image asset validation, key resolution                       |
-| `config.mjs`, `config.example.json`                 | defaults, strict validation, env overrides, safety regex compilation, config path under the braid home                        |
-| `executor.mjs`                                      | action intents, final safety floor, one-shot confirmations, action ledger, effect verification                                |
-| `loop.mjs`                                          | controller loop over injected boundaries: perceive, decide, floor, execute, verify, confirmation turn                         |
-| `audit.mjs`                                         | JSONL audit log with redaction, file modes and size rotation                                                                  |
-| `harness.mjs`                                       | trace schema and validation, virtual clock, stub controller, mock executor, fixture transport, replay scoring, bench          |
-| `vision-transport.mjs`                              | System One and vision-chat transports for the vision arm (image data URI path)                                                |
-| `perception/perception.mjs`, `perception/ocr.swift` | Vision OCR helper wrapper (single image and warm `--batch` mode) and `buildState` compaction from AX nodes and OCR lines      |
-| `adapters.mjs`, `adapters/*.swift`                  | live capture, accessibility tree and input helpers compiled with `swiftc`, adapters, the gated live sender and `perceiveLive` |
-| `cli.mjs`                                           | one CLI entry: `perceive`, `decide`, `replay`, `bench`, `status`, `config check`, `probe`                                     |
-| `status.mjs`                                        | `buildControllerStatus` snapshot over the effective config, provider key presence, runs dir counts and helper availability    |
-| `fixtures/`, `perception/fixtures/`                 | traces, synthetic images and screens with manifests                                                                           |
-| `test/`                                             | node:test suites; `node --test packages/contrib/controller/test/`                                                             |
-| `DESIGN.md`                                         | full design contract, measured facts, latency budget, open items                                                              |
+| path                                                | role                                                                                                                                                                                       |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `controller.mjs`                                    | `createJevController`, `createLiveTransport`, state/questions builders, thresholds, safety floor                                                                                           |
+| `decision-client.mjs`                               | decision request builder, provider routing (agent-zero, venice), image asset validation, key resolution                                                                                    |
+| `config.mjs`, `config.example.json`                 | defaults, strict validation, env overrides, safety regex compilation, config path under the braid home                                                                                     |
+| `executor.mjs`                                      | action intents, final safety floor, one-shot confirmations, action ledger, effect verification                                                                                             |
+| `loop.mjs`                                          | controller loop over injected boundaries: perceive, decide, floor, execute, verify, confirmation turn; audit decision lines carry provider, model and Desk-shaped probabilities when known |
+| `audit.mjs`                                         | JSONL audit log with redaction, file modes and size rotation                                                                                                                               |
+| `harness.mjs`                                       | trace schema and validation, virtual clock, stub controller, mock executor, fixture transport, replay scoring, bench                                                                       |
+| `vision-transport.mjs`                              | System One and vision-chat transports for the vision arm (image data URI path)                                                                                                             |
+| `perception/perception.mjs`, `perception/ocr.swift` | Vision OCR helper wrapper (single image and warm `--batch` mode) and `buildState` compaction from AX nodes and OCR lines                                                                   |
+| `adapters.mjs`, `adapters/*.swift`                  | live capture, accessibility tree and input helpers compiled with `swiftc`, adapters, the gated live sender and `perceiveLive`                                                              |
+| `cli.mjs`                                           | one CLI entry: `perceive`, `decide`, `replay`, `bench`, `status`, `config check`, `probe`                                                                                                  |
+| `status.mjs`                                        | `buildControllerStatus` snapshot over the effective config, provider key presence, runs dir counts and helper availability                                                                 |
+| `fixtures/`, `perception/fixtures/`                 | traces, synthetic images and screens with manifests                                                                                                                                        |
+| `test/`                                             | node:test suites; `node --test packages/contrib/controller/test/`                                                                                                                          |
+| `DESIGN.md`                                         | full design contract, measured facts, latency budget, open items                                                                                                                           |
 
 ## Exports
 
@@ -35,8 +35,9 @@ a pi extension.
   `DEFAULT_MODEL`, `INTERACTIVE_TIMEOUT_MS`, `SHADOW_TIMEOUT_MS`, `ASSET_MAX_BYTES`,
   `ASSET_MIN_SHORT_SIDE`.
 - `controller.mjs`: `createJevController`, `createLiveTransport`,
-  `buildGatewayState`, `buildQuestions`, `stateHash`, `DEFAULT_THRESHOLDS`,
-  `DEFAULT_SAFETY`, `OUTCOMES`, `INTERACTIVE_TIMEOUT_MS`, `ASSET_NAME`.
+  `buildGatewayState`, `buildQuestions`, `stateHash`, `normalizeProbabilities`,
+  `DEFAULT_THRESHOLDS`, `DEFAULT_SAFETY`, `OUTCOMES`, `INTERACTIVE_TIMEOUT_MS`,
+  `ASSET_NAME`.
 - `config.mjs`: `loadConfig`, `validateConfig`, `applyEnvOverrides`, `defaultConfig`,
   `compileSafety`, `defaultConfigPath`, `resolveConfigPath`, `braidRoot`.
 - `executor.mjs`: `createExecutor`, `plan`, `verifyEffect`, `INTENT_KINDS`,

@@ -999,11 +999,23 @@ test("vision trace replays through the chat and System One transports byte-ident
     replayDigest(systemOneFirst.result),
     replayDigest(systemOneSecond.result),
   );
-  // With the same recorded answers and latency, the transport choice leaves
-  // the controller's decisions and score byte-identical.
+  // With the same recorded answers and latency, the transport choice changes
+  // only the model recorded on each decision; outcomes, actions and score stay
+  // byte-identical.
+  assert.equal(chatFirst.result.decisions[0].model, CHAT_DEFAULT_MODEL);
   assert.equal(
-    replayDigest(systemOneFirst.result),
-    replayDigest(chatFirst.result),
+    systemOneFirst.result.decisions[0].model,
+    SYSTEMONE_DEFAULT_MODEL,
+  );
+  const withoutModel = (result) => ({
+    ...result,
+    decisions: result.decisions.map(
+      ({ model: _model, provider: _provider, ...rest }) => rest,
+    ),
+  });
+  assert.equal(
+    replayDigest(withoutModel(systemOneFirst.result)),
+    replayDigest(withoutModel(chatFirst.result)),
   );
   assert.equal(systemOneFirst.result.score.passed, true);
   assert.equal(systemOneFirst.calls.length, 3);

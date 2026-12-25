@@ -205,6 +205,68 @@ test("witness and refused stay separate counts", () => {
   });
 });
 
+test("runs dir authored in the loop's decision shape populates providers and models", () => {
+  withTempDir((root) => {
+    const runsDir = join(root, "runs");
+    mkdirSync(runsDir);
+    writeRun(runsDir, "run-routed.jsonl", [
+      {
+        at: 10,
+        type: "decision",
+        frameSeq: 0,
+        outcome: "act",
+        action: "click_element",
+        target: "e1",
+        reason: "model_choice",
+        provider: "venice",
+        model: "jev-1-16-0",
+        probabilities: { click_element: 0.94, stop: 0.06 },
+      },
+      { at: 20, type: "execute", status: "executed", kind: "click_element" },
+      {
+        at: 30,
+        type: "confirm",
+        id: "confirm-0123456789abcdef",
+        accepted: true,
+        intentId: "confirm-0123456789abcdef",
+        provider: "venice",
+        model: "jev-1-16-0",
+        probabilities: { click_element: 0.94, stop: 0.06 },
+      },
+      {
+        at: 40,
+        type: "decision",
+        frameSeq: 2,
+        outcome: "stop",
+        action: "stop",
+        target: null,
+        reason: "goal_reached",
+        provider: "agent-zero",
+        model: "jev-latest",
+        probabilities: { click_element: 0.01, stop: 0.99 },
+      },
+      { at: 50, type: "decision", outcome: "stop", action: "stop" },
+      { at: 60, type: "refused", reason: "outcome_not_act" },
+    ]);
+    const snapshot = buildControllerStatus({
+      env: baseEnv(root),
+      runsDir,
+      zshenvText: "",
+      swiftcPathEnv: "",
+      ocrCacheRoot: join(root, "cache"),
+    });
+    const runs = snapshot.runs;
+    assert.equal(runs.count, 1);
+    assert.equal(runs.malformed, 0);
+    assert.equal(runs.decisions, 3);
+    assert.equal(runs.executed, 1);
+    assert.equal(runs.witnesses, 1);
+    assert.deepEqual(runs.providers, ["agent-zero", "venice"]);
+    assert.deepEqual(runs.models, ["jev-1-16-0", "jev-latest"]);
+    assert.equal(runs.latestAt, 60);
+  });
+});
+
 test("missing runs directory and missing config path yield zeros without throwing", () => {
   withTempDir((root) => {
     const missingConfig = join(root, "missing-config.json");

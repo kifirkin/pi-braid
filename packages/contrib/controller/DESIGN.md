@@ -211,6 +211,20 @@ Question set (all asked on one call):
 - `next_action_safe`: `noul`, true when the next step is reversible and unattended-safe
   (no delete, external message, payment, install, or permission change).
 
+Decision output: `{ action, reason, outcome, signals, target?, text?, key?,
+proposed?, question?, latencyMs?, frameSeq?, provider?, model?, probabilities?,
+attempts?, questions?, raw? }`. `signals` holds the four rounded signals
+(`actionProb`, `targetProb`, `goalReached`, `nextActionSafe`). `provider` and
+`model` are copied from the transport result when it names them (the routed chain
+names both; the fixture and vision transports name `model` only); `attempts` is
+copied when the result carries one. `probabilities` is the `action` choice's
+probability map in the shape the Desk audit page reads: a flat
+`{ [option]: number }` object with sorted keys and numbers rounded to 4 decimals.
+Zero entries stay (the Desk filters them for display, the full distribution stays
+in the trail), non-numeric entries are dropped, and the field is omitted when the
+answer carries no map. `normalizeProbabilities(value)` builds that map; the loop
+applies it again to any decision it audits.
+
 Thresholds and low-confidence handling:
 
 | signal                           | rule                                            | action                                                    |
@@ -253,7 +267,7 @@ The result carries `{ answers, latencyMs, usage, model, provider, attempts }`, w
 `latencyMs`, `error`, `skipped`). Keys resolve environment first then `~/.zshenv` and
 are never printed, logged, stored in a result or echoed in an attempt. The controller
 attaches `provider`, `model` and `attempts` to the decision when the transport result
-carries them, so routing and fallback are visible in trace decisions; a transport
+names them, so routing and fallback are visible in trace decisions; a transport
 error keeps the attempts list in `raw.attempts`. Venice serves the same typed
 question shape on the decisions endpoint for `jev-latest` (resolves to the current
 Jev), `jev-1-16-0` (1.16) and `clef-api` (Cloudflare's System One model).
@@ -496,6 +510,14 @@ would exceed `maxBytes` (default 4 MiB) renames the existing file to `.1` first.
 provider key, raw answer or environment value is written. The audit trail is opt-in: the
 replay harness passes none unless a caller injects one.
 
+A `decision` entry carries `provider` and `model` when the decision or a wrapped
+`decide()` result names them, and `probabilities` in the flat Desk shape above when
+the decision carries it; an unknown field is omitted, never written as null or
+`"undefined"`. Probabilities are not secret and follow the same redaction rules as
+the rest of the entry. The accepted `confirm` entry of a confirmed acting decision
+carries the same three fields, kept on the pending record internally when the
+question is asked and stripped from the public pending shape.
+
 A live sender adapter (later increment, after the owner grants Accessibility) will
 implement one function `sender(intent)`: read `intent.kind` and `intent.params`, fire
 the matching OS event, and return `{ ok: true, effect }` or `{ ok: false, reason }`. It
@@ -637,7 +659,9 @@ refused  (frame 2, outcome_not_act)
 
 A confirmation turn writes `decision` (confirm, with the confirm id), then on the
 confirmed step `confirm`, `execute` (or `refused`), then `verify` on the following
-frame. Typed text is redacted as in the executor section: `[text:<len>]` by default,
+frame. The `confirm` entry carries the `provider`, `model` and `probabilities` of the
+question whose proposal it executes; neither reaches the public pending object.
+Typed text is redacted as in the executor section: `[text:<len>]` by default,
 `[redacted]` for a password-like label; the decision entry's `proposed.text` follows
 the same rule.
 
@@ -1181,9 +1205,10 @@ Counting per entry:
 | `type: "verify"`   | `verified !== true`                                                 | `unverified` |
 
 `providers` and `models` are the sorted unique non-null strings on counted decision
-lines. The loop's own audit decision line carries no `provider` or `model` field, so
-both arrays stay empty for runs written by that shape until a line names them.
-`latestAt` is the maximum finite numeric `at` across counted entries (epoch ms
+lines. The loop writes `provider` and `model` on its decision lines whenever the
+decision or the decide result names them, so a routed run populates both arrays and
+a fixture or stub run that names no provider leaves `providers` empty while `models`
+still lists the model it ran with. `latestAt` is the maximum finite numeric `at` across counted entries (epoch ms
 from live runs or virtual trace ms from offline runs); `latestRunId` is the file id
 (its name without `.jsonl`) with the newest mtime. A missing directory yields
 `exists: false` with zeros, empty arrays and null `latestAt`/`latestRunId`. A line with

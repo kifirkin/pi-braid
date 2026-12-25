@@ -208,6 +208,24 @@ function round3(n) {
 }
 
 /**
+ * Choice probabilities in the shape the Desk audit page reads: a flat
+ * `{ [option]: number }` map, keys sorted, numbers rounded to 4 decimals.
+ * Non-numeric entries are dropped; an empty or non-object input answers null
+ * so the caller omits the field. Zero entries stay: the Desk filters them for
+ * display, and the full distribution stays in the audit trail.
+ */
+export function normalizeProbabilities(value) {
+  if (!isObject(value)) return null;
+  const out = {};
+  for (const key of Object.keys(value).sort()) {
+    const raw = value[key];
+    if (typeof raw !== "number" || !Number.isFinite(raw)) continue;
+    out[key] = Number(raw.toFixed(4));
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+/**
  * Live transport over the decision gateway. By default it delegates to the
  * routed decision client (agent-zero first, venice second) so the key stays
  * inside the routing closure and failover results carry provider and attempts.
@@ -288,7 +306,9 @@ export function createLiveTransport({
  *
  * Input: { goal, state, frameSeq }. Output (or resolved promise when the
  * transport is async): { action, target, text, key, reason, outcome, signals,
- * proposed?, question?, latencyMs?, questions?, raw? }.
+ * proposed?, question?, latencyMs?, provider?, model?, probabilities?,
+ * questions?, raw? }. `probabilities` is the action choice's probability map
+ * in the Desk shape when the answers carry one.
  */
 export function createJevController({
   transport,
@@ -345,6 +365,7 @@ export function createJevController({
     if (extras.frameSeq != null) decision.frameSeq = extras.frameSeq;
     if (extras.provider) decision.provider = String(extras.provider);
     if (extras.model) decision.model = String(extras.model);
+    if (extras.probabilities) decision.probabilities = extras.probabilities;
     if (extras.attempts) decision.attempts = extras.attempts;
     if (includeRaw) {
       if (extras.questions) decision.questions = extras.questions;
@@ -381,12 +402,18 @@ export function createJevController({
     const latencyMs = Number.isFinite(result?.latencyMs)
       ? result.latencyMs
       : null;
-    const routed =
-      isObject(result) &&
-      (typeof result.provider === "string" || Array.isArray(result.attempts));
-    const provider = routed ? result.provider : undefined;
-    const model = routed ? result.model : undefined;
-    const attempts = routed ? sanitizedAttempts(result.attempts) : undefined;
+    const provider =
+      isObject(result) && typeof result.provider === "string" && result.provider
+        ? result.provider
+        : undefined;
+    const model =
+      isObject(result) && typeof result.model === "string" && result.model
+        ? result.model
+        : undefined;
+    const attempts = isObject(result)
+      ? sanitizedAttempts(result.attempts)
+      : undefined;
+    let probabilities = null;
     const baseExtras = () => ({
       signals,
       latencyMs,
@@ -395,6 +422,7 @@ export function createJevController({
       raw,
       provider,
       model,
+      probabilities,
       attempts,
     });
     const emit = (partial) => makeDecision(partial, baseExtras());
@@ -438,6 +466,7 @@ export function createJevController({
 
     const action = choiceOf(answers.action);
     const target = choiceOf(answers.target);
+    probabilities = normalizeProbabilities(answers.action?.probabilities);
     const goalReached = noulOf(answers.goal_reached);
     const nextActionSafe = noulOf(answers.next_action_safe);
     signals.actionProb = round3(action.prob);
