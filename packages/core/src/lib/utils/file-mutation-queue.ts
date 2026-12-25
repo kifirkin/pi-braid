@@ -5,6 +5,12 @@
  * Solution: Per-file write queue with TTL-based deduplication and immediate
  * processing for single writes. Each write is performed atomically via
  * write-temp-then-rename so readers never observe a partially-written file.
+ *
+ * Error contract: a failed write (mkdir, temp write or rename) rejects the
+ * entry's promise with the underlying error, rejects every dedup waiter merged
+ * onto that entry, removes the temp file it created, and leaves the queue
+ * usable for the next write. flush()/flushAll() still resolve once the queue
+ * has drained; failures surface on the write promises, not the flush.
  */
 
 import { mkdir, writeFile, rename, unlink } from "node:fs/promises";
@@ -30,10 +36,15 @@ export interface FileMutationQueueOptions {
   maxQueueDepth?: number;
 }
 
+interface Waiter {
+  resolve: () => void;
+  reject: (error: unknown) => void;
+}
+
 interface QueueEntry {
   data: unknown;
   queuedAt: number;
-  resolve: () => void;
+  waiters: Waiter[];
 }
 
 export class FileMutationQueue {
@@ -48,7 +59,7 @@ export class FileMutationQueue {
     };
   }
 
-  /** Enqueue a write. Resolves when persisted. Concurrent writes to same path are serialized. */
+  /** Enqueue a write. Resolves when persisted, rejects when the write fails. Concurrent writes to same path are serialized. */
   async write(path: string, data: unknown): Promise<void> {
     // Check dedup: if same path queued within window, update data
     const existing = this.queues.get(path);
@@ -57,13 +68,9 @@ export class FileMutationQueue {
       if (Date.now() - last.queuedAt < this.options.dedupMs) {
         last.data = data;
         last.queuedAt = Date.now();
-        // Return promise that resolves when the last entry in queue is processed
-        const entryResolve = last.resolve;
-        return new Promise<void>((res) => {
-          last.resolve = () => {
-            entryResolve();
-            res();
-          };
+        // Share the pending entry's outcome: resolve or reject together.
+        return new Promise<void>((resolve, reject) => {
+          last.waiters.push({ resolve, reject });
         });
       }
     }
@@ -73,7 +80,7 @@ export class FileMutationQueue {
     // our entry -- this prevents a second processQueue from racing the first.
     if (!this.queues.has(path)) this.queues.set(path, []);
     const queue = this.queues.get(path)!;
-    const entry: QueueEntry = { data, queuedAt: Date.now(), resolve: () => {} };
+    const entry: QueueEntry = { data, queuedAt: Date.now(), waiters: [] };
     queue.push(entry);
 
     // Schedule processing: next microtask for single writes, or immediately when deep.
@@ -85,8 +92,8 @@ export class FileMutationQueue {
       this.processQueue(path);
     }
 
-    return new Promise<void>((res) => {
-      entry.resolve = res;
+    return new Promise<void>((resolve, reject) => {
+      entry.waiters.push({ resolve, reject });
     });
   }
 
@@ -113,6 +120,14 @@ export class FileMutationQueue {
     return (this.queues.get(path)?.length ?? 0) > 0 || this.processing.has(path);
   }
 
+  private settleEntry(entry: QueueEntry, error?: unknown): void {
+    if (error === undefined) {
+      for (const waiter of entry.waiters) waiter.resolve();
+      return;
+    }
+    for (const waiter of entry.waiters) waiter.reject(error);
+  }
+
   private async processQueue(path: string): Promise<void> {
     // Re-entry guard: a new write() call arriving while we're already
     // processing this path will (via the shared queue) be picked up by
@@ -133,6 +148,7 @@ export class FileMutationQueue {
     try {
       while (queue.length > 0) {
         const entry = queue.shift()!;
+        const tmpPath = `${path}${tempSuffix()}`;
         try {
           await mkdir(dirname(path), { recursive: true });
           // Atomic write: serialize to a uniquely-named temp file, then
@@ -140,28 +156,27 @@ export class FileMutationQueue {
           // (pre-rename) or the new one (post-rename) -- never a half-written
           // mix. This is defense-in-depth against any future race we miss
           // at the queue level (e.g., a process kill mid-write).
-          const tmpPath = `${path}${tempSuffix()}`;
           await writeFile(tmpPath, JSON.stringify(entry.data, null, 2), "utf-8");
           await rename(tmpPath, path);
-          entry.resolve();
+          this.settleEntry(entry);
         } catch (err) {
           _log.error(`FileMutationQueue: failed to write ${path}:`, err);
-          // Best-effort cleanup of any orphan temp file
+          // Best-effort cleanup of the temp file this entry created.
           try {
-            await unlink(`${path}${tempSuffix()}`);
+            await unlink(tmpPath);
           } catch {
             // ignore -- temp file may not exist if writeFile failed before creating it
           }
-          entry.resolve(); // Don't hang
+          // Report the failure to every waiter merged onto this entry; the
+          // queue keeps draining so later writes still run.
+          this.settleEntry(entry, err);
         }
       }
     } finally {
       this.processing.delete(path);
-      // Only remove the map entry if the queue is still empty. If a write
-      // raced in between the loop exit and this finally block (impossible
-      // today since JS is single-threaded and the finally has no awaits,
-      // but defensive against future refactors that introduce one), the
-      // entry stays and a future processQueue call will pick it up.
+      // Only remove the map entry if the queue is still empty. A write that
+      // arrives after the loop's last shift but before this finally sees the
+      // shared queue (or a fresh one) and is picked up by the next schedule.
       if (queue.length === 0) {
         this.queues.delete(path);
       }

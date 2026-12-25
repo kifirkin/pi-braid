@@ -17,7 +17,12 @@ import {
   readProductionWriteClass,
   readProductionWrites,
 } from "./worker-production-writes.js";
-import { locateWorker, writeRegistryAt } from "./worker-store.js";
+import {
+  loadRegistryFile,
+  locateWorker,
+  withRegistryLock,
+  writeRegistryAtUnlocked,
+} from "./worker-store.js";
 import { GATE_ROW_EXPECTATIONS } from "./worker-types.js";
 import type {
   GateRowExpectation,
@@ -147,99 +152,103 @@ export function closeWorker(
   const parsed = parseWorkerOutcome(outcome);
   const located = locateWorker(workerId, cwd);
   if (!located) return null;
-  const entry = located.registry.workers[workerId];
-  if (entry.closedAt) return entry;
+  return withRegistryLock(located.file, () => {
+    const registry = loadRegistryFile(located.file);
+    const entry = registry.workers[workerId];
+    if (!entry) return null;
+    if (entry.closedAt) return entry;
 
-  const closer = caller ?? { session: null, workerRole: false };
-  // An unattributed close is refused before anything else: the row is the
-  // artifact a later reader trusts, and a terminal row with no closer is the
-  // state this rule exists to end.
-  if (closer.unattributed && !closer.session && !closer.workerRole) {
-    throw new Error(
-      `closeWorker: the close of worker ${workerId} is unattributed. The caller's session context ` +
-        "carries a session manager but no session identity and no role marker, so the row would " +
-        "record a terminal outcome no session can be asked about. Run the close from the seat's session.",
-    );
-  }
-  const kind = resolveCloserKind(entry, closer);
-  if (kind === "worker" && !closer.forced) {
-    throw new Error(
-      `closeWorker: worker ${workerId} may not close its own row - ${
-        closer.workerRole
-          ? "the caller runs with the worker role marker"
-          : `the caller session is the row's worker session (${closer.session})`
-      }. A worker signals completion by ending its turn with a result block; the seat checks the ` +
-        "result, re-runs the gates and closes the row with orchestrate action=close-worker.",
-    );
-  }
+    const closer = caller ?? { session: null, workerRole: false };
+    // An unattributed close is refused before anything else: the row is the
+    // artifact a later reader trusts, and a terminal row with no closer is the
+    // state this rule exists to end.
+    if (closer.unattributed && !closer.session && !closer.workerRole) {
+      throw new Error(
+        `closeWorker: the close of worker ${workerId} is unattributed. The caller's session context ` +
+          "carries a session manager but no session identity and no role marker, so the row would " +
+          "record a terminal outcome no session can be asked about. Run the close from the seat's session.",
+      );
+    }
+    const kind = resolveCloserKind(entry, closer);
+    if (kind === "worker" && !closer.forced) {
+      throw new Error(
+        `closeWorker: worker ${workerId} may not close its own row - ${
+          closer.workerRole
+            ? "the caller runs with the worker role marker"
+            : `the caller session is the row's worker session (${closer.session})`
+        }. A worker signals completion by ending its turn with a result block; the seat checks the ` +
+          "result, re-runs the gates and closes the row with orchestrate action=close-worker.",
+      );
+    }
 
-  assertGateEvidence(workerId, parsed, gates);
+    assertGateEvidence(workerId, parsed, gates);
 
-  const wellFormedness = getCloseGateWellFormedness();
-  if (wellFormedness.mode !== "off" && gates && gates.length > 0) {
-    for (let i = 0; i < gates.length; i++) {
-      // The row's own directory, not the seat's: a worker's `./binary` is valid
-      // in the worktree it ran in, and resolving it anywhere else refuses a
-      // command that ran exactly as written.
-      const violation = findGateRowViolation(gates[i].cmd, gates[i].exit, parsed, {
-        expect: gates[i].expect,
-        cwd: entry.cwd,
-      });
-      if (!violation) continue;
-      logCloseGateRefusal({
-        at: new Date().toISOString(),
-        workerId,
-        row: i,
-        predicate: violation.predicate,
-        cmd: gates[i].cmd,
-        mode: wellFormedness.mode,
-        outcome: parsed,
-        detail: violation.detail,
-      });
-      if (wellFormedness.mode === "enforce") {
-        throw new Error(
-          `closeWorker: gates[${i}] fails predicate (${violation.predicate}): ${violation.detail}; ` +
-            `cmd: ${gates[i].cmd} (worker ${workerId}, outcome ${parsed})`,
-        );
+    const wellFormedness = getCloseGateWellFormedness();
+    if (wellFormedness.mode !== "off" && gates && gates.length > 0) {
+      for (let i = 0; i < gates.length; i++) {
+        // The row's own directory, not the seat's: a worker's `./binary` is valid
+        // in the worktree it ran in, and resolving it anywhere else refuses a
+        // command that ran exactly as written.
+        const violation = findGateRowViolation(gates[i].cmd, gates[i].exit, parsed, {
+          expect: gates[i].expect,
+          cwd: entry.cwd,
+        });
+        if (!violation) continue;
+        logCloseGateRefusal({
+          at: new Date().toISOString(),
+          workerId,
+          row: i,
+          predicate: violation.predicate,
+          cmd: gates[i].cmd,
+          mode: wellFormedness.mode,
+          outcome: parsed,
+          detail: violation.detail,
+        });
+        if (wellFormedness.mode === "enforce") {
+          throw new Error(
+            `closeWorker: gates[${i}] fails predicate (${violation.predicate}): ${violation.detail}; ` +
+              `cmd: ${gates[i].cmd} (worker ${workerId}, outcome ${parsed})`,
+          );
+        }
       }
     }
-  }
 
-  // A recorded production write must carry its preflight evidence. The class
-  // table is the seat's data, and an absent one reads as empty (fail-open), so
-  // this refuses only what the seat has declared a write without its pieces.
-  const productionRefusal = productionWriteRefusalDetail(
-    readProductionWrites(gates, readProductionWriteClass()),
-  );
-  if (productionRefusal) {
-    throw new Error(`closeWorker: ${productionRefusal} (worker ${workerId}, outcome ${parsed})`);
-  }
-
-  releaseLock(workerId, located.key);
-
-  const nowIso = new Date().toISOString();
-  entry.status = parsed;
-  entry.closedAt = nowIso;
-  entry.closedBy = {
-    kind,
-    session: closer.session,
-    at: nowIso,
-    ...(kind === "worker" && closer.forced ? { forced: true as const } : {}),
-  };
-  entry.lastSeenAt = nowIso;
-  if (parsed === "completed" && !entry.resultAt) entry.resultAt = nowIso;
-  if (gates && gates.length > 0) {
-    for (const gate of gates) {
-      entry.gates.push({
-        cmd: gate.cmd,
-        exit: gate.exit,
-        at: nowIso,
-        ...(gate.stamp === undefined ? {} : { stamp: gate.stamp }),
-        ...(gate.expect === undefined ? {} : { expect: gate.expect }),
-      });
+    // A recorded production write must carry its preflight evidence. The class
+    // table is the seat's data, and an absent one reads as empty (fail-open), so
+    // this refuses only what the seat has declared a write without its pieces.
+    const productionRefusal = productionWriteRefusalDetail(
+      readProductionWrites(gates, readProductionWriteClass()),
+    );
+    if (productionRefusal) {
+      throw new Error(`closeWorker: ${productionRefusal} (worker ${workerId}, outcome ${parsed})`);
     }
-  }
 
-  writeRegistryAt(located.registry, located.file);
-  return entry;
+    releaseLock(workerId, located.key);
+
+    const nowIso = new Date().toISOString();
+    entry.status = parsed;
+    entry.closedAt = nowIso;
+    entry.closedBy = {
+      kind,
+      session: closer.session,
+      at: nowIso,
+      ...(kind === "worker" && closer.forced ? { forced: true as const } : {}),
+    };
+    entry.lastSeenAt = nowIso;
+    if (parsed === "completed" && !entry.resultAt) entry.resultAt = nowIso;
+    if (gates && gates.length > 0) {
+      for (const gate of gates) {
+        entry.gates.push({
+          cmd: gate.cmd,
+          exit: gate.exit,
+          at: nowIso,
+          ...(gate.stamp === undefined ? {} : { stamp: gate.stamp }),
+          ...(gate.expect === undefined ? {} : { expect: gate.expect }),
+        });
+      }
+    }
+
+    writeRegistryAtUnlocked(registry, located.file);
+    return entry;
+  });
 }

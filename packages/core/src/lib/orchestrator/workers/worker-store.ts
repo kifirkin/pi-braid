@@ -25,6 +25,7 @@ import {
   resolveProjectKey,
 } from "../../config/braid-paths.js";
 import { createLogger } from "../../core/logger.js";
+import { withOwnerLockSync } from "../../utils/owner-lock.js";
 import type {
   WorkerCheckpoint,
   WorkerClosedBy,
@@ -34,6 +35,35 @@ import type {
 import { normalizeDependsOn, WORKER_REGISTRY_VERSION } from "./worker-vocabulary.js";
 
 const log = createLogger("orchestrator:workers");
+
+const REGISTRY_MUTEX_TIMEOUT_MS = 10_000;
+const REGISTRY_MUTEX_STALE_MS = 10_000;
+
+// ── Registry mutation lock ─────────────────────────────────────────────────
+
+/** Sidecar mutex guarding read-modify-write cycles on one registry file. */
+export function registryMutexPath(file: string): string {
+  return `${file}.mutex`;
+}
+
+/** Run `fn` under the cross-process mutation lock for one registry file. */
+export function withRegistryLock<T>(file: string, fn: () => T): T {
+  return withOwnerLockSync(registryMutexPath(file), fn, {
+    timeoutMs: REGISTRY_MUTEX_TIMEOUT_MS,
+    staleMs: REGISTRY_MUTEX_STALE_MS,
+    label: "registry mutation",
+  });
+}
+
+/** Lock several registry files in path order so nested holders cannot deadlock. */
+export function withRegistryLocks<T>(files: readonly string[], fn: () => T): T {
+  const unique = [...new Set(files)].sort();
+  const run = (index: number): T => {
+    if (index >= unique.length) return fn();
+    return withRegistryLock(unique[index], () => run(index + 1));
+  };
+  return run(0);
+}
 
 // ── Registry I/O ───────────────────────────────────────────────────────────
 
@@ -182,9 +212,11 @@ export function readWorkers(cwd?: string): WorkerRegistry {
 /**
  * Persist a registry file atomically: temp file in the same directory, then
  * rename. Writes fail loudly (unlike lock writes) — a registry that
- * silently drops admissions is worse than a visible error.
+ * silently drops admissions is worse than a visible error. Callers that
+ * already hold the mutation lock use this unlocked form inside one critical
+ * section.
  */
-export function writeRegistryAt(registry: WorkerRegistry, file: string): void {
+export function writeRegistryAtUnlocked(registry: WorkerRegistry, file: string): void {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   try {
@@ -194,6 +226,15 @@ export function writeRegistryAt(registry: WorkerRegistry, file: string): void {
   } finally {
     if (existsSync(tmp)) rmSync(tmp, { force: true });
   }
+}
+
+/**
+ * Persist a registry file atomically under the registry mutation lock. Direct
+ * callers that replace a whole registry take the lock here; read-modify-write
+ * paths hold `withRegistryLock` around the read and call the unlocked write.
+ */
+export function writeRegistryAt(registry: WorkerRegistry, file: string): void {
+  withRegistryLock(file, () => writeRegistryAtUnlocked(registry, file));
 }
 
 /** Persist the registry for a project cwd (defaults to process.cwd()). */

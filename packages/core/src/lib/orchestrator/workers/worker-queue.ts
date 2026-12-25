@@ -4,7 +4,12 @@
  * reads for satisfaction.
  */
 
-import { locateWorker, writeRegistryAt } from "./worker-store.js";
+import {
+  loadRegistryFile,
+  locateWorker,
+  withRegistryLock,
+  writeRegistryAtUnlocked,
+} from "./worker-store.js";
 import type {
   DependencyRefusal,
   WorkerEntry,
@@ -136,11 +141,14 @@ export function appendAdmissionRefusal(entry: WorkerEntry, requestId: string): v
 export function recordAdmissionRefusal(workerId: string, requestId: string, cwd?: string): boolean {
   const located = locateWorker(workerId, cwd);
   if (!located) return false;
-  const entry = located.registry.workers[workerId];
-  if (entry.closedAt) return false;
-  appendAdmissionRefusal(entry, requestId);
-  writeRegistryAt(located.registry, located.file);
-  return true;
+  return withRegistryLock(located.file, () => {
+    const registry = loadRegistryFile(located.file);
+    const entry = registry.workers[workerId];
+    if (!entry || entry.closedAt) return false;
+    appendAdmissionRefusal(entry, requestId);
+    writeRegistryAtUnlocked(registry, located.file);
+    return true;
+  });
 }
 
 // ── Queue facts: priority and dependencies ─────────────────────────────────

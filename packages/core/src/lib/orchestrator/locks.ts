@@ -8,12 +8,26 @@
  *
  * Lock file location: ~/.pi/agent/braid/projects/<sanitized-cwd>/locks.json
  * (per-CWD, shared across all agents working on the same project)
+ *
+ * Every read-modify-write cycle runs under an owner-token mutation lock
+ * beside the registry (`locks.json.mutex`), and the registry itself is
+ * written via temp file plus rename, so two processes acquiring or releasing
+ * locks against the same project never lose each other's rows.
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 import { getLockFilePath } from "../config/braid-paths.js";
 import { createLogger } from "../core/logger.js";
+import { withOwnerLockSync } from "../utils/owner-lock.js";
 
 const log = createLogger("orchestrator:locks");
 
@@ -39,11 +53,26 @@ export interface Conflict {
 // ── Constants ──────────────────────────────────────────────────────────────
 
 const LOCK_VERSION = 1;
+const REGISTRY_MUTEX_TIMEOUT_MS = 10_000;
+const REGISTRY_MUTEX_STALE_MS = 10_000;
 
 // ── Internal helpers ───────────────────────────────────────────────────────
 
 function lockFilePath(cwd?: string): string {
   return getLockFilePath(cwd ?? process.cwd());
+}
+
+function registryMutexPath(file: string): string {
+  return `${file}.mutex`;
+}
+
+/** Run a registry read-modify-write under the cross-process mutation lock. */
+function withRegistryMutation<T>(file: string, fn: () => T): T {
+  return withOwnerLockSync(registryMutexPath(file), fn, {
+    timeoutMs: REGISTRY_MUTEX_TIMEOUT_MS,
+    staleMs: REGISTRY_MUTEX_STALE_MS,
+    label: "lock registry mutation",
+  });
 }
 
 /** Warned once per process about a lock registry that cannot be read or
@@ -72,13 +101,29 @@ function loadRegistry(cwd?: string): LockRegistry {
   }
 }
 
-/** Persist the registry. Returns false when the write was refused, so a
- *  caller that claims a lock can refuse the claim instead of lying. */
+/** Persist the registry atomically (temp file plus rename). Returns false
+ *  when the write was refused, so a caller that claims a lock can refuse the
+ *  claim instead of lying. */
 function saveRegistry(registry: LockRegistry, cwd?: string): boolean {
   try {
     const file = lockFilePath(cwd);
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, JSON.stringify(registry, null, 2), "utf-8");
+    const tmp = `${file}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+    try {
+      writeFileSync(tmp, JSON.stringify(registry, null, 2), {
+        encoding: "utf-8",
+        mode: 0o600,
+      });
+      renameSync(tmp, file);
+    } finally {
+      if (existsSync(tmp)) {
+        try {
+          unlinkSync(tmp);
+        } catch {
+          // Already renamed.
+        }
+      }
+    }
     return true;
   } catch (err) {
     reportRegistryRefusal("write", err);
@@ -100,34 +145,49 @@ export function acquireLock(
   branch: string,
   cwd?: string,
 ): boolean {
-  const registry = loadRegistry(cwd);
+  try {
+    const registryFile = lockFilePath(cwd);
+    return withRegistryMutation(registryFile, () => {
+      const registry = loadRegistry(cwd);
 
-  for (const file of files) {
-    const existing = registry.locks[file];
-    if (existing && existing.workerId !== workerId) {
-      return false; // Conflict: already locked by another worker
-    }
+      for (const file of files) {
+        const existing = registry.locks[file];
+        if (existing && existing.workerId !== workerId) {
+          return false; // Conflict: already locked by another worker
+        }
+      }
+
+      const now = Date.now();
+      for (const file of files) {
+        registry.locks[file] = { workerId, branch, acquiredAt: now };
+      }
+
+      return saveRegistry(registry, cwd);
+    });
+  } catch (err) {
+    reportRegistryRefusal("acquire", err);
+    return false;
   }
-
-  const now = Date.now();
-  for (const file of files) {
-    registry.locks[file] = { workerId, branch, acquiredAt: now };
-  }
-
-  return saveRegistry(registry, cwd);
 }
 
 /**
  * Release all locks held by a worker.
  */
 export function releaseLock(workerId: string, cwd?: string): void {
-  const registry = loadRegistry(cwd);
-  for (const [file, entry] of Object.entries(registry.locks)) {
-    if (entry.workerId === workerId) {
-      delete registry.locks[file];
-    }
+  try {
+    const registryFile = lockFilePath(cwd);
+    withRegistryMutation(registryFile, () => {
+      const registry = loadRegistry(cwd);
+      for (const [file, entry] of Object.entries(registry.locks)) {
+        if (entry.workerId === workerId) {
+          delete registry.locks[file];
+        }
+      }
+      saveRegistry(registry, cwd);
+    });
+  } catch (err) {
+    reportRegistryRefusal("release", err);
   }
-  saveRegistry(registry, cwd);
 }
 
 /**

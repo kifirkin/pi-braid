@@ -8,63 +8,58 @@
  * (both read the same baseline, both rename, the last rename wins). The lock
  * closes that window.
  *
- * Mechanism: an exclusive-create lock file (`open(path, "wx")`). It works
- * across processes AND across interleaved async calls within one process.
- * Contenders poll; a lock older than LOCK_STALE_MS is stolen (its holder may
- * have crashed between create and release). Timeout raises so a wedged lock
- * never hangs a memory write forever; callers degrade to their existing
- * error paths.
+ * Mechanism: the shared owner-token lock in `lib/utils/owner-lock.ts`
+ * (exclusive-create lock file carrying token, pid, hostname and heartbeat).
+ * It works across processes AND across interleaved async calls within one
+ * process. Contenders poll; the holder's heartbeat keeps a long write from
+ * looking stale, and a stale lock is recovered only after its holder is gone
+ * on this host (or the hard ceiling) through an atomic rename steal. Release
+ * unlinks only while the file still carries the holder's own token. Timeout
+ * raises so a wedged lock never hangs a memory write forever; callers degrade
+ * to their existing error paths.
  */
 
-import { open, stat, unlink, mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
-import type { FileHandle } from "node:fs/promises";
+import {
+  OwnerLockTimeoutError,
+  withOwnerLock,
+  type OwnerLockOptions,
+} from "../utils/owner-lock.js";
 
 const LOCK_RETRY_MS = 25;
 const LOCK_TIMEOUT_MS = 5_000;
 const LOCK_STALE_MS = 10_000;
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function lockIsStale(lockPath: string): Promise<boolean> {
-  try {
-    const st = await stat(lockPath);
-    return Date.now() - st.mtimeMs > LOCK_STALE_MS;
-  } catch {
-    return false;
-  }
+export interface StoreLockOptions {
+  timeoutMs?: number;
+  staleMs?: number;
+  ceilingMs?: number;
+  heartbeatMs?: number;
+  pollMs?: number;
 }
 
 /**
  * Run `fn` while holding the exclusive lock at `lockPath`.
  * Throws on timeout; the caller decides how to degrade.
  */
-export async function withStoreLock<T>(lockPath: string, fn: () => Promise<T>): Promise<T> {
-  await mkdir(dirname(lockPath), { recursive: true });
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  let handle: FileHandle;
-  for (;;) {
-    try {
-      handle = await open(lockPath, "wx");
-      break;
-    } catch (err) {
-      if ((err as { code?: string }).code !== "EEXIST") throw err;
-      if (await lockIsStale(lockPath)) {
-        await unlink(lockPath).catch(() => {});
-        continue;
-      }
-      if (Date.now() > deadline) {
-        throw new Error(`memory store lock timeout: ${lockPath}`, { cause: err });
-      }
-      await sleep(LOCK_RETRY_MS);
-    }
-  }
+export async function withStoreLock<T>(
+  lockPath: string,
+  fn: () => Promise<T>,
+  options: StoreLockOptions = {},
+): Promise<T> {
+  const lockOptions: OwnerLockOptions = {
+    timeoutMs: options.timeoutMs ?? LOCK_TIMEOUT_MS,
+    pollMs: options.pollMs ?? LOCK_RETRY_MS,
+    staleMs: options.staleMs ?? LOCK_STALE_MS,
+    ceilingMs: options.ceilingMs,
+    heartbeatMs: options.heartbeatMs,
+    label: "memory store lock",
+  };
   try {
-    return await fn();
-  } finally {
-    await handle.close().catch(() => {});
-    await unlink(lockPath).catch(() => {});
+    return await withOwnerLock(lockPath, fn, lockOptions);
+  } catch (err) {
+    if (err instanceof OwnerLockTimeoutError) {
+      throw new Error(`memory store lock timeout: ${lockPath}`, { cause: err });
+    }
+    throw err;
   }
 }
