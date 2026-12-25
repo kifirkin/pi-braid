@@ -55,6 +55,10 @@ function withTempDir(fn) {
 
 let swiftReady;
 function requireSwift(t) {
+  if (process.platform !== "darwin") {
+    t.skip("macOS-only Swift helpers; skipped on " + process.platform);
+    return false;
+  }
   if (swiftReady === undefined) {
     const probe = spawnSync("swiftc", ["--version"], { encoding: "utf8" });
     swiftReady = !probe.error && probe.status === 0;

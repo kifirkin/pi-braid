@@ -190,6 +190,10 @@ function spawnCount(spawnLog) {
 
 let cachedRealBinary;
 function realBinaryOrSkip(t) {
+  if (process.platform !== "darwin") {
+    t.skip("macOS-only OCR helper; skipped on " + process.platform);
+    return null;
+  }
   if (cachedRealBinary === undefined) {
     const probe = spawnSync("swiftc", ["--version"], { encoding: "utf8" });
     if (probe.error || probe.status !== 0) cachedRealBinary = null;

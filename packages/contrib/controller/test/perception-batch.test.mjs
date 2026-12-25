@@ -33,6 +33,10 @@ const NAMES = Object.keys(MANIFEST).sort();
 
 let binaryState;
 function ocrBinaryOrSkip(t) {
+  if (process.platform !== "darwin") {
+    t.skip("macOS-only OCR helper; skipped on " + process.platform);
+    return null;
+  }
   if (binaryState === undefined) {
     const probe = spawnSync("swiftc", ["--version"], { encoding: "utf8" });
     if (probe.error || probe.status !== 0) {
