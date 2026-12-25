@@ -142,7 +142,7 @@ test("a live voice client pid is verified and terminated with SIGTERM", () => {
       pidFile: f.pidFile,
       alive: () => true,
       readCmdline: () =>
-        `node /Users/x/pi-braid/packages/contrib/voice/${CLIENT_BASENAME} --flag`,
+        `node /tmp/x/pi-braid/packages/contrib/voice/${CLIENT_BASENAME} --flag`,
       signal: (...args) => signals.push(args),
       log: f.log,
     });
