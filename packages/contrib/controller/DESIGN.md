@@ -350,7 +350,7 @@ General action-space resolution:
   explicit frame/image size, then the union of element bounds, then `1440x900`
   (`resolveScreenSize`). Missing or out-of-range cells escalate `point_missing`.
 - `key`: `composeChord(answers)` combines the modifier and key answers into a chord
-  accepted by `input.swift`'s `parseChord` (modifiers `cmd`/`shift`/`ctrl`/`alt`,
+  accepted by `input.swift`'s `parseChord` <!-- doc-ref-exempt: Swift helper in adapters/input.swift, not a JS identifier --> (modifiers `cmd`/`shift`/`ctrl`/`alt`,
   one key token from its `keyCodes` table). The decision carries both `key` and
   `chord`; the proposal and confirmed decision carry `key`. A missing, `none` or
   invalid key/modifier escalates `key_missing`.
