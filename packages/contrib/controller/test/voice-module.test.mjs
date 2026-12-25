@@ -2180,3 +2180,14 @@ test("tamper controls: dropping the steer call or the mailbox write reddens the 
     await driver.shutdown("done");
   }
 });
+
+test("driver: tick heartbeat keeps voice-status.json updatedAt fresh while idle", async (t) => {
+  const h = startDriver(t, { driver: { statusHeartbeatMs: 20 } });
+  const before = h.readStatus().updatedAt;
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  const after = h.readStatus().updatedAt;
+  assert.notEqual(after, before, "idle heartbeat refreshes updatedAt");
+  await h.driver.shutdown("test_done");
+  const written = JSON.parse(readFileSync(h.statusFile, "utf8"));
+  assert.equal(written.running, false, "status write is gated after shutdown");
+});

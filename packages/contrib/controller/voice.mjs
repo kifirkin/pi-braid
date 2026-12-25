@@ -52,6 +52,7 @@ const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 export const VOICE_STATUS_FILE = "voice-status.json";
 export const VOICE_DRIVER_LOG = "voice-driver.log";
 export const DEFAULT_POLL_MS = 250;
+export const STATUS_HEARTBEAT_MS = 2000;
 export const STATUS_TEXT_MAX = 200;
 export const DEFAULT_SETTLE_TIMEOUT_MS = 15000;
 export const DEFAULT_CHILD_STOP_TIMEOUT_MS = 1500;
@@ -1056,6 +1057,7 @@ export function createVoiceDriver({
   sessionDeps = null,
   now = Date.now,
   pollMs = DEFAULT_POLL_MS,
+  statusHeartbeatMs = STATUS_HEARTBEAT_MS,
   maxSteps = null,
   keep = true,
   pid = process.pid,
@@ -1149,6 +1151,7 @@ export function createVoiceDriver({
     resolveDone = resolveP;
   });
   let tickTimer = null;
+  let lastStatusWriteAt = Date.now();
   let lines = null;
   let parentLines = null;
   let shutdownPromise = null;
@@ -1162,6 +1165,7 @@ export function createVoiceDriver({
     status.updatedAt = new Date(now()).toISOString();
     try {
       writeVoiceStatus(stateDir, status);
+      lastStatusWriteAt = Date.now();
     } catch (err) {
       emitLog("voice_status_error", {
         error: clipText(String(err?.message ?? err)),
@@ -1336,9 +1340,17 @@ export function createVoiceDriver({
     }
   }
 
+  const statusHeartbeat =
+    typeof statusHeartbeatMs === "number" && statusHeartbeatMs > 0
+      ? statusHeartbeatMs
+      : STATUS_HEARTBEAT_MS;
   function tick() {
     refreshSteps();
     checkMailbox();
+    if (!shuttingDown && Date.now() - lastStatusWriteAt >= statusHeartbeat) {
+      writeStatus();
+      lastStatusWriteAt = Date.now();
+    }
   }
 
   async function abortAndSettle(session, { close = false } = {}) {
