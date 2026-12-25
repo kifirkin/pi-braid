@@ -988,6 +988,10 @@ function perceiveLiveSync({
   const title = windowTitle || dumped.windowTitle || "";
   const axNodes = dumped.nodes;
   const screenshot = { path: image.path, sha256: image.sha256 };
+  const screen =
+    dumped.width > 0 && dumped.height > 0
+      ? { width: dumped.width, height: dumped.height }
+      : { width: image.width, height: image.height };
 
   let state;
   let ocrMs = 0;
@@ -999,6 +1003,7 @@ function perceiveLiveSync({
       windowTitle: title,
       width: image.width,
       height: image.height,
+      screen,
       axNodes,
       screenshot,
       caps,
@@ -1016,6 +1021,7 @@ function perceiveLiveSync({
       windowTitle: title,
       width: image.width,
       height: image.height,
+      screen,
       ocrLines: [],
       axNodes,
       screenshot,
@@ -1061,6 +1067,10 @@ async function perceiveLiveViaRunner({
   const title = windowTitle || dumped.windowTitle || "";
   const axNodes = dumped.nodes;
   const screenshot = { path: image.path, sha256: image.sha256 };
+  const screen =
+    dumped.width > 0 && dumped.height > 0
+      ? { width: dumped.width, height: dumped.height }
+      : { width: image.width, height: image.height };
 
   let state;
   let ocrMs = 0;
@@ -1088,6 +1098,7 @@ async function perceiveLiveViaRunner({
       windowTitle: title,
       width: item.width ?? image.width,
       height: item.height ?? image.height,
+      screen,
       ocrLines: item.lines ?? [],
       axNodes,
       screenshot,
@@ -1101,6 +1112,7 @@ async function perceiveLiveViaRunner({
       windowTitle: title,
       width: image.width,
       height: image.height,
+      screen,
       ocrLines: [],
       axNodes,
       screenshot,

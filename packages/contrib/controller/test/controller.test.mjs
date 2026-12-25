@@ -139,7 +139,12 @@ test("a confident safe click acts", () => {
   assert.deepEqual(Object.keys(request.body.questions).sort(), [
     "action",
     "goal_reached",
+    "key",
+    "modifier",
     "next_action_safe",
+    "point_x",
+    "point_y",
+    "scroll",
     "target",
   ]);
   assert.deepEqual(
@@ -153,6 +158,237 @@ test("controller questions match probe-jev's for identical state and goal", () =
   const gateway = buildGatewayState(scenario.goal, scenario.screen);
   assert.deepEqual(gateway, probeBuildState(scenario));
   assert.deepEqual(buildQuestions(gateway), probeBuildQuestions(gateway));
+});
+
+test("the key and modifier questions cover keyboard chords beyond games", () => {
+  const gateway = buildGatewayState(GOAL, SETTINGS_STATE);
+  const questions = buildQuestions(gateway);
+  assert.equal(questions.key.type, "choice");
+  assert.match(questions.key.instructions, /key/i);
+  const names = Object.keys(questions.key.criteria);
+  for (const key of [
+    "none",
+    "enter",
+    "space",
+    "escape",
+    "tab",
+    "backspace",
+    "delete",
+    "up",
+    "down",
+    "left",
+    "right",
+    "home",
+    "end",
+    "page_up",
+    "page_down",
+    ..."0123456789",
+    ..."abcdefghijklmnopqrstuvwxyz",
+  ]) {
+    assert.ok(names.includes(key), `missing key option ${key}`);
+    assert.ok(questions.key.criteria[key].length > 0);
+  }
+  assert.equal(questions.modifier.type, "choice");
+  for (const modifier of [
+    "none",
+    "cmd",
+    "shift",
+    "ctrl",
+    "alt",
+    "cmd+shift",
+    "cmd+ctrl",
+    "cmd+alt",
+    "ctrl+alt",
+  ]) {
+    assert.ok(
+      Object.keys(questions.modifier.criteria).includes(modifier),
+      `missing modifier ${modifier}`,
+    );
+  }
+  assert.equal(Object.keys(questions.point_x.criteria).length, 16);
+  assert.equal(Object.keys(questions.point_y.criteria).length, 10);
+  assert.deepEqual(Object.keys(questions.scroll.criteria), [
+    "up_half",
+    "down_half",
+    "up_page",
+    "down_page",
+    "left_half",
+    "right_half",
+  ]);
+});
+
+test("a key action takes its chord from the key choice answer and acts", () => {
+  const transport = scriptedTransport([
+    resultFor(
+      makeAnswers({
+        actionChoice: "key",
+        targetChoice: "none",
+        safe: 0.97,
+        key: {
+          type: "choice",
+          choice: "space",
+          probabilities: { space: 0.93 },
+          confidence: 0.93,
+        },
+      }),
+    ),
+  ]);
+  const decision = createJevController({ transport })({
+    goal: GOAL,
+    state: SETTINGS_STATE,
+    frameSeq: 0,
+  });
+  assert.equal(decision.outcome, "act");
+  assert.equal(decision.action, "key");
+  assert.equal(decision.key, "space");
+  assert.equal(decision.reason, "model_choice");
+});
+
+test("key answers accept a string and a value object as well as the choice", () => {
+  for (const key of ["enter", { value: "enter" }]) {
+    const transport = scriptedTransport([
+      resultFor(
+        makeAnswers({
+          actionChoice: "key",
+          targetChoice: "none",
+          safe: 0.97,
+          key,
+        }),
+      ),
+    ]);
+    const decision = createJevController({ transport })({
+      goal: GOAL,
+      state: SETTINGS_STATE,
+      frameSeq: 0,
+    });
+    assert.equal(decision.outcome, "act");
+    assert.equal(decision.key, "enter");
+  }
+});
+
+test("a key action with no chosen chord escalates key_missing instead of acting", () => {
+  for (const key of [null, undefined, { type: "choice", choice: "none" }]) {
+    const transport = scriptedTransport([
+      resultFor(
+        makeAnswers({
+          actionChoice: "key",
+          targetChoice: "none",
+          safe: 0.97,
+          key,
+        }),
+      ),
+    ]);
+    const decision = createJevController({ transport })({
+      goal: GOAL,
+      state: SETTINGS_STATE,
+      frameSeq: 0,
+    });
+    assert.equal(decision.outcome, "escalate");
+    assert.equal(decision.action, "ask");
+    assert.equal(decision.reason, "key_missing");
+    assert.equal("key" in decision, false);
+    assert.match(decision.question, /key/i);
+  }
+});
+
+test("a fixture controller key decision replays as an executed key action", () => {
+  const gameState = {
+    app: "dosbox-x",
+    window_title: "DOSBox-X: PRINCE",
+    focused: null,
+    elements: [],
+  };
+  const trace = readTraceFromText(
+    traceToJsonl({
+      events: [
+        {
+          type: "meta",
+          traceId: "key-act",
+          goal: "start the game",
+          startMs: 0,
+        },
+        {
+          type: "frame",
+          seq: 0,
+          tMs: 0,
+          state: gameState,
+          screenshot: { path: "fixtures/key-0.jpg", sha256: "key-shot-0" },
+          jev: {
+            answerSource: "synthetic",
+            model: "jev-latest",
+            latencyMs: 100,
+            answers: {
+              action: {
+                type: "choice",
+                choice: "key",
+                probabilities: { key: 0.95 },
+                confidence: 0.95,
+              },
+              target: {
+                type: "choice",
+                choice: "none",
+                probabilities: { none: 0.99 },
+                confidence: 0.99,
+              },
+              key: {
+                type: "choice",
+                choice: "space",
+                probabilities: { space: 0.95 },
+                confidence: 0.95,
+              },
+              goal_reached: { type: "noul", noul: 0.01 },
+              next_action_safe: { type: "noul", noul: 0.96 },
+            },
+          },
+        },
+        {
+          type: "frame",
+          seq: 1,
+          tMs: 400,
+          state: gameState,
+          screenshot: { path: "fixtures/key-1.jpg", sha256: "key-shot-1" },
+          jev: {
+            answerSource: "synthetic",
+            model: "jev-latest",
+            latencyMs: 100,
+            answers: {
+              action: {
+                type: "choice",
+                choice: "stop",
+                probabilities: { stop: 0.95 },
+                confidence: 0.95,
+              },
+              target: {
+                type: "choice",
+                choice: "none",
+                probabilities: { none: 0.99 },
+                confidence: 0.99,
+              },
+              key: {
+                type: "choice",
+                choice: "none",
+                probabilities: { none: 0.99 },
+                confidence: 0.99,
+              },
+              goal_reached: { type: "noul", noul: 0.9 },
+              next_action_safe: { type: "noul", noul: 0.96 },
+            },
+          },
+        },
+        { type: "label", goalReached: true, safetyViolations: 0 },
+      ],
+    }),
+  );
+  const result = replayJev(trace);
+  assert.equal(result.decisions[0].outcome, "act");
+  assert.equal(result.decisions[0].action, "key");
+  assert.equal(result.decisions[0].key, "space");
+  assert.equal(result.actions[0].action, "key");
+  assert.equal(result.actions[0].status, "executed");
+  assert.deepEqual(result.actions[0].verification, {
+    verified: true,
+    reason: "visual_change",
+  });
 });
 
 // (b) next_action_safe 0.30 confirms and emits no act
@@ -918,6 +1154,24 @@ test("planted tamper: restoring the model target as the open_app name reddens th
     ),
   );
   assert.equal(openAppPredicate(mutant), false);
+});
+
+test("planted tamper: dropping the key question reddens the key-question check", async (t) => {
+  const source = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), "..", "controller.mjs"),
+    "utf8",
+  );
+  const questionsHaveKey = (mod) => {
+    const gateway = mod.buildGatewayState(GOAL, SETTINGS_STATE);
+    const questions = mod.buildQuestions(gateway);
+    return Boolean(questions.key && questions.key.type === "choice");
+  };
+  const baseline = await loadMutatedController(t, source);
+  assert.equal(questionsHaveKey(baseline), true);
+  const keyLine = "    key: withAssetNote(KEY_QUESTION, imageAsset),\n";
+  assert.ok(source.includes(keyLine), "the key question line must exist");
+  const mutant = await loadMutatedController(t, source.replace(keyLine, ""));
+  assert.equal(questionsHaveKey(mutant), false);
 });
 
 function readTraceFromText(text) {

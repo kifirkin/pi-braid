@@ -78,6 +78,7 @@ export const DEFAULT_CONFIRM = { stateDir: "controller" };
 export function defaultConfig() {
   return {
     provider: null,
+    textQuestion: false,
     thresholds: { ...DEFAULT_THRESHOLDS },
     safety: {
       forbiddenLabelWords: [...DEFAULT_SAFETY_WORDS],
@@ -549,6 +550,11 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
           fail("provider", "must be null or a provider id");
         }
         config.provider = value;
+      } else if (key === "textQuestion") {
+        if (typeof input.textQuestion !== "boolean") {
+          fail("textQuestion", "must be a boolean");
+        }
+        config.textQuestion = input.textQuestion;
       } else {
         warnings.push(`unknown config key "${key}" ignored`);
       }

@@ -95,6 +95,11 @@ function confirmIdFor(goal, frameSeq, proposed) {
     proposed?.target ?? null,
     proposed?.text ?? null,
     proposed?.key ?? null,
+    proposed?.x ?? null,
+    proposed?.y ?? null,
+    proposed?.dx ?? null,
+    proposed?.dy ?? null,
+    proposed?.title ?? null,
   ]);
   return `confirm-${createHash("sha256").update(seed).digest("hex").slice(0, 16)}`;
 }

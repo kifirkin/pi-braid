@@ -420,7 +420,12 @@ test("System One transport sends state null with one image data URI and maps ans
   assert.deepEqual(Object.keys(payload.questions).sort(), [
     "action",
     "goal_reached",
+    "key",
+    "modifier",
     "next_action_safe",
+    "point_x",
+    "point_y",
+    "scroll",
     "target",
   ]);
   assert.equal(options[0].url, "http://127.0.0.1:8080/v1/systemone");
@@ -1280,7 +1285,12 @@ test("probe-vision reaches a System One endpoint within budget and reports HTTP 
     assert.deepEqual(Object.keys(body.questions).sort(), [
       "action",
       "goal_reached",
+      "key",
+      "modifier",
       "next_action_safe",
+      "point_x",
+      "point_y",
+      "scroll",
       "target",
     ]);
     if (posts === 1) {

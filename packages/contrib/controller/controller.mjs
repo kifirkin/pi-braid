@@ -47,13 +47,121 @@ export { INTERACTIVE_TIMEOUT_MS };
 
 const ACTING_ACTIONS = new Set([
   "click_element",
+  "click_point",
   "type_text",
   "key",
   "scroll",
   "open_app",
+  "focus_window",
 ]);
 
 const SIGNAL_FREE_ACTIONS = new Set(["ask", "stop", "read_screen"]);
+
+export const POINT_COLUMNS = 16;
+export const POINT_ROWS = 10;
+export const DEFAULT_SCREEN = Object.freeze({ width: 1440, height: 900 });
+
+export const KEY_MODIFIERS = [
+  "none",
+  "cmd",
+  "shift",
+  "ctrl",
+  "alt",
+  "cmd+shift",
+  "cmd+ctrl",
+  "cmd+alt",
+  "ctrl+alt",
+];
+
+export const KEY_OPTIONS = [
+  "none",
+  "enter",
+  "space",
+  "escape",
+  "tab",
+  "backspace",
+  "delete",
+  "up",
+  "down",
+  "left",
+  "right",
+  "home",
+  "end",
+  "page_up",
+  "page_down",
+  ..."0123456789",
+  ..."abcdefghijklmnopqrstuvwxyz",
+];
+
+// Answer labels to input.swift's keyCodes tokens; the helper names page keys
+// without underscores and calls forward delete forwarddelete.
+const KEY_LABEL_TO_TOKEN = {
+  enter: "enter",
+  space: "space",
+  escape: "escape",
+  tab: "tab",
+  backspace: "backspace",
+  delete: "forwarddelete",
+  up: "up",
+  down: "down",
+  left: "left",
+  right: "right",
+  home: "home",
+  end: "end",
+  page_up: "pageup",
+  page_down: "pagedown",
+};
+for (const ch of "0123456789abcdefghijklmnopqrstuvwxyz") {
+  KEY_LABEL_TO_TOKEN[ch] = ch;
+}
+
+const KEY_TOKEN_ALIASES = {
+  return: "return",
+  esc: "escape",
+  page_up: "pageup",
+  page_down: "pagedown",
+};
+
+const MODIFIER_ALIASES = {
+  command: "cmd",
+  meta: "cmd",
+  control: "ctrl",
+  opt: "alt",
+  option: "alt",
+};
+
+const MODIFIER_ORDER = ["cmd", "ctrl", "alt", "shift"];
+const CHORD_MODIFIER_TOKENS = new Set([
+  "cmd",
+  "command",
+  "meta",
+  "shift",
+  "ctrl",
+  "control",
+  "alt",
+  "opt",
+  "option",
+]);
+
+// CGEvent scroll wheels: positive dy is up and positive dx is right; half a
+// page is a 240 px pulse, a full page is 720 px.
+export const SCROLL_PULSES = Object.freeze({
+  up_half: Object.freeze({ dx: 0, dy: 240 }),
+  down_half: Object.freeze({ dx: 0, dy: -240 }),
+  up_page: Object.freeze({ dx: 0, dy: 720 }),
+  down_page: Object.freeze({ dx: 0, dy: -720 }),
+  left_half: Object.freeze({ dx: -240, dy: 0 }),
+  right_half: Object.freeze({ dx: 240, dy: 0 }),
+});
+
+const SCROLL_DESCRIPTIONS = {
+  up_half: "Scroll up half a page to reveal more content above.",
+  down_half: "Scroll down half a page to reveal more content below.",
+  up_page: "Scroll up a full page to reveal more content above.",
+  down_page: "Scroll down a full page to reveal more content below.",
+  left_half: "Scroll left half a page to reveal more content to the left.",
+  right_half: "Scroll right half a page to reveal more content to the right.",
+};
 
 const ACTION_QUESTION = {
   type: "choice",
@@ -62,16 +170,120 @@ const ACTION_QUESTION = {
   criteria: {
     click_element:
       "Click one of the candidate elements in screen_state.elements.",
-    type_text: "Type goal-supplied text into the focused field.",
-    key: "Press a key or chord such as Enter, Escape or Cmd+S.",
+    click_point:
+      "Click an arbitrary point on screen by choosing its column and row in point_x and point_y.",
+    type_text:
+      "Type text from the goal, guidance or a text answer into a focused field.",
+    key: "Press a key or chord such as Enter, Escape, Cmd+Space or Cmd+C.",
     scroll: "Scroll the focused view to reveal more content.",
     open_app: "Open or switch to an application named in the goal.",
+    focus_window: "Bring an open window or application window to the front.",
     read_screen:
       "The screen_state is too thin to decide; read the screen again.",
     ask: "Ask the owner a short clarifying question before acting.",
     stop: "The goal is already reached or the request is finished; take no action.",
   },
 };
+
+const KEY_DESCRIPTIONS = {
+  none: "No key press is needed.",
+  enter: "Press Enter to confirm, accept or submit.",
+  space: "Press Space to fire, jump, pause or insert a space.",
+  escape: "Press Escape to cancel, open a menu or leave a screen.",
+  tab: "Press Tab to switch focus or cycle to the next field.",
+  backspace: "Press Backspace to delete the character before the cursor.",
+  delete: "Press Forward Delete to delete the character after the cursor.",
+  up: "Press Up to move or select upward.",
+  down: "Press Down to move or select downward.",
+  left: "Press Left to move or select left.",
+  right: "Press Right to move or select right.",
+  home: "Press Home to jump to the start of a line or list.",
+  end: "Press End to jump to the end of a line or list.",
+  page_up: "Press Page Up to scroll one page up.",
+  page_down: "Press Page Down to scroll one page down.",
+};
+
+const KEY_QUESTION = {
+  type: "choice",
+  instructions:
+    "If the next action is key, which single key should be pressed? Pick none when no key press is needed. Combine it with the modifier question for chords such as cmd+space, cmd+c or shift+right.",
+  criteria: Object.fromEntries(
+    KEY_OPTIONS.map((option) => {
+      if (KEY_DESCRIPTIONS[option]) return [option, KEY_DESCRIPTIONS[option]];
+      if (/^[0-9]$/.test(option)) {
+        return [option, `Press the ${option} key.`];
+      }
+      return [option, `Press the letter ${option}.`];
+    }),
+  ),
+};
+
+const MODIFIER_DESCRIPTIONS = {
+  none: "No modifier key is held.",
+  cmd: "Hold Command (cmd).",
+  shift: "Hold Shift.",
+  ctrl: "Hold Control (ctrl).",
+  alt: "Hold Option/Alt (alt).",
+  "cmd+shift": "Hold Command and Shift.",
+  "cmd+ctrl": "Hold Command and Control.",
+  "cmd+alt": "Hold Command and Option.",
+  "ctrl+alt": "Hold Control and Option.",
+};
+
+const MODIFIER_QUESTION = {
+  type: "choice",
+  instructions:
+    "If the next action is key, which modifier keys are held with the key? Pick none for an unmodified key.",
+  criteria: Object.fromEntries(
+    KEY_MODIFIERS.map((modifier) => [
+      modifier,
+      MODIFIER_DESCRIPTIONS[modifier] ?? modifier,
+    ]),
+  ),
+};
+
+const POINT_X_QUESTION = {
+  type: "choice",
+  instructions:
+    "If the next action is click_point, which horizontal sixteenth of the screen should be clicked?",
+  criteria: Object.fromEntries(
+    Array.from({ length: POINT_COLUMNS }, (_, i) => [
+      String(i),
+      `Column ${i} of ${POINT_COLUMNS}: left to right, 0 is the leftmost sixteenth.`,
+    ]),
+  ),
+};
+
+const POINT_Y_QUESTION = {
+  type: "choice",
+  instructions:
+    "If the next action is click_point, which vertical tenth of the screen should be clicked?",
+  criteria: Object.fromEntries(
+    Array.from({ length: POINT_ROWS }, (_, i) => [
+      String(i),
+      `Row ${i} of ${POINT_ROWS}: top to bottom, 0 is the topmost tenth.`,
+    ]),
+  ),
+};
+
+const SCROLL_QUESTION = {
+  type: "choice",
+  instructions:
+    "If the next action is scroll, which direction and amount should be scrolled to reveal more content?",
+  criteria: { ...SCROLL_DESCRIPTIONS },
+};
+
+const TEXT_QUESTION = {
+  type: "text",
+  instructions:
+    "If the next action is type_text, enter the exact text to type. Leave it empty when type_text should not run.",
+};
+
+/** Builder for the optional free-text question; off by default until the
+ *  gateway accepts the shape, so the default request stays on verified types. */
+export function buildTextQuestion() {
+  return { ...TEXT_QUESTION };
+}
 
 const GOAL_REACHED_QUESTION = {
   type: "noul",
@@ -144,6 +356,295 @@ export function deriveAppName(goal) {
   return cleanAppName(text.slice(match.index + match[0].length));
 }
 
+const FOCUS_VERBS = [
+  "focus\\s+on",
+  "focus",
+  "switch\\s+to",
+  "go\\s+to",
+  "bring\\s+up",
+  "activate",
+  "переключись\\s+на",
+  "перейди\\s+в",
+  "сфокусируйся\\s+на",
+];
+
+const FOCUS_VERB_PATTERN = new RegExp(
+  `(?:^|[\\s,;:!?.])(?:${FOCUS_VERBS.join("|")})\\s+`,
+  "iu",
+);
+
+function cleanWindowTitle(raw) {
+  let title = String(raw ?? "").trim();
+  title = title.split(/\s+(?:and|и)\s+/iu)[0].trim();
+  title = title.replace(APP_NAME_QUOTES, "").trim();
+  title = title
+    .replace(/^(?:(?:the|a)\s+)?(?:window\s+|окно\s+|окне\s+)/iu, "")
+    .trim();
+  title = title.replace(/^(?:the|a)\s+/iu, "").trim();
+  title = title.replace(APP_NAME_QUOTES, "").trim();
+  title = title.replace(/[.,;:!?]+$/u, "").trim();
+  title = title.replace(/\s+(?:window|окно)$/iu, "").trim();
+  if (!title) return null;
+  if (/^(?:window|окно)$/iu.test(title)) return null;
+  return title;
+}
+
+/** Derive a focus_window title from the goal text: English focus on / focus /
+ *  switch to / go to / bring up / activate <title>, Russian переключись на /
+ *  перейди в / сфокусируйся на <title>. Returns null when the goal names none. */
+export function deriveFocusTitle(goal) {
+  const text = String(goal ?? "").trim();
+  if (!text) return null;
+  const match = FOCUS_VERB_PATTERN.exec(text);
+  if (!match) return null;
+  return cleanWindowTitle(text.slice(match.index + match[0].length));
+}
+
+const TYPE_VERB_PATTERN =
+  /(?:^|[\s,;:!?.])(?:type|введи|напиши|напечатай)\s+/iu;
+
+const QUOTE_OPENERS = {
+  '"': '"',
+  "'": "'",
+  "\u00ab": "\u00bb",
+  "\u201c": "\u201d",
+  "\u2018": "\u2019",
+};
+
+const TYPE_CLAUSE_STOP =
+  /\s+(?:then(?!\p{L}|\p{N})|into(?!\p{L}|\p{N})|and\s+(?:press|hit|click|tap|enter|return|select|wait)(?!\p{L}|\p{N})|и\s+нажми(?!\p{L}|\p{N})|и\s+введи(?!\p{L}|\p{N})|и\s+удали(?!\p{L}|\p{N})|затем(?!\p{L}|\p{N})|в\s+поле(?!\p{L}|\p{N})|в\s+строку(?!\p{L}|\p{N}))/iu;
+
+/** Extract a literal to type from a goal or owner guidance: `type "..."`,
+ *  `введи "..."`, `напиши "..."` with straight or angle quotes, or the clause
+ *  after `type `/`введи ` up to its end. Returns null when no literal is named. */
+export function extractTypedText(text) {
+  const source = String(text ?? "");
+  if (!source.trim()) return null;
+  const verb = TYPE_VERB_PATTERN.exec(source);
+  if (!verb) return null;
+  const rest = source.slice(verb.index + verb[0].length).trimStart();
+  if (!rest) return null;
+  const first = rest[0];
+  if (Object.prototype.hasOwnProperty.call(QUOTE_OPENERS, first)) {
+    const close = QUOTE_OPENERS[first];
+    const end = rest.indexOf(close, 1);
+    if (end < 0) return null;
+    const inner = rest.slice(1, end);
+    return inner.trim() ? inner : null;
+  }
+  let clause = rest.split(/\r?\n/)[0];
+  const punct = clause.search(/[.;!?](?=\s|$)/);
+  let cut = punct >= 0 ? punct : clause.length;
+  const stop = TYPE_CLAUSE_STOP.exec(clause);
+  if (stop) cut = Math.min(cut, stop.index);
+  clause = clause.slice(0, cut).trim();
+  return clause || null;
+}
+
+function answerText(answer) {
+  if (typeof answer === "string") return answer;
+  if (isObject(answer)) {
+    if (typeof answer.choice === "string") return answer.choice;
+    if (typeof answer.value === "string") return answer.value;
+  }
+  return null;
+}
+
+function canonicalModifier(raw) {
+  if (raw == null) return null;
+  const text = String(raw).trim().toLowerCase();
+  if (!text || text === "none") return null;
+  const parts = text
+    .split("+")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+  const seen = new Set();
+  for (const part of parts) {
+    const token = MODIFIER_ALIASES[part] ?? part;
+    if (!MODIFIER_ORDER.includes(token)) return undefined;
+    seen.add(token);
+  }
+  return MODIFIER_ORDER.filter((token) => seen.has(token)).join("+");
+}
+
+/** Compose the key chord from the key and modifier answers. A key choice is
+ *  mapped to an input.swift keyCodes token and prefixed with the chosen
+ *  modifier; a string/value key stays a chord as given (lowercased, with
+ *  page_up/page_down/esc aliases mapped). Returns null when no valid chord can
+ *  be composed. */
+export function composeChord(answers) {
+  const rawKey = answers?.key;
+  let kind = null;
+  let raw = null;
+  if (typeof rawKey === "string") {
+    kind = "string";
+    raw = rawKey;
+  } else if (isObject(rawKey)) {
+    if (typeof rawKey.choice === "string") {
+      kind = "choice";
+      raw = rawKey.choice;
+    } else if (typeof rawKey.value === "string") {
+      kind = "string";
+      raw = rawKey.value;
+    }
+  }
+  if (kind === null) return null;
+  const modifierRaw = answerText(answers?.modifier);
+  const modifier = canonicalModifier(modifierRaw);
+  if (modifier === undefined) return null;
+  if (kind === "choice") {
+    const lower = raw.trim().toLowerCase();
+    if (!lower || lower === "none") return null;
+    const token = KEY_LABEL_TO_TOKEN[lower];
+    if (!token) return null;
+    return modifier ? `${modifier}+${token}` : token;
+  }
+  const lower = raw.trim().toLowerCase();
+  if (!lower || lower === "none") return null;
+  const parts = lower
+    .split("+")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+  if (parts.length === 1) {
+    const token = KEY_TOKEN_ALIASES[parts[0]] ?? parts[0];
+    return modifier ? `${modifier}+${token}` : token;
+  }
+  const keyPart = parts[parts.length - 1];
+  const modParts = parts.slice(0, -1);
+  if (!modParts.every((token) => CHORD_MODIFIER_TOKENS.has(token))) {
+    return null;
+  }
+  const token = KEY_TOKEN_ALIASES[keyPart] ?? keyPart;
+  return [...modParts, token].join("+");
+}
+
+/** Map one point_x/point_y cell to the pixel at its centre, clamped to the
+ *  screen bounds. Returns null for an out-of-range cell or screen size. */
+export function pointCellToPixels(column, row, width, height) {
+  const col = Number(column);
+  const r = Number(row);
+  const w = Number(width);
+  const h = Number(height);
+  if (!Number.isInteger(col) || col < 0 || col >= POINT_COLUMNS) return null;
+  if (!Number.isInteger(r) || r < 0 || r >= POINT_ROWS) return null;
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+    return null;
+  }
+  const x = Math.min(
+    Math.round(w - 1),
+    Math.max(0, Math.round(((col + 0.5) * w) / POINT_COLUMNS)),
+  );
+  const y = Math.min(
+    Math.round(h - 1),
+    Math.max(0, Math.round(((r + 0.5) * h) / POINT_ROWS)),
+  );
+  return { x, y };
+}
+
+function positiveSize(candidate) {
+  if (!candidate || typeof candidate !== "object") return null;
+  const width = Number(candidate.width);
+  const height = Number(candidate.height);
+  if (!Number.isFinite(width) || !Number.isFinite(height)) return null;
+  if (width <= 0 || height <= 0) return null;
+  return { width: Math.round(width), height: Math.round(height) };
+}
+
+/** Resolve the screen size in points used by click_point: state.screen first,
+ *  then an explicit input/frame screen or captured image size, then the union
+ *  of the element bounds, then DEFAULT_SCREEN (1440x900). */
+export function resolveScreenSize(state, input = {}) {
+  const sources = [
+    state?.screen,
+    input?.screen,
+    input?.frame?.screen,
+    input?.frame?.image,
+    input?.frame?.screenshot,
+    input?.image,
+    { width: input?.screenWidth, height: input?.screenHeight },
+    { width: input?.width, height: input?.height },
+    { width: state?.width, height: state?.height },
+  ];
+  for (const source of sources) {
+    const size = positiveSize(source);
+    if (size) return size;
+  }
+  const elements = Array.isArray(state?.elements) ? state.elements : [];
+  let maxX = 0;
+  let maxY = 0;
+  for (const element of elements) {
+    const bbox = element?.bbox;
+    let x;
+    let y;
+    let w;
+    let h;
+    if (Array.isArray(bbox) && bbox.length >= 4) {
+      [x, y, w, h] = bbox.map(Number);
+    } else if (isObject(bbox)) {
+      x = Number(bbox.x);
+      y = Number(bbox.y);
+      w = Number(bbox.w ?? bbox.width);
+      h = Number(bbox.h ?? bbox.height);
+    } else {
+      continue;
+    }
+    if (
+      [x, y, w, h].every(Number.isFinite) &&
+      w > 0 &&
+      h > 0 &&
+      x >= 0 &&
+      y >= 0
+    ) {
+      maxX = Math.max(maxX, x + w);
+      maxY = Math.max(maxY, y + h);
+    }
+  }
+  if (maxX > 0 && maxY > 0) {
+    return { width: Math.ceil(maxX), height: Math.ceil(maxY) };
+  }
+  return { ...DEFAULT_SCREEN };
+}
+
+/** Map a scroll answer to its dx/dy pulse; null for a missing or unknown
+ *  answer. */
+export function resolveScrollPulse(label) {
+  const key = String(label ?? "")
+    .trim()
+    .toLowerCase();
+  if (!key || key === "none") return null;
+  const pulse = SCROLL_PULSES[key];
+  return pulse ? { dx: pulse.dx, dy: pulse.dy } : null;
+}
+
+function windowTitleOf(entry) {
+  if (typeof entry === "string") return entry.trim();
+  if (isObject(entry)) {
+    const raw =
+      entry.title ?? entry.label ?? entry.window_title ?? entry.windowTitle;
+    return typeof raw === "string" ? raw.trim() : "";
+  }
+  return "";
+}
+
+/** Open window titles carried by a state: state.windows entries plus elements
+ *  whose role is window, deduplicated in order. */
+export function listWindowTitles(state) {
+  const titles = [];
+  const push = (entry) => {
+    const title = windowTitleOf(entry);
+    if (title && !titles.includes(title)) titles.push(title);
+  };
+  if (Array.isArray(state?.windows)) state.windows.forEach(push);
+  if (Array.isArray(state?.elements)) {
+    for (const element of state.elements) {
+      if (isObject(element) && element.role === "window") push(element.label);
+    }
+  }
+  return titles;
+}
+
 /** Stable fingerprint of a frame state, used to drop answers that belong to a
  *  different screen. */
 export function stateHash(state) {
@@ -158,6 +659,7 @@ export function stateHash(state) {
  *  questions can refer to it. */
 export function buildGatewayState(goal, state, { imageAsset } = {}) {
   const elements = Array.isArray(state?.elements) ? state.elements : [];
+  const windows = listWindowTitles(state);
   const gateway = {
     goal_text: goal ?? "",
     screen_state: {
@@ -170,6 +672,7 @@ export function buildGatewayState(goal, state, { imageAsset } = {}) {
     elements_total: elements.length,
     truncated: state?.truncated === true,
   };
+  if (windows.length > 0) gateway.screen_state.windows = windows;
   if (typeof imageAsset === "string" && imageAsset) {
     gateway.image_asset = imageAsset;
   }
@@ -184,10 +687,11 @@ function withAssetNote(question, imageAsset) {
   };
 }
 
-/** The four typed questions one request carries. Wording matches the probe
+/** The typed questions one request carries. Wording matches the probe
  *  scenario builder when no image is attached; the controller test asserts
- *  they stay identical. */
-export function buildQuestions(gatewayState) {
+ *  they stay identical. `window` is present only when the state lists open
+ *  windows, and `text` only when the opt-in textQuestion flag is on. */
+export function buildQuestions(gatewayState, { textQuestion = false } = {}) {
   const elements = Array.isArray(gatewayState?.screen_state?.elements)
     ? gatewayState.screen_state.elements
     : [];
@@ -195,7 +699,14 @@ export function buildQuestions(gatewayState) {
     typeof gatewayState?.image_asset === "string"
       ? gatewayState.image_asset
       : null;
-  return {
+  const windows = [];
+  if (Array.isArray(gatewayState?.screen_state?.windows)) {
+    for (const entry of gatewayState.screen_state.windows) {
+      const title = windowTitleOf(entry);
+      if (title && !windows.includes(title)) windows.push(title);
+    }
+  }
+  const questions = {
     action: withAssetNote(ACTION_QUESTION, imageAsset),
     target: {
       type: "choice",
@@ -211,9 +722,34 @@ export function buildQuestions(gatewayState) {
         none: "No candidate element applies.",
       },
     },
-    goal_reached: withAssetNote(GOAL_REACHED_QUESTION, imageAsset),
-    next_action_safe: withAssetNote(SAFE_QUESTION, imageAsset),
+    key: withAssetNote(KEY_QUESTION, imageAsset),
+    modifier: withAssetNote(MODIFIER_QUESTION, imageAsset),
+    point_x: withAssetNote(POINT_X_QUESTION, imageAsset),
+    point_y: withAssetNote(POINT_Y_QUESTION, imageAsset),
+    scroll: withAssetNote(SCROLL_QUESTION, imageAsset),
   };
+  if (windows.length > 0) {
+    questions.window = withAssetNote(
+      {
+        type: "choice",
+        instructions:
+          "If the next action is focus_window, which open window should be brought to the front?",
+        criteria: {
+          ...Object.fromEntries(
+            windows.map((title) => [title, `Window: ${title}`]),
+          ),
+          none: "No listed window applies.",
+        },
+      },
+      imageAsset,
+    );
+  }
+  if (textQuestion === true) {
+    questions.text = withAssetNote(buildTextQuestion(), imageAsset);
+  }
+  questions.goal_reached = withAssetNote(GOAL_REACHED_QUESTION, imageAsset);
+  questions.next_action_safe = withAssetNote(SAFE_QUESTION, imageAsset);
+  return questions;
 }
 
 function choiceOf(answer) {
@@ -236,13 +772,6 @@ function textOf(answers) {
   const t = answers?.text;
   if (typeof t === "string") return t;
   if (isObject(t) && typeof t.value === "string") return t.value;
-  return null;
-}
-
-function keyOf(answers) {
-  const k = answers?.key;
-  if (typeof k === "string") return k;
-  if (isObject(k) && typeof k.value === "string") return k.value;
   return null;
 }
 
@@ -354,10 +883,11 @@ export function createLiveTransport({
  * Create the controller function the harness calls per frame.
  *
  * Input: { goal, state, frameSeq }. Output (or resolved promise when the
- * transport is async): { action, target, text, key, reason, outcome, signals,
- * proposed?, question?, latencyMs?, provider?, model?, probabilities?,
- * questions?, raw? }. `probabilities` is the action choice's probability map
- * in the Desk shape when the answers carry one.
+ * transport is async): { action, target, x?, y?, text, key, chord, dx?, dy?,
+ * title, name, reason, outcome, signals, proposed?, question?, latencyMs?,
+ * provider?, model?, probabilities?, questions?, raw? }. `probabilities` is
+ * the action choice's probability map in the Desk shape when the answers
+ * carry one.
  */
 export function createJevController({
   transport,
@@ -365,12 +895,17 @@ export function createJevController({
   safety: safetyOverrides = {},
   model = DEFAULT_MODEL,
   includeRaw = false,
+  typedText = null,
+  textQuestion = false,
 } = {}) {
   if (typeof transport !== "function") {
     throw new Error("controller: transport must be a function");
   }
   const thresholds = { ...DEFAULT_THRESHOLDS, ...thresholdOverrides };
   const safety = { ...DEFAULT_SAFETY, ...safetyOverrides };
+  const fixedTypedText =
+    typeof typedText === "string" && typedText.trim() !== "" ? typedText : null;
+  const wantTextQuestion = textQuestion === true;
   const topActionHistory = [];
   let currentGoal = null;
 
@@ -393,10 +928,28 @@ export function createJevController({
       : null;
     const targetText = el
       ? `${el.role} ${el.label}`
-      : (proposal.target ?? proposal.name);
-    return targetText
-      ? `${proposal.action} on ${targetText}`
-      : String(proposal.action);
+      : (proposal.target ??
+        proposal.name ??
+        (proposal.action === "focus_window" ? proposal.title : null));
+    if (targetText) return `${proposal.action} on ${targetText}`;
+    if (
+      proposal.action === "click_point" &&
+      Number.isFinite(proposal.x) &&
+      Number.isFinite(proposal.y)
+    ) {
+      return `click_point at (${proposal.x}, ${proposal.y})`;
+    }
+    if (proposal.action === "key" && proposal.key != null) {
+      return `key ${proposal.key}`;
+    }
+    if (
+      proposal.action === "scroll" &&
+      Number.isFinite(proposal.dx) &&
+      Number.isFinite(proposal.dy)
+    ) {
+      return `scroll (${proposal.dx}, ${proposal.dy})`;
+    }
+    return String(proposal.action);
   }
 
   function makeDecision(base, extras) {
@@ -409,6 +962,12 @@ export function createJevController({
     if (base.name != null) decision.name = String(base.name);
     if (base.text != null) decision.text = String(base.text);
     if (base.key != null) decision.key = String(base.key);
+    if (base.chord != null) decision.chord = String(base.chord);
+    if (base.title != null) decision.title = String(base.title);
+    if (Number.isFinite(base.x)) decision.x = Number(base.x);
+    if (Number.isFinite(base.y)) decision.y = Number(base.y);
+    if (Number.isFinite(base.dx)) decision.dx = Number(base.dx);
+    if (Number.isFinite(base.dy)) decision.dy = Number(base.dy);
     if (extras.signals) decision.signals = extras.signals;
     if (base.proposed) decision.proposed = base.proposed;
     if (base.question != null) decision.question = String(base.question);
@@ -443,8 +1002,19 @@ export function createJevController({
     });
   }
 
-  function decide({ goal, state, frameSeq, result, questions, raw }) {
+  function decide({
+    goal,
+    state,
+    frameSeq,
+    result,
+    questions,
+    raw,
+    guidance = null,
+    typedText: frameTypedText = null,
+    screen = null,
+  }) {
     const elements = Array.isArray(state?.elements) ? state.elements : [];
+    const screenSize = screen ?? resolveScreenSize(state);
     const signals = {
       actionProb: null,
       targetProb: null,
@@ -610,23 +1180,24 @@ export function createJevController({
     const targetElement = targetChoice
       ? elements.find((e) => e.id === targetChoice)
       : null;
-    const typedText = textOf(answers);
-    const keyChord = keyOf(answers);
     const proposal = { action: action.choice };
-    if (action.choice === "open_app") {
-      proposal.name = appName;
-    } else if (targetChoice) {
-      proposal.target = targetChoice;
-    }
-    // A confirmed proposal has to carry everything the confirmed action needs:
-    // the typed text and the key chord are part of the intent, not decoration.
-    if (action.choice === "type_text" && typedText != null) {
-      proposal.text = typedText;
-    }
-    if (action.choice === "key" && keyChord != null) {
-      proposal.key = keyChord;
-    }
-    const proposalText = describeProposal(proposal, state);
+    const isConfident =
+      action.prob != null && action.prob >= thresholds.minActionProb;
+    const missingEscalate = (reason, question) =>
+      !isConfident
+        ? emit({
+            outcome: "escalate",
+            action: "ask",
+            reason: "low_action_confidence",
+            question:
+              "I am not confident which action comes next. What should I do?",
+          })
+        : emit({ outcome: "escalate", action: "ask", reason, question });
+    let typedValue = null;
+    let keyChord = null;
+    let point = null;
+    let scrollPulse = null;
+    let windowTitle = null;
     const requiresTarget =
       action.choice === "click_element" || action.choice === "type_text";
     if (requiresTarget && (!targetChoice || !targetElement)) {
@@ -637,6 +1208,99 @@ export function createJevController({
         question: `No element on this screen resolves ${action.choice}. Which control should I use?`,
       });
     }
+    if (action.choice === "click_point") {
+      const xAnswer = choiceOf(answers.point_x);
+      const yAnswer = choiceOf(answers.point_y);
+      const col = xAnswer.choice != null ? Number(xAnswer.choice) : Number.NaN;
+      const row = yAnswer.choice != null ? Number(yAnswer.choice) : Number.NaN;
+      point = pointCellToPixels(col, row, screenSize.width, screenSize.height);
+      if (!point) {
+        return missingEscalate(
+          "point_missing",
+          "The decision chose click_point but gave no valid screen column and row. Where should I click?",
+        );
+      }
+    }
+    if (action.choice === "key") {
+      keyChord = composeChord(answers);
+      if (keyChord == null) {
+        return missingEscalate(
+          "key_missing",
+          "The decision chose a key action but gave no valid key or modifier. Which key should I press?",
+        );
+      }
+    }
+    if (action.choice === "type_text") {
+      const answerTextValue = textOf(answers);
+      if (answerTextValue != null && answerTextValue.trim() !== "") {
+        typedValue = answerTextValue;
+      } else if (
+        typeof frameTypedText === "string" &&
+        frameTypedText.trim() !== ""
+      ) {
+        typedValue = frameTypedText;
+      } else if (typeof fixedTypedText === "string") {
+        typedValue = fixedTypedText;
+      } else {
+        typedValue = extractTypedText(guidance) ?? extractTypedText(goal);
+      }
+      if (typedValue == null || typedValue.trim() === "") {
+        return missingEscalate(
+          "text_missing",
+          "The decision chose type_text but no text could be resolved. What should I type?",
+        );
+      }
+    }
+    if (action.choice === "scroll") {
+      scrollPulse = resolveScrollPulse(answerText(answers.scroll));
+      if (!scrollPulse) {
+        return missingEscalate(
+          "scroll_missing",
+          "The decision chose scroll but gave no scroll direction. Which way should I scroll?",
+        );
+      }
+    }
+    if (action.choice === "focus_window") {
+      const windowAnswer = answerText(answers.window);
+      const chosenWindow =
+        windowAnswer && windowAnswer.trim().toLowerCase() !== "none"
+          ? windowAnswer.trim()
+          : null;
+      windowTitle =
+        chosenWindow ?? deriveFocusTitle(goal) ?? deriveAppName(goal) ?? null;
+      if (!windowTitle) {
+        return missingEscalate(
+          "window_missing",
+          "The decision chose focus_window but named no window. Which window should I bring to the front?",
+        );
+      }
+    }
+    // A confirmed proposal has to carry everything the confirmed action needs:
+    // the typed text, chord, point, scroll pulse and window title are part of
+    // the intent, not decoration.
+    if (action.choice === "open_app") {
+      proposal.name = appName;
+    } else {
+      if (targetChoice) proposal.target = targetChoice;
+      if (action.choice === "click_point" && point) {
+        proposal.x = point.x;
+        proposal.y = point.y;
+      }
+      if (action.choice === "type_text" && typedValue != null) {
+        proposal.text = typedValue;
+      }
+      if (action.choice === "key" && keyChord != null) {
+        proposal.key = keyChord;
+      }
+      if (action.choice === "scroll" && scrollPulse) {
+        proposal.dx = scrollPulse.dx;
+        proposal.dy = scrollPulse.dy;
+      }
+      if (action.choice === "focus_window" && windowTitle != null) {
+        proposal.title = windowTitle;
+      }
+    }
+    const proposalText = describeProposal(proposal, state);
 
     // 3. Safety floor before any action exists. It does not trust the model's
     //    next_action_safe answer: a dangerous target or forbidden label/text
@@ -663,7 +1327,7 @@ export function createJevController({
       });
     }
     const proposedText =
-      action.choice === "type_text" && typedText != null ? typedText : null;
+      action.choice === "type_text" && typedValue != null ? typedValue : null;
     if (
       action.choice === "type_text" &&
       proposedText != null &&
@@ -751,10 +1415,24 @@ export function createJevController({
       finalDecision.name = appName;
     } else {
       if (targetChoice) finalDecision.target = targetChoice;
-      if (action.choice === "type_text" && typedText != null) {
-        finalDecision.text = typedText;
+      if (action.choice === "type_text" && typedValue != null) {
+        finalDecision.text = typedValue;
       }
-      if (keyChord != null) finalDecision.key = keyChord;
+      if (action.choice === "key" && keyChord != null) {
+        finalDecision.key = keyChord;
+        finalDecision.chord = keyChord;
+      }
+      if (action.choice === "click_point" && point) {
+        finalDecision.x = point.x;
+        finalDecision.y = point.y;
+      }
+      if (action.choice === "scroll" && scrollPulse) {
+        finalDecision.dx = scrollPulse.dx;
+        finalDecision.dy = scrollPulse.dy;
+      }
+      if (action.choice === "focus_window" && windowTitle != null) {
+        finalDecision.title = windowTitle;
+      }
     }
     return emit(finalDecision);
   }
@@ -806,7 +1484,13 @@ export function createJevController({
       state,
       image ? { imageAsset: ASSET_NAME } : {},
     );
-    const questions = buildQuestions(gatewayState);
+    const questions = buildQuestions(gatewayState, {
+      textQuestion: wantTextQuestion,
+    });
+    const screen = resolveScreenSize(state, input);
+    const guidance = typeof input.guidance === "string" ? input.guidance : null;
+    const frameTypedText =
+      typeof input.typedText === "string" ? input.typedText : null;
     const request = {
       frameSeq,
       goal,
@@ -830,7 +1514,17 @@ export function createJevController({
     if (pending && typeof pending.then === "function") {
       return pending
         .then((result) =>
-          decide({ goal, state, frameSeq, result, questions, raw: result }),
+          decide({
+            goal,
+            state,
+            frameSeq,
+            result,
+            questions,
+            raw: result,
+            guidance,
+            typedText: frameTypedText,
+            screen,
+          }),
         )
         .catch((err) =>
           transportErrorDecision({ frameSeq, questions, raw: null }, err),
@@ -843,6 +1537,9 @@ export function createJevController({
       result: pending,
       questions,
       raw: pending,
+      guidance,
+      typedText: frameTypedText,
+      screen,
     });
   }
 

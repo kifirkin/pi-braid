@@ -1,5 +1,6 @@
 {
   "provider": null,
+  "textQuestion": false,
   "thresholds": {
     "stopAt": 0.8,
     "rePerceiveAt": 0.4,

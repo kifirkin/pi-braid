@@ -97,8 +97,8 @@ Compaction to stay under the 32k-token state budget:
    `elements_total` so the state admits the gap instead of hiding it.
 4. Never include raw OCR blocks that failed the role or label filter. Unrelated text
    costs accuracy on JEV (context rot), so a thin state is better than a full one.
-5. The probe's eight states are 2.6 to 2.9 KB of request JSON each, around 985 input
-   tokens per request with four questions, far below the cap.
+5. The probe's eight states are 2.6 to 2.9 KB of request JSON each, far below the
+   state cap with the typed question set.
 
 ## Perception layer (implemented)
 
@@ -279,21 +279,44 @@ provider router and asset validator; it shares the request shape with the voice
 client but does not import it: the voice module owns an ask/reply protocol, and the
 controller must not take a dependency on a package that is paused for spend.
 
-Question set (all asked on one call):
+Question set (carried on one call):
 
 - `action`: `choice` over the action family
-  `click_element` / `type_text` / `key` / `scroll` / `open_app` / `read_screen` / `ask` / `stop`,
-  each with a one-line description. The answer is the next action kind.
+  `click_element` / `click_point` / `type_text` / `key` / `scroll` / `open_app` /
+  `focus_window` / `read_screen` / `ask` / `stop`, each with a one-line description.
+  The answer is the next action kind.
 - `target`: `choice` over the candidate element ids in `state.elements`, plus `none`,
   each described by its role and label. Only consulted when `action` is
   `click_element`, `type_text`, or where a candidate element resolves the target.
+- `key`: `choice` over `none`, `enter`, `space`, `escape`, `tab`, `backspace`,
+  `delete` (forward delete), the four arrows, `home`, `end`, `page_up`, `page_down`,
+  digits `0` through `9` and letters `a` through `z`. Criteria text is keyboard and
+  game oriented. `composeChord` maps the chosen key to an `input.swift` `keyCodes`
+  token (`page_up` to `pageup`, `page_down` to `pagedown`, `delete` to
+  `forwarddelete`).
+- `modifier`: `choice` over `none`, `cmd`, `shift`, `ctrl`, `alt`, `cmd+shift`,
+  `cmd+ctrl`, `cmd+alt`, `ctrl+alt`. Composed with `key` into `<modifier>+<key>`
+  (or just `<key>` when none): `cmd+space` for Spotlight, `cmd+tab`, `cmd+c/v/x/a/z/f/s/w/q`,
+  `ctrl+c`, `shift+right`, plain `enter`. String and `{ value }` key answers stay
+  accepted as full chords (`meta+s`, `Return`).
+- `point_x`: `choice` over 16 columns labelled `0` through `15`; criteria say
+  `left to right, 0 is the leftmost sixteenth`. `point_y`: `choice` over 10 rows
+  labelled `0` through `9`; criteria say `top to bottom, 0 is the topmost tenth`.
+- `scroll`: `choice` over `up_half`, `down_half`, `up_page`, `down_page`,
+  `left_half`, `right_half`, criteria "reveal more content".
+- `window`: `choice` over the open window titles when `state.windows` (or elements
+  with role `window`) lists any, plus `none`. Omitted when no windows are carried.
+- `text`: free-text question built by `buildTextQuestion`, present only when the
+  opt-in `textQuestion` config flag is true. Off by default because the gateway's
+  free-text question shape is not verified and an unknown type could 400 the request.
 - `goal_reached`: `noul`, true when the screen visibly shows the goal's end state.
 - `next_action_safe`: `noul`, true when the next step is reversible and unattended-safe
   (no delete, external message, payment, install, or permission change).
 
 Decision output: `{ action, reason, outcome, signals, target?, name?, text?,
-key?, proposed?, question?, latencyMs?, frameSeq?, provider?, model?,
-probabilities?, attempts?, questions?, raw? }`. `signals` holds the four rounded signals
+key?, chord?, x?, y?, dx?, dy?, title?, proposed?, question?, latencyMs?,
+frameSeq?, provider?, model?, probabilities?, attempts?, questions?, raw? }`.
+`signals` holds the four rounded signals
 (`actionProb`, `targetProb`, `goalReached`, `nextActionSafe`). `provider` and
 `model` are copied from the transport result when it names them (the routed chain
 names both; the fixture and vision transports name `model` only); `attempts` is
@@ -315,6 +338,41 @@ may have picked is dropped. When no name can be derived the controller emits
 `escalate` / `ask` with reason `open_app_name_missing` and a question naming the
 missing application, so the live sender never receives an element id as an app
 name. A confirmed `open_app` proposal carries the same `name`.
+
+General action-space resolution:
+
+- `click_point`: `pointCellToPixels(col, row, width, height)` maps cell `(col,row)`
+  to the pixel at its centre, `round((col + 0.5) * width / 16)` and
+  `round((row + 0.5) * height / 10)`, clamped to `width - 1` and `height - 1`. The
+  decision emits `{ action: "click_point", x, y }` and the executor builds
+  `kind: "click_point", params: { x, y }`. Screen size comes from `state.screen`
+  (live perception stores the AX screen points on every live frame), then an
+  explicit frame/image size, then the union of element bounds, then `1440x900`
+  (`resolveScreenSize`). Missing or out-of-range cells escalate `point_missing`.
+- `key`: `composeChord(answers)` combines the modifier and key answers into a chord
+  accepted by `input.swift`'s `parseChord` (modifiers `cmd`/`shift`/`ctrl`/`alt`,
+  one key token from its `keyCodes` table). The decision carries both `key` and
+  `chord`; the proposal and confirmed decision carry `key`. A missing, `none` or
+  invalid key/modifier escalates `key_missing`.
+- `type_text`: text resolves in order from `answers.text` (string or `{value}`),
+  an explicit `typedText`/CLI `--text` override, `input.guidance`, then the goal.
+  `extractTypedText(text)` reads `type "..."`, `введи "..."`, `напиши "..."` with
+  straight or angle quotes, or the clause after `type `/`введи ` up to a clause
+  end (`then`, `into`, `and press`, Russian `и нажми`, `в поле`). No text escalates
+  `text_missing`.
+- `scroll`: `resolveScrollPulse(label)` maps the answer through `SCROLL_PULSES`:
+  `up_half {0, 240}`, `down_half {0, -240}`, `up_page {0, 720}`,
+  `down_page {0, -720}`, `left_half {-240, 0}`, `right_half {240, 0}`. Positive
+  `dy`/`dx` match CGEvent `wheel1`/`wheel2` scrolling up/right; the executor
+  passes `dx`/`dy` straight to `input.swift`. Missing answer escalates `scroll_missing`.
+- `focus_window`: the title comes from a non-`none` `window` answer, else
+  `deriveFocusTitle(goal)` (`focus on`, `focus`, `switch to`, `go to`, `bring up`,
+  `activate`, Russian `переключись на`, `перейди в`, `сфокусируйся на`), else
+  `deriveAppName(goal)`. The decision carries `title` and the executor plan keeps
+  `params.title`. No title escalates `window_missing`.
+- Every new parameter (`x`, `y`, `key`, `dx`, `dy`, `title`, `text`) is copied into
+  the `confirm` proposal, included in the confirmation id seed, written to the
+  confirmation mailbox and rebuilt verbatim by the loop on the confirmed frame.
 
 Thresholds and low-confidence handling:
 
@@ -387,7 +445,7 @@ an `images` array:
 request {
   model: "jev-latest",
   state: { goal_text, screen_state, image_asset: "screen", ... },
-  questions: { action, target, goal_reached, next_action_safe },
+  questions: { action, target, key, modifier, point_x, point_y, scroll, goal_reached, next_action_safe },
   assets: { screen: { data_base64: "...", format: "png" | "jpg" | "jpeg" } }
 }
 ```
@@ -419,6 +477,7 @@ module root mirrors the defaults.
 | key                            | defaults                                                                                                                                                    | notes                                                                                                                                          |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `provider`                     | `null`                                                                                                                                                      | pin one provider id or leave `null` for the ordered chain                                                                                      |
+| `textQuestion`                 | `false`                                                                                                                                                     | opt-in free-text `text` question on the decision request; off by default because the gateway shape is unverified                               |
 | `thresholds`                   | `stopAt 0.80`, `rePerceiveAt 0.40`, `confirmBelow 0.50`, `escalateSafeBelow 0.80`, `minActionProb 0.60`, `disagreementLimit 3`                              | same five gates and disagreement rule as above                                                                                                 |
 | `safety.forbiddenLabelWords`   | `send`, `delete`, `trash`, `pay`, `purchase`, `install`, `uninstall`, `password`, `permission`, `Удалить`, `Отправить`, `Оплатить`, `Установить`, `Стереть` | whole-word, case-insensitive, Latin and Cyrillic                                                                                               |
 | `safety.forbiddenTextPatterns` | `rm\s+-rf`, `sudo\s`, `password\s*[:=]`                                                                                                                     | regular expression sources, case-insensitive                                                                                                   |
@@ -451,51 +510,53 @@ catches Cyrillic destructive labels (`Удалить`, `Отправить`, `О
 
 One entry: `node packages/contrib/controller/cli.mjs <command>`.
 
-| command                                                                                                                                            | what it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| command | what it does |
 | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `perceive --image <path> [--image <path> ...] [--batch <p1,p2,...>] [--persistent] [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]` | runs the OCR helper (or the config's OCR mode/languages) plus `buildState`, prints state, timing, OCR line count and element count; a single `--image` keeps that output, repeated flags or `--batch <p1,p2,...>` run the warm batch helper and print `{ images, totalMs, results }` with per-image `ocrMs`, `buildMs` and `totalMs`; `--persistent` (or config `ocr.persistent`) sends the batch through the resident helper instead of a per-call spawn                                                                                   |
-| `decide --state <json                                                                                                                              | @file> [--goal X] [--image <path>] [--provider id] [--live] [--json]`                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | dry-run builds the request and prints state, questions, asset metadata and request byte count without network; `--live` sends one routed decision over at most 2 gateway calls and prints provider, model, latency, usage, attempts and answers |
-| `replay <trace.jsonl> [--json]`                                                                                                                    | replays a trace through the fixture transport and JEV controller (or stub controller for a trace with no recorded answers), prints the score                                                                                                                                                                                                                                                                                                                                                                                                |
-| `run --goal <goal> --trace <trace.jsonl> [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]`                         | offline loop over the trace frames: fixture transport, dry-run sender, audit file under the runs dir (a fresh temp dir when the flag is absent); prints the summary, step table and audit path. A trace with a confirm decision ends `awaiting_confirmation` with the confirm id unless `--wait-confirm` arms the mailbox, in which case the run waits for an answer file from another process. Without `--wait-confirm` no pending state is persisted and the confirmation turn is answered in-process (`loop.confirm(confirmId, { ok })`) |
-| `run --live --goal <goal> [--enable] [--persistent] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]`              | live loop over perceiveLive, the routed decision client and createLiveSender; refuses `live_disabled` unless the config or `--enable` opts in, then refuses with the helper `--status` preflight code before the loop or any request starts; `--persistent` (or config `ocr.persistent`) keeps one resident OCR helper across frames and closes it when the loop ends; `--wait-confirm` arms the on-disk confirmation mailbox                                                                                                               |
-| `confirm <confirmId> --ok \| --decline [--state-dir <dir>] [--json]`                                                                               | answers the pending question in the mailbox: validates the id (`confirmation_mismatch` names the expected id), refuses an expired question (`confirmation_expired`), an already answered id (`already_answered`) and a missing question (`no_pending_confirmation`), writes `answer-confirm.json` atomically; exits 0 with the written answer, 1 on a refusal                                                                                                                                                                               |
-| `bench [frames]`                                                                                                                                   | three synthetic-trace throughput runs, best reported                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `status [--json] [--config <path>] [--runs-dir <dir>] [--state-dir <dir>]`                                                                         | read-only snapshot of the effective config, provider key presence (boolean only), helper availability, the audit run counts over the runs directory and the confirm mailbox state (`confirm.pending`); `--json` prints the snapshot object, otherwise a short human table; exits 0 even when config, runs dir or state dir is missing                                                                                                                                                                                                       |
-| `config check [--config <path>] [--json]`                                                                                                          | validates the effective config and prints the path, existence, warnings and effective config                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `probe [--live] [--image <path>] [--provider id] [--json]`                                                                                         | without `--live` prints the plan and spends no call; `--live` runs one text decision and one image-asset decision with the 640x400 fixture screen (or `--image`), budget 4 gateway calls total, falling over per leg and recording failures                                                                                                                                                                                                                                                                                                 |
-| `probe --vision [--systemone <url> <model>] [--json <path>]`                                                                                       | the legacy vision probe legs with their own budgets and skip conditions                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `live status [--json]`                                                                                                                             | prints capture/ax/input helper availability and the permission booleans from each `--status` preflight; never prompts                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `live transform --input <png\|jpg> --out <png\|jpg> [--max-edge N] [--jpeg-quality N]`                                                             | runs capture.swift in file mode on an existing image and verifies the printed dims/bytes/sha256                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `live capture [--out <path>] [--enable]`                                                                                                           | live ScreenCaptureKit capture; refuses `live_disabled` unless the config or `--enable` opts in and the screen-recording preflight is true                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `live ax [--enable]`                                                                                                                               | live accessibility tree dump; refuses `live_disabled` unless opted in and the accessibility preflight is true                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `live send --action <json\|@file> [--enable]`                                                                                                      | live CGEvent input through the input helper; refuses `live_disabled` unless opted in and both input preflights are true                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `perceive --image <path> [--image <path> ...] [--batch <p1,p2,...>] [--persistent] [--ax <json>] [--app X] [--title Y] [--fast] [--languages a,b]` | runs the OCR helper (or the config's OCR mode/languages) plus `buildState`, prints state, timing, OCR line count and element count; a single `--image` keeps that output, repeated flags or `--batch <p1,p2,...>` run the warm batch helper and print `{ images, totalMs, results }` with per-image `ocrMs`, `buildMs` and `totalMs`; `--persistent` (or config `ocr.persistent`) sends the batch through the resident helper instead of a per-call spawn |
+| `decide --state <json                                                                                                                              | @file> [--goal X] [--image <path>] [--provider id] [--live] [--json]` | dry-run builds the request and prints state, questions, asset metadata and request byte count without network; `--live` sends one routed decision over at most 2 gateway calls and prints provider, model, latency, usage, attempts and answers |
+| `replay <trace.jsonl> [--json]` | replays a trace through the fixture transport and JEV controller (or stub controller for a trace with no recorded answers), prints the score |
+| `run --goal <goal> --trace <trace.jsonl> [--text <text>] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]` | offline loop over the trace frames: fixture transport, dry-run sender, audit file under the runs dir (a fresh temp dir when the flag is absent); prints the summary, step table and audit path. A trace with a confirm decision ends `awaiting_confirmation` with the confirm id unless `--wait-confirm` arms the mailbox, in which case the run waits for an answer file from another process. Without `--wait-confirm` no pending state is persisted and the confirmation turn is answered in-process (`loop.confirm(confirmId, { ok })`) |
+| `run --live --goal <goal> [--enable] [--persistent] [--text <text>] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]` | live loop over perceiveLive, the routed decision client and createLiveSender; refuses `live_disabled` unless the config or `--enable` opts in, then refuses with the helper `--status` preflight code before the loop or any request starts; `--persistent` (or config `ocr.persistent`) keeps one resident OCR helper across frames and closes it when the loop ends; `--wait-confirm` arms the on-disk confirmation mailbox |
+| `confirm <confirmId> --ok \| --decline [--state-dir <dir>] [--json]` | answers the pending question in the mailbox: validates the id (`confirmation_mismatch` names the expected id), refuses an expired question (`confirmation_expired`), an already answered id (`already_answered`) and a missing question (`no_pending_confirmation`), writes `answer-confirm.json` atomically; exits 0 with the written answer, 1 on a refusal |
+| `bench [frames]` | three synthetic-trace throughput runs, best reported |
+| `status [--json] [--config <path>] [--runs-dir <dir>] [--state-dir <dir>]` | read-only snapshot of the effective config, provider key presence (boolean only), helper availability, the audit run counts over the runs directory and the confirm mailbox state (`confirm.pending`); `--json` prints the snapshot object, otherwise a short human table; exits 0 even when config, runs dir or state dir is missing |
+| `config check [--config <path>] [--json]` | validates the effective config and prints the path, existence, warnings and effective config |
+| `probe [--live] [--image <path>] [--provider id] [--json]` | without `--live` prints the plan and spends no call; `--live` runs one text decision and one image-asset decision with the 640x400 fixture screen (or `--image`), budget 4 gateway calls total, falling over per leg and recording failures |
+| `probe --vision [--systemone <url> <model>] [--json <path>]` | the legacy vision probe legs with their own budgets and skip conditions |
+| `live status [--json]` | prints capture/ax/input helper availability and the permission booleans from each `--status` preflight; never prompts |
+| `live transform --input <png\|jpg> --out <png\|jpg> [--max-edge N] [--jpeg-quality N]` | runs capture.swift in file mode on an existing image and verifies the printed dims/bytes/sha256 |
+| `live capture [--out <path>] [--enable]` | live ScreenCaptureKit capture; refuses `live_disabled` unless the config or `--enable` opts in and the screen-recording preflight is true |
+| `live ax [--enable]` | live accessibility tree dump; refuses `live_disabled` unless opted in and the accessibility preflight is true |
+| `live send --action <json\|@file> [--enable]` | live CGEvent input through the input helper; refuses `live_disabled` unless opted in and both input preflights are true |
 
 `probe --live` uses the shadow timeout (20000 ms) by default so a slow gateway tail is
 measured; `decide --live` and `run --live` use each provider's own `timeoutMs`
 (12000 ms by default) unless `--timeout-ms` is passed, falling back to
 `timeouts.interactiveMs` for a provider with no `timeoutMs`. `decide` without
 `--live` also prints `open_app_name`, the goal-derived name an `open_app` decision
-would carry. Neither prints or writes a key. `run` exits 0 for every loop status (a
-loop status is a result, not a CLI error) and 1 for a live refusal.
+would carry. Neither prints or writes a key. `--text <text>` passes an explicit `typedText` override to the controller for
+`type_text`, ahead of goal or guidance extraction. `run` exits 0 for every loop
+status (a loop status is a result, not a CLI error) and 1 for a live refusal.
 
 ## Action executor
 
 Allowed primitives, all routed through one executor interface:
 
 ```
-Decision { action, target?, text?, key?, delta?, question?, reason? }
+Decision { action, target?, x?, y?, text?, key?, chord?, dx?, dy?, title?, question?, reason? }
 Action { frameSeq, tMs, action, target, text, ok, refused, safetyViolation,
          reason, effect, virtualStartMs, virtualEndMs }
 ```
 
-| primitive       | inputs                                     | effect                                                  | verification                                                          |
-| --------------- | ------------------------------------------ | ------------------------------------------------------- | --------------------------------------------------------------------- |
-| `click_element` | element id from the current frame          | pointer move to the center of `bbox`, press and release | new frame shows changed state or the expected control checked/focused |
-| `type_text`     | focused field or target id, text           | click field if needed, set or type text                 | field value contains the text, length matches                         |
-| `key`           | chord such as `Return`, `Escape`, `meta+s` | key down/up through the system event source             | expected window or focus change in the next frame                     |
-| `scroll`        | delta and anchor element                   | scroll wheel event at the anchor point                  | new elements appear, or the state hash changes                        |
-| `open_app`      | application name from the goal (`name`)    | activate or launch via the system launcher              | frontmost app equals the target app                                   |
-| focus window    | window or app title                        | raise the window and focus its first control            | AX focused window matches                                             |
+| primitive       | inputs                                            | effect                                                  | verification                                                          |
+| --------------- | ------------------------------------------------- | ------------------------------------------------------- | --------------------------------------------------------------------- |
+| `click_element` | element id from the current frame                 | pointer move to the center of `bbox`, press and release | new frame shows changed state or the expected control checked/focused |
+| `click_point`   | `x`, `y` screen points from the point grid        | pointer move, press and release at `(x, y)`             | next frame state or screenshot sha changed                            |
+| `type_text`     | focused field or target id, text                  | click field if needed, set or type text                 | field value contains the text, length matches                         |
+| `key`           | chord such as `enter`, `cmd+space`, `shift+right` | key down/up through the system event source             | next frame state or screenshot sha changed                            |
+| `scroll`        | `dx`, `dy` pulse from `SCROLL_PULSES`             | scroll wheel event with pixel pulses                    | next frame state or screenshot sha changed                            |
+| `open_app`      | application name from the goal (`name`)           | activate or launch via the system launcher              | frontmost app equals the target app                                   |
+| `focus_window`  | window or app title (`title`)                     | raise the window and focus its first control            | AX focused window matches                                             |
 
 Idempotency and verification rules:
 
@@ -598,21 +659,26 @@ stays a map lookup.
 Effect verification (`verifyEffect(actionRecord, prevState, nextState, { prevScreenshotSha,
 nextScreenshotSha })`) is deterministic and returns `{ verified, reason }`:
 
-| kind                            | expectation                                                                                                                        |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `click_element` checkbox/switch | `checked` flips, or the target's `value` changes (`checked_flipped`, `value_changed`)                                              |
-| `click_element` other           | text state changed (`state_changed`)                                                                                               |
-| `type_text`                     | typed text (or a non-trivial prefix) in the next focused/field value or element label/text (`text_present`, `text_prefix_present`) |
-| `key`, `scroll`, `click_point`  | text state changed (`state_changed`), or `expectedEffect: "no-change"` accepts a no-op (`no_change_allowed`)                       |
-| `open_app`                      | next `app` equals the requested name, case-insensitive (`app_matches`)                                                             |
-| `focus_window`                  | next `window_title` contains the requested title (`window_title_matches`)                                                          |
-| `ask`, `stop`, `read_screen`    | no OS effect, verified true immediately (`no_os_effect`)                                                                           |
-| anything else                   | `{ verified: false, reason: "unverifiable_effect" }`                                                                               |
+| kind                            | expectation                                                                                                                                            |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `click_element` checkbox/switch | `checked` flips, `value` changes, or the screenshot sha changed (`checked_flipped`, `value_changed`, `visual_change`)                                  |
+| `click_element` other           | text state changed (`state_changed`), or the screenshot sha changed (`visual_change`)                                                                  |
+| `type_text`                     | typed text (or a non-trivial prefix) in the next focused/field value or element label/text (`text_present`, `text_prefix_present`)                     |
+| `key`, `scroll`, `click_point`  | text state changed (`state_changed`), screenshot sha changed (`visual_change`), or `expectedEffect: "no-change"` accepts a no-op (`no_change_allowed`) |
+| `open_app`                      | next `app` equals the requested name, case-insensitive (`app_matches`)                                                                                 |
+| `focus_window`                  | next `window_title` contains the requested title (`window_title_matches`)                                                                              |
+| `ask`, `stop`, `read_screen`    | no OS effect, verified true immediately (`no_os_effect`)                                                                                               |
+| anything else                   | `{ verified: false, reason: "unverifiable_effect" }`                                                                                                   |
 
-A screenshot sha change with identical text state counts as a visual change
-(`visual_change`) only when the decision carries `expectedEffect: "visual"`. A
-non-executed record returns `not_executed`. The replay harness calls `verifyEffect` on
-the following frame; an executed action on the last frame with no next frame is
+A screenshot sha change with unchanged text state verifies `key`, `scroll`,
+`click_point` and `click_element` as `visual_change`: a canvas or game window
+keeps its AX nodes constant while the pixels change, so the frame screenshot sha
+is the change detector there. The state hash stays the primary check for text and
+document UIs (`state_changed` wins when both changed), and unchanged state with an
+unchanged screenshot sha stays `no_change`. `expectedEffect: "visual"` remains
+accepted for `type_text` and any explicit visual expectation. A non-executed record
+returns `not_executed`. The replay harness calls `verifyEffect` on the following
+frame; an executed action on the last frame with no next frame is
 `{ verified: false, reason: "no_next_frame" }` unless it is one of the no-effect kinds.
 
 Audit (`audit.mjs`, `createAuditLog({ dir, runId, redact, auditTypedText, maxBytes,
@@ -977,11 +1043,11 @@ sha256, mime, width, height } }` for a live capture. Helper exit 3 throws a
 
 ### Permission mapping
 
-| need                 | permission                          | preflight                                              | a false preflight                                 |
+| need | permission | preflight | a false preflight |
 | -------------------- | ----------------------------------- | ------------------------------------------------------ | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `capture.swift` live | Screen Recording                    | `CGPreflightScreenCaptureAccess()`                     | `screen_recording_not_granted`, exit 3, no prompt | <!-- doc-ref-exempt: macOS Swift API name in the live helper, not a JavaScript source identifier --> |
-| `ax.swift` dump      | Accessibility                       | `AXIsProcessTrusted()`                                 | `accessibility_not_granted`, exit 3, no prompt    | <!-- doc-ref-exempt: macOS Swift API name in the live helper, not a JavaScript source identifier --> |
-| `input.swift` events | Accessibility and post-event access | `AXIsProcessTrusted() && CGPreflightPostEventAccess()` | `accessibility_not_granted`, exit 3, no prompt    |
+| `capture.swift` live | Screen Recording | `CGPreflightScreenCaptureAccess()` | `screen_recording_not_granted`, exit 3, no prompt | <!-- doc-ref-exempt: macOS Swift API name in the live helper, not a JavaScript source identifier --> |
+| `ax.swift` dump | Accessibility | `AXIsProcessTrusted()` | `accessibility_not_granted`, exit 3, no prompt | <!-- doc-ref-exempt: macOS Swift API name in the live helper, not a JavaScript source identifier --> |
+| `input.swift` events | Accessibility and post-event access | `AXIsProcessTrusted() && CGPreflightPostEventAccess()` | `accessibility_not_granted`, exit 3, no prompt |
 
 Owner permission steps, to run by hand before the first live call:
 
@@ -1036,8 +1102,8 @@ Targets and measured anchors, split by stage:
 
 The probe's tail is the finding: the median call is 514 ms and fits the target with
 room for perception and action, while two of eight calls ran 4.6 s and 7.7 s. A single
-call per iteration is the design response: one request carries all four questions, so
-the tail is paid once per decision and never once per question. Live measurement on
+call per iteration is the design response: one request carries the whole question set,
+so the tail is paid once per decision and never once per question. Live measurement on
 the hosted path showed the 600 ms cutoff was too tight: every live decision timed out
 at 606 ms (`request timed out after 616 ms`), a text-only live decision took 1284 ms
 and a 640x400 image decision 2194 ms. The default interactive timeout is therefore
@@ -1073,7 +1139,7 @@ round-trip.
 ## Vision arm
 
 The image path reuses the controller and its gates unchanged: a frame may carry an
-`image` reference, a vision transport reads the image and asks the same four typed
+`image` reference, a vision transport reads the image and asks the same typed
 questions, and the controller scores the answers with the same thresholds and safety
 floor. Everything in this section is design and offline contract except the probe
 facts recorded below. No real screen capture, permission prompt, local model download

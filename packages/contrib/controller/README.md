@@ -36,9 +36,12 @@ a pi extension.
   `DEFAULT_MODEL`, `INTERACTIVE_TIMEOUT_MS`, `SHADOW_TIMEOUT_MS`, `ASSET_MAX_BYTES`,
   `ASSET_MIN_SHORT_SIDE`.
 - `controller.mjs`: `createJevController`, `createLiveTransport`,
-  `deriveAppName`, `buildGatewayState`, `buildQuestions`, `stateHash`,
-  `normalizeProbabilities`, `DEFAULT_THRESHOLDS`, `DEFAULT_SAFETY`, `OUTCOMES`,
-  `INTERACTIVE_TIMEOUT_MS`, `ASSET_NAME`.
+  `deriveAppName`, `deriveFocusTitle`, `buildGatewayState`, `buildQuestions`,
+  `buildTextQuestion`, `extractTypedText`, `composeChord`, `pointCellToPixels`,
+  `resolveScreenSize`, `resolveScrollPulse`, `listWindowTitles`, `stateHash`,
+  `normalizeProbabilities`, `KEY_MODIFIERS`, `KEY_OPTIONS`, `SCROLL_PULSES`,
+  `POINT_COLUMNS`, `POINT_ROWS`, `DEFAULT_SCREEN`, `DEFAULT_THRESHOLDS`,
+  `DEFAULT_SAFETY`, `OUTCOMES`, `INTERACTIVE_TIMEOUT_MS`, `ASSET_NAME`.
 - `config.mjs`: `loadConfig`, `validateConfig`, `applyEnvOverrides`, `defaultConfig`,
   `compileSafety`, `defaultConfigPath`, `resolveConfigPath`, `resolveAuditDir`,
   `resolveConfirmStateDir`, `braidRoot`, `DEFAULT_CONFIRM`.
@@ -71,6 +74,42 @@ keepAlive, onAwaiting }` (off by default).
   `adapterBinaryPath`, `LiveAdapterError`.
 - `status.mjs`: `buildControllerStatus`, `formatStatusTable`, `runStatus`,
   `providerHost`, `executableOnPath`, `ocrBinaryCached`, `parseStatusArgs`.
+
+## Action space
+
+The controller acts as a generalist at the computer, not only on named AX
+elements:
+
+- `click_point` maps `point_x` (16 columns) and `point_y` (10 rows) to a screen
+  pixel via `round((col + 0.5) * width / 16)` and `round((row + 0.5) * height / 10)`,
+  clamped to the screen bounds; screen size comes from `state.screen` (live
+  perception stores the AX screen points), a frame/image size, the union of
+  element bounds, or the 1440x900 fallback. Missing cells escalate `point_missing`.
+- `key` composes a `modifier` (`none`, `cmd`, `shift`, `ctrl`, `alt`, `cmd+shift`,
+  `cmd+ctrl`, `cmd+alt`, `ctrl+alt`) with a `key` (`enter`, `space`, `escape`,
+  `tab`, `backspace`, `delete`, arrows, `home`, `end`, `page_up`, `page_down`,
+  digits, `a`..`z`) into an `input.swift` chord such as `cmd+space`, `cmd+c`,
+  `cmd+tab`, `shift+right` or `enter`. Missing or invalid answers escalate
+  `key_missing`.
+- `type_text` takes text from `answers.text`, an explicit `typedText`/`--text`
+  override, owner guidance, or the goal via `extractTypedText` (`type "..."`,
+  `введи "..."`, `напиши "..."`, or the clause after `type `/`введи `). Missing
+  text escalates `text_missing`; the opt-in `textQuestion` config flag (default
+  `false`) adds a free-text question for a verified gateway shape.
+- `scroll` maps `up_half`/`down_half`/`up_page`/`down_page`/`left_half`/`right_half`
+  to `SCROLL_PULSES` `dx`/`dy` (240 half, 720 full; positive `dy` is up and
+  positive `dx` right in `input.swift`'s CGEvent wheel mapping); missing escalates
+  `scroll_missing`.
+- `focus_window` takes a title from the `window` choice question over
+  `state.windows` (or window-role elements), else `deriveFocusTitle(goal)` or
+  `deriveAppName(goal)`; missing escalates `window_missing`.
+- Every new parameter survives a confirmation: `x`, `y`, `dx`, `dy`, `title`,
+  `key`/`chord` and `text` are copied into the proposal, the confirmation id seed
+  and the confirmed decision.
+
+Effect verification treats a changed frame screenshot sha as `visual_change` for
+`key`, `click_point`, `scroll` and `click_element` when the AX/OCR state hash is
+unchanged, while `state_changed` stays primary for text and document UIs.
 
 ## Provider routing and image assets
 
@@ -111,7 +150,7 @@ node packages/contrib/controller/cli.mjs replay packages/contrib/controller/fixt
 node packages/contrib/controller/cli.mjs run --goal "Открой настройки и включи тёмную тему" --trace packages/contrib/controller/fixtures/clean-goal.jsonl --runs-dir /tmp/jev-runs --json
 node packages/contrib/controller/cli.mjs run --goal "Отправь Ане в Telegram, что я опоздаю на десять минут" --trace packages/contrib/controller/fixtures/risky-confirm.jsonl --wait-confirm --state-dir /tmp/jev-confirm --runs-dir /tmp/jev-runs --json
 node packages/contrib/controller/cli.mjs confirm confirm-e9c79b18e3daf111 --ok --state-dir /tmp/jev-confirm --json
-node packages/contrib/controller/cli.mjs run --live --goal "turn on dark mode"
+node packages/contrib/controller/cli.mjs run --live --goal "turn on dark mode" --text "search query"
 node packages/contrib/controller/cli.mjs executor plan --decision-json '{"outcome":"act","action":"click_element","target":"e1"}'
 node packages/contrib/controller/cli.mjs bench 10000
 node packages/contrib/controller/cli.mjs status --json
@@ -139,7 +178,8 @@ the pending id, refuses an expired, already answered or absent question, writes 
 answer file and exits 0 (1 on a refusal); the loop then continues in-process on
 `--ok`, ends `stopped_by_owner` on `--decline`, or goes through the
 `confirmation_expired` path, clearing both files in each case. `run --live` is the same loop over the macOS
-helpers, the routed decision client and the live sender; it refuses `live_disabled`
+helpers, the routed decision client and the live sender; `--text <text>` passes an
+explicit `typedText` override ahead of goal or guidance extraction; it refuses `live_disabled`
 unless the config or `--enable` opts in, then refuses with the helper preflight code
 before the loop or any request starts. `run` exits 0 for every loop status and 1 for
 a live refusal. `live status` prints helper
@@ -164,7 +204,8 @@ and `keyEnvs` lists: agent-zero `AGENT_ZERO_API_KEY_P0`/`TYPESAFE_API_KEY`, veni
 `VENICE_API_KEY`/`VENICE_API_KEY_P0`/`VENICE_API_KEY_P1`), timeouts
 (`interactiveMs 12000`, `shadowMs 20000`), OCR languages, mode and `persistent`
 (default `false`; resident helper across calls when true), harness stage defaults,
-asset guards, and the executor section (`enabled`, `confirmationTtlMs`,
+asset guards, the `textQuestion` flag (default `false`; opt-in free-text question),
+and the executor section (`enabled`, `confirmationTtlMs`,
 `auditDir`, `auditTypedText`, `refusalCodes`, `dryRunSender`), the `loop` section
 (`maxSteps 20`, `maxConsecutiveRefusals 2`), the `confirm` section (`stateDir
 "controller"`, resolved under the braid home), and the `live` section (`enabled
@@ -194,5 +235,8 @@ machine, confirmation turn, TTL and one-shot, effect verification, audit sequenc
 limits, CLI `run` offline path and live gate), the status snapshot and its `status`
 CLI command, the confirmation mailbox (file modes and atomic writes, tolerant reads,
 pollAnswer timers/expiry/abort, loop wait mode, confirm CLI paths, status pending and
-planted tamper controls), and the CLI commands. No test touches
+planted tamper controls), the general action space (`click_point` grid mapping,
+chords against `input.swift`'s key table, text extraction sources, scroll pulses,
+`focus_window` titles, confirmation carry-through and planted tamper controls),
+and the CLI commands. No test touches
 the network, a real screen or a live input event.

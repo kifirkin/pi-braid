@@ -432,11 +432,11 @@ export function verifyEffect(actionRecord, prevState, nextState, context = {}) {
         ) {
           return { verified: true, reason: "value_changed" };
         }
-        if (visualAccepted) return { verified: true, reason: "visual_change" };
+        if (visualChanged) return { verified: true, reason: "visual_change" };
         return { verified: false, reason: "no_change" };
       }
       if (stateChanged()) return { verified: true, reason: "state_changed" };
-      if (visualAccepted) return { verified: true, reason: "visual_change" };
+      if (visualChanged) return { verified: true, reason: "visual_change" };
       return { verified: false, reason: "no_change" };
     }
     case "type_text": {
@@ -467,7 +467,7 @@ export function verifyEffect(actionRecord, prevState, nextState, context = {}) {
     case "click_point": {
       if (stateChanged()) return { verified: true, reason: "state_changed" };
       if (allowNoChange) return { verified: true, reason: "no_change_allowed" };
-      if (visualAccepted) return { verified: true, reason: "visual_change" };
+      if (visualChanged) return { verified: true, reason: "visual_change" };
       return { verified: false, reason: "no_change" };
     }
     case "open_app": {

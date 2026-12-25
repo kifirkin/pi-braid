@@ -136,6 +136,7 @@ export function buildState({
   windowTitle = "",
   width,
   height,
+  screen = null,
   ocrLines = [],
   axNodes = [],
   screenshot = null,
@@ -241,6 +242,21 @@ export function buildState({
       path: String(screenshot.path ?? ""),
       sha256: String(screenshot.sha256 ?? ""),
     };
+  }
+  if (screen && typeof screen === "object") {
+    const screenWidth = Number(screen.width ?? screen.w);
+    const screenHeight = Number(screen.height ?? screen.h);
+    if (
+      Number.isFinite(screenWidth) &&
+      Number.isFinite(screenHeight) &&
+      screenWidth > 0 &&
+      screenHeight > 0
+    ) {
+      state.screen = {
+        width: Math.round(screenWidth),
+        height: Math.round(screenHeight),
+      };
+    }
   }
   return state;
 }

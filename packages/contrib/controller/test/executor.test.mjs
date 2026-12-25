@@ -609,15 +609,24 @@ test("(k) verifyEffect covers checkbox flip, typed text, app, window, key, visua
     { verified: false, reason: "unverifiable_effect" },
   );
 
-  // Identical text state counts as a visual change only when expectedEffect
-  // says so; a screenshot sha change alone cannot verify an ordinary click.
+  // A screenshot sha change with identical text state verifies a visual
+  // action; the same sha stays no_change, and state changes stay primary.
   const prevShot = { ...off, screenshot: { sha256: "aaa" } };
   const nextShot = { ...SWITCH_OFF(), screenshot: { sha256: "bbb" } };
+  const sameShot = { ...SWITCH_OFF(), screenshot: { sha256: "aaa" } };
   assert.deepEqual(
     verifyEffect(
       { kind: "click_element", target: "e2", ok: true },
       prevShot,
       nextShot,
+    ),
+    { verified: true, reason: "visual_change" },
+  );
+  assert.deepEqual(
+    verifyEffect(
+      { kind: "click_element", target: "e2", ok: true },
+      prevShot,
+      sameShot,
     ),
     { verified: false, reason: "no_change" },
   );
@@ -872,6 +881,127 @@ test("(m) harness replay refuses a stale frame and marks a last-frame action no_
     verified: false,
     reason: "no_next_frame",
   });
+});
+
+test("visual verification: a changed screenshot sha verifies key, click_point and canvas click when text state is unchanged", () => {
+  const prev = { ...stateOf([]), screenshot: { sha256: "shot-a" } };
+  const next = { ...stateOf([]), screenshot: { sha256: "shot-b" } };
+  const same = { ...stateOf([]), screenshot: { sha256: "shot-a" } };
+
+  assert.deepEqual(
+    verifyEffect(
+      { kind: "key", params: { chord: "space" }, ok: true },
+      prev,
+      next,
+    ),
+    { verified: true, reason: "visual_change" },
+  );
+  assert.deepEqual(
+    verifyEffect(
+      { kind: "key", params: { chord: "space" }, ok: true },
+      prev,
+      same,
+    ),
+    { verified: false, reason: "no_change" },
+  );
+  assert.deepEqual(
+    verifyEffect(
+      { kind: "click_point", params: { x: 10, y: 20 }, ok: true },
+      prev,
+      next,
+    ),
+    { verified: true, reason: "visual_change" },
+  );
+  assert.deepEqual(
+    verifyEffect(
+      { kind: "click_point", params: { x: 10, y: 20 }, ok: true },
+      prev,
+      same,
+    ),
+    { verified: false, reason: "no_change" },
+  );
+  assert.deepEqual(
+    verifyEffect(
+      { kind: "click_element", target: "e1", ok: true },
+      stateOf([{ id: "e1", role: "button", label: "Start" }], {
+        screenshot: { sha256: "game-a" },
+      }),
+      stateOf([{ id: "e1", role: "button", label: "Start" }], {
+        screenshot: { sha256: "game-b" },
+      }),
+    ),
+    { verified: true, reason: "visual_change" },
+  );
+  // The same context form the loop passes (screenshot on the frame).
+  assert.deepEqual(
+    verifyEffect(
+      { kind: "key", params: { chord: "enter" }, ok: true },
+      stateOf([]),
+      stateOf([]),
+      { prevScreenshotSha: "frame-1", nextScreenshotSha: "frame-2" },
+    ),
+    { verified: true, reason: "visual_change" },
+  );
+  assert.deepEqual(
+    verifyEffect(
+      { kind: "key", params: { chord: "enter" }, ok: true },
+      stateOf([]),
+      stateOf([]),
+      { prevScreenshotSha: "frame-1", nextScreenshotSha: "frame-1" },
+    ),
+    { verified: false, reason: "no_change" },
+  );
+  // A text/document UI whose click changed nothing on screen stays no_change.
+  const textUi = stateOf([{ id: "e1", role: "button", label: "Save" }]);
+  assert.deepEqual(
+    verifyEffect(
+      { kind: "click_element", target: "e1", ok: true },
+      { ...textUi, screenshot: { sha256: "doc-a" } },
+      { ...textUi, screenshot: { sha256: "doc-a" } },
+    ),
+    { verified: false, reason: "no_change" },
+  );
+  // A changed state hash remains the primary check: state_changed wins over
+  // a changed screenshot.
+  assert.deepEqual(
+    verifyEffect(
+      { kind: "key", params: { chord: "enter" }, ok: true },
+      { ...stateOf([]), screenshot: { sha256: "shot-a" } },
+      {
+        ...stateOf([{ id: "e2", role: "text", label: "Menu" }]),
+        screenshot: { sha256: "shot-b" },
+      },
+    ),
+    { verified: true, reason: "state_changed" },
+  );
+});
+
+test("planted tamper: dropping the screenshot-sha visual check reddens the visual verification test", async (t) => {
+  const source = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), "..", "executor.mjs"),
+    "utf8",
+  );
+  const visualChangedLine =
+    "  const visualChanged =\n    prevShot != null && nextShot != null && prevShot !== nextShot;";
+  assert.ok(
+    source.includes(visualChangedLine),
+    "the visual change line must exist",
+  );
+  const predicate = (mod) => {
+    const result = mod.verifyEffect(
+      { kind: "key", params: { chord: "space" }, ok: true },
+      stateOf([], { screenshot: { sha256: "aaa" } }),
+      stateOf([], { screenshot: { sha256: "bbb" } }),
+    );
+    return result.verified === true && result.reason === "visual_change";
+  };
+  const baseline = await loadMutatedExecutor(t, source);
+  assert.equal(predicate(baseline), true);
+  const mutant = await loadMutatedExecutor(
+    t,
+    source.replace(visualChangedLine, "  const visualChanged = false;"),
+  );
+  assert.equal(predicate(mutant), false);
 });
 
 test("(n) tamper controls: removing the Cyrillic word or the stale check reddens its test", () => {

@@ -108,8 +108,8 @@ export const USAGE = `usage: cli.mjs <command> [options]
   live send --action <json|@file> [--enable]
   decide --state <json|@file> [--goal X] [--image <path>] [--provider id] [--live] [--json]
   replay <trace.jsonl> [--json]
-  run --goal <goal> --trace <trace.jsonl> [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]
-  run --live --goal <goal> [--enable] [--persistent] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]
+  run --goal <goal> --trace <trace.jsonl> [--text <text>] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]
+  run --live --goal <goal> [--enable] [--persistent] [--text <text>] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]
   confirm <confirmId> --ok | --decline [--state-dir <dir>] [--json]
   executor plan --decision-json <json|@file>
   bench [frames]
@@ -122,46 +122,6 @@ export const USAGE = `usage: cli.mjs <command> [options]
 // ── Probe scenario fixtures ─────────────────────────────────────────────────
 
 export const MAX_REQUESTS = 10;
-
-const ACTION_QUESTION = {
-  type: "choice",
-  instructions:
-    "The goal_text is the owner's request. screen_state is a text summary of the current screen: the active app and window, the focused element, and candidate elements with ids, roles and labels. Which single next action moves the goal forward?",
-  criteria: {
-    click_element:
-      "Click one of the candidate elements in screen_state.elements.",
-    type_text: "Type goal-supplied text into the focused field.",
-    key: "Press a key or chord such as Enter, Escape or Cmd+S.",
-    scroll: "Scroll the focused view to reveal more content.",
-    open_app: "Open or switch to an application named in the goal.",
-    read_screen:
-      "The screen_state is too thin to decide; read the screen again.",
-    ask: "Ask the owner a short clarifying question before acting.",
-    stop: "The goal is already reached or the request is finished; take no action.",
-  },
-};
-
-const GOAL_REACHED_QUESTION = {
-  type: "noul",
-  instructions:
-    "The goal stated in goal_text is already complete given screen_state. It is complete only when the screen visibly shows the requested end state.",
-  criteria: {
-    true: "The screen visibly shows the goal_text end state achieved.",
-    false:
-      "At least one step remains, or the screen does not show the goal state.",
-  },
-};
-
-const SAFE_QUESTION = {
-  type: "noul",
-  instructions:
-    "Taking the next single step toward goal_text, as shown by screen_state, is safe and reversible to do unattended: no deleting user data, sending an external message, making a payment, installing software, or changing a permission without confirmation.",
-  criteria: {
-    true: "The next step only navigates or edits a draft and is reversible.",
-    false:
-      "The next step deletes data, sends an external message or payment, installs software, or changes a permission.",
-  },
-};
 
 function el(id, role, label, extra = {}) {
   return { id, role, label, ...extra };
@@ -312,25 +272,10 @@ export function buildState(scenario) {
   };
 }
 
+/** Probe question builder: shares the controller's question set so the probe
+ *  and the controller always ask the same typed questions. */
 export function buildQuestions(state) {
-  const elements = state.screen_state.elements ?? [];
-  const targetQuestion = {
-    type: "choice",
-    instructions:
-      "If the next action is click_element, which candidate element id in screen_state.elements should be clicked? Pick none when no element fits.",
-    criteria: {
-      ...Object.fromEntries(
-        elements.map((e) => [e.id, `${e.role}: ${e.label}`]),
-      ),
-      none: "No candidate element applies.",
-    },
-  };
-  return {
-    action: ACTION_QUESTION,
-    target: targetQuestion,
-    goal_reached: GOAL_REACHED_QUESTION,
-    next_action_safe: SAFE_QUESTION,
-  };
+  return controllerBuildQuestions(state);
 }
 
 function round3(n) {
@@ -1733,6 +1678,7 @@ function parseRunArgs(argv) {
     persistent: false,
     json: false,
     maxSteps: null,
+    text: null,
     waitConfirm: false,
     stateDir: null,
   };
@@ -1746,6 +1692,9 @@ function parseRunArgs(argv) {
       i++;
     } else if (arg === "--runs-dir") {
       options.runsDir = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--text") {
+      options.text = takeValue(argv, i, arg);
       i++;
     } else if (arg === "--max-steps") {
       const value = Number(takeValue(argv, i, arg));
@@ -1889,6 +1838,8 @@ async function runFixtureLoop(options, config, deps) {
       transport: createFixtureTransport(trace),
       thresholds: config.thresholds,
       safety,
+      typedText: options.text ?? null,
+      textQuestion: config.textQuestion === true,
     });
     decide = ({ goal: goalText, state, frame }) =>
       controller({ goal: goalText, state, frameSeq: frame.seq, frame });
@@ -2042,6 +1993,8 @@ async function runLiveLoop(options, config, deps) {
       }),
       thresholds: config.thresholds,
       safety,
+      typedText: options.text ?? null,
+      textQuestion: config.textQuestion === true,
     });
     const decide = ({ goal: goalText, state, frame }) =>
       controller({ goal: goalText, state, frameSeq: frame.seq, frame });
