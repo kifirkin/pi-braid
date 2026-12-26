@@ -896,3 +896,67 @@ test("sessionSettledSpeech: English strings are unchanged and Russian variants a
   );
   assert.match(clipText("  hello   world  "), /^hello world$/);
 });
+
+test("chat brain retries fast HTTP 5xx once but never retries 4xx or timeouts", async () => {
+  const slept = [];
+  const noSleep = async (ms) => {
+    slept.push(ms);
+  };
+
+  let calls503 = 0;
+  const okAfter503 = createChatBrain({
+    env: { AGENT_ZERO_API_KEY_P0: "test-key" },
+    retries: 1,
+    sleepImpl: noSleep,
+    callChat: async () => {
+      calls503 += 1;
+      if (calls503 === 1) throw new Error("vision-chat: HTTP 503 after 12 ms");
+      return { content: "ok" };
+    },
+  });
+  const r503 = await okAfter503({ text: "hi" });
+  assert.deepEqual(r503, { ok: true, text: "ok" });
+  assert.equal(calls503, 2);
+  assert.equal(slept.length, 1);
+
+  let calls403 = 0;
+  const noRetry403 = createChatBrain({
+    env: { AGENT_ZERO_API_KEY_P0: "test-key" },
+    retries: 1,
+    sleepImpl: noSleep,
+    callChat: async () => {
+      calls403 += 1;
+      throw new Error("vision-chat: HTTP 403 after 5 ms");
+    },
+  });
+  assert.equal((await noRetry403({ text: "hi" })).ok, false);
+  assert.equal(calls403, 1);
+
+  let callsTimeout = 0;
+  const noRetryTimeout = createChatBrain({
+    env: { AGENT_ZERO_API_KEY_P0: "test-key" },
+    retries: 1,
+    sleepImpl: noSleep,
+    callChat: async () => {
+      callsTimeout += 1;
+      throw new Error("vision-chat: request timed out");
+    },
+  });
+  assert.equal((await noRetryTimeout({ text: "hi" })).ok, false);
+  assert.equal(callsTimeout, 1);
+
+  let callsCap = 0;
+  const capped = createChatBrain({
+    env: { AGENT_ZERO_API_KEY_P0: "test-key" },
+    retries: 1,
+    sleepImpl: noSleep,
+    callChat: async () => {
+      callsCap += 1;
+      throw new Error("vision-chat: HTTP 502 after 8 ms");
+    },
+  });
+  const rCap = await capped({ text: "hi" });
+  assert.equal(rCap.ok, false);
+  assert.equal(rCap.reason, "http_error");
+  assert.equal(callsCap, 2);
+});

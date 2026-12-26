@@ -844,7 +844,7 @@ test("lazy default chatAnswer falls back when chat-brain is absent and never thr
   const failed = await failingFetch.handle({ text: "hello", mode: "chat" });
   assert.equal(failed.ok, true);
   assert.equal(failed.kind, "reply");
-  assert.match(failed.text, /unavailable/i);
+  assert.match(failed.text, /unavailable|cannot reach/i);
   assert.equal(failed.text.includes("socket closed"), false);
 });
 

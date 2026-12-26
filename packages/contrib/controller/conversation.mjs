@@ -890,6 +890,18 @@ export function createConversation({
       isObject(answer) && typeof answer.text === "string"
         ? answer.text.trim()
         : "";
+    if (
+      typeof chatAnswer !== "function" &&
+      isObject(answer) &&
+      answer.ok === false &&
+      answer.reason === "missing_key"
+    ) {
+      replyText = talk(
+        activeLocale,
+        "I cannot reach the chat model: no API key is configured.",
+        "Не могу обратиться к модели чата: не настроен API-ключ.",
+      );
+    }
     if (!replyText) {
       replyText = talk(
         activeLocale,

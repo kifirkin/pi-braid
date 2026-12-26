@@ -609,6 +609,7 @@ test("usage lists the daemon commands and the run --live --standalone flag", () 
   assert.match(USAGE, /daemon start \[--state-dir <dir>\]/);
   assert.match(USAGE, /daemon status \[--state-dir <dir>\]/);
   assert.match(USAGE, /run --live --goal <goal>.*\[--standalone\]/);
+  assert.match(USAGE, /chat \[--daemon\]/);
 });
 
 test("decide live rejects an unknown provider before any call", async () => {

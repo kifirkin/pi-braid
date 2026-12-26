@@ -113,6 +113,10 @@ function classifyCallError(err) {
   return "request_failed";
 }
 
+function isTransientMessage(err) {
+  return /http\s+5\d\d\b/i.test(String(err?.message ?? err ?? ""));
+}
+
 /**
  * Create the shared chat brain. Returns an async function
  * answerChat({ text, history, goalStatus }) -> { ok, text, reason? }.
@@ -130,6 +134,9 @@ export function createChatBrain({
   temperature = 0.3,
   systemPrompt,
   callChat,
+  retries = 1,
+  retryDelayMs = 300,
+  sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 } = {}) {
   const resolvedBaseUrl =
     typeof baseUrl === "string" && baseUrl.trim()
@@ -191,31 +198,51 @@ export function createChatBrain({
         timeoutMs: resolvedTimeoutMs,
         fetchImpl,
       };
-      let result;
-      try {
-        result = await Promise.resolve(invokeChat(request, options));
-      } catch (err) {
-        return failure(lang, classifyCallError(err));
-      }
-      if (typeof result === "string") {
-        const content = result.trim();
+      const maxRetries = Math.max(0, Math.trunc(Number(retries) || 0));
+      const delayMs = Math.max(0, Math.trunc(Number(retryDelayMs) || 0));
+      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        let result;
+        let thrown = null;
+        try {
+          result = await Promise.resolve(invokeChat(request, options));
+        } catch (err) {
+          thrown = err;
+        }
+        if (thrown !== null) {
+          const reason = classifyCallError(thrown);
+          // Upstream gateways route across backends that return sporadic fast
+          // 5xx responses; retry those once. Never retry timeouts (adds another
+          // full timeout of silence) or 4xx refusals (retrying cannot fix them).
+          if (attempt < maxRetries && isTransientMessage(thrown)) {
+            await sleepImpl(delayMs);
+            continue;
+          }
+          return failure(lang, reason);
+        }
+        if (typeof result === "string") {
+          const content = result.trim();
+          if (!content) return failure(lang, "empty_response");
+          return { ok: true, text: content };
+        }
+        if (!result || typeof result !== "object") {
+          return failure(lang, "empty_response");
+        }
+        if (typeof result.error === "string" && result.error) {
+          if (attempt < maxRetries && isTransientMessage(result.error)) {
+            await sleepImpl(delayMs);
+            continue;
+          }
+          return failure(lang, classifyCallError(new Error(result.error)));
+        }
+        const content =
+          typeof result.content === "string"
+            ? result.content.trim()
+            : typeof result.reply === "string"
+              ? result.reply.trim()
+              : "";
         if (!content) return failure(lang, "empty_response");
         return { ok: true, text: content };
       }
-      if (!result || typeof result !== "object") {
-        return failure(lang, "empty_response");
-      }
-      if (typeof result.error === "string" && result.error) {
-        return failure(lang, classifyCallError(new Error(result.error)));
-      }
-      const content =
-        typeof result.content === "string"
-          ? result.content.trim()
-          : typeof result.reply === "string"
-            ? result.reply.trim()
-            : "";
-      if (!content) return failure(lang, "empty_response");
-      return { ok: true, text: content };
     } catch (err) {
       return failure(lang, classifyCallError(err));
     }

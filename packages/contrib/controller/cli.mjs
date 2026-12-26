@@ -121,6 +121,7 @@ export const USAGE = `usage: cli.mjs <command> [options]
   daemon start [--state-dir <dir>] [--config <path>]
   daemon status [--state-dir <dir>] [--config <path>]
   voice [--voice-dir <dir>] [--runs-dir <dir>] [--state-dir <dir>] [--enable] [--no-keep] [--max-steps N] [--json] [--dry-run]
+  chat [--daemon] [--standalone] [--live] [--url <url>] [--state-dir <dir>] [--no-events]
   confirm <confirmId> --ok | --decline [--state-dir <dir>] [--json]
   executor plan --decision-json <json|@file>
   bench [frames]
@@ -2916,6 +2917,16 @@ async function main(argv = process.argv.slice(2)) {
       installSignals: true,
     });
     if (result && result.refused === true) process.exitCode = 1;
+    return;
+  }
+  if (cmd === "chat") {
+    const { runConversationCli } = await import("./conversation.mjs");
+    const code = await runConversationCli({
+      argv: rest,
+      input: process.stdin,
+      output: process.stdout,
+    });
+    if (typeof code === "number" && code !== 0) process.exitCode = code;
     return;
   }
   if (cmd === "live") {

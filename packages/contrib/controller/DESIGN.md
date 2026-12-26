@@ -1926,15 +1926,17 @@ controller_session=<token>; HttpOnly; SameSite=Strict; Path=/` or `401`.
 
 ### Routes
 
-| Method and path       | Auth             | Purpose                                                                                              |
-| --------------------- | ---------------- | ---------------------------------------------------------------------------------------------------- |
-| `GET /v1/snapshot`    | bearer or cookie | `{ status, activeRun, queue, pendingConfirm, voice, eventsCursor: { lastSeq, oldestSeq } }`          |
-| `GET /v1/events`      | bearer or cookie | SSE envelopes; `?since=` or `Last-Event-ID` replay; `resync`; heartbeats                             |
-| `POST /v1/goals`      | bearer or cookie | `{ text, mode, source }`; `new` starts or queues (`202`), directives need an active run (`409`)      |
-| `POST /v1/confirm`    | bearer or cookie | `{ confirmId?, decision }` (`allow` or `deny`) through `answerConfirm`; refusal reasons answer `409` |
-| `GET /v1/status`      | bearer or cookie | daemon-extended status snapshot                                                                      |
-| `POST /v1/session`    | token in body    | sets the HttpOnly session cookie                                                                     |
-| `GET /` and `/desk/*` | none             | static Desk bundle                                                                                   |
+| Method and path       | Auth             | Purpose                                                                                                |
+| --------------------- | ---------------- | ------------------------------------------------------------------------------------------------------ |
+| `GET /v1/snapshot`    | bearer or cookie | `{ status, activeRun, queue, pendingConfirm, voice, chat, eventsCursor: { lastSeq, oldestSeq } }`      |
+| `GET /v1/chat`        | bearer or cookie | bounded `chat` history (`messages`) and active run summary                                             |
+| `POST /v1/chat`       | bearer or cookie | `{ text, mode? }` (`auto`/`chat`/`new`/`steer`/`pause`/`resume`/`stop`); appends `chat.message` events |
+| `GET /v1/events`      | bearer or cookie | SSE envelopes; `?since=` or `Last-Event-ID` replay; `resync`; heartbeats                               |
+| `POST /v1/goals`      | bearer or cookie | `{ text, mode, source }`; `new` starts or queues (`202`), directives need an active run (`409`)        |
+| `POST /v1/confirm`    | bearer or cookie | `{ confirmId?, decision }` (`allow` or `deny`) through `answerConfirm`; refusal reasons answer `409`   |
+| `GET /v1/status`      | bearer or cookie | daemon-extended status snapshot                                                                        |
+| `POST /v1/session`    | token in body    | sets the HttpOnly session cookie                                                                       |
+| `GET /` and `/desk/*` | none             | static Desk bundle                                                                                     |
 
 `status.json` keeps the `buildControllerStatus` keys and adds a `daemon` block
 `{ pid, port, startedAt, clients, queueDepth, activeRunId }`; `status.mjs` owns the
@@ -1961,7 +1963,14 @@ prints `{ running, pid, port, status? }`, exiting 1 with `{ running: false }` wh
 stopped. `run --live` with `daemon.enabled` true and a live lock posts the goal to
 `POST /v1/goals` instead of starting a second in-process loop; `--standalone`
 forces the legacy in-process path, and `daemon.enabled` false leaves the old
-behavior unchanged.
+behavior unchanged. `chat` (`cli.mjs chat` or `node controller/conversation.mjs`)
+runs an interactive terminal text loop against `/v1/chat` and `/v1/events` (or
+`--standalone` in-process, non-live unless `--live` is also passed): `chat-brain.mjs`
+answers conversational questions through the shared chat completion with one
+bounded retry on fast HTTP 5xx responses, while desktop directives and `steer`
+submissions go to the run supervisor. Voice in controller mode answers pure
+questions through the same `chat-brain.mjs` without steering the active desktop
+loop and without spawning `kind: "computer"` sessions for conversation.
 
 ## Next increments
 
