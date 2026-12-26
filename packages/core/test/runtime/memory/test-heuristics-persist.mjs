@@ -21,10 +21,13 @@
  */
 
 import { strict as assert } from "node:assert";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+const execFileAsync = promisify(execFile);
 const REAL_HOME = process.env.HOME;
 const FAKE_ROOT = mkdtempSync(join(tmpdir(), "heuristics-persist-test-"));
 process.env.HOME = FAKE_ROOT;
@@ -112,21 +115,36 @@ await test("adding the same rule twice keeps one copy", async () => {
 });
 
 await test("a write from one process keeps the rules another process filed", async () => {
-  // Simulate a second live process: its rule is already in the file, and this
-  // process knows nothing about it.
-  const onDisk = JSON.parse(readFileSync(heuristicsFilePath(), "utf8"));
-  onDisk.rules.push({
-    id: "hr-other-process",
-    condition: "other process rule",
-    action: "filed by a second live session",
-    priority: 0.4,
-    successRate: 0.5,
-    uses: 0,
-    successes: 0,
-    lastUsed: 0,
-    created: Date.now(),
+  // A real second process files its rule through persistHeuristics (lock +
+  // merge + atomic rename) and exits before this process writes. Writing the
+  // file with raw writeFileSync outside the store lock let an in-flight locked
+  // write from the previous test hold pre-write bytes and rename over the new
+  // rule under load; execFileSync would block this process's lock heartbeats
+  // while an earlier schedulePersist still held the lock. Async execFile plus
+  // in-child disk verification avoids both failure modes.
+  const moduleUrl = new URL(
+    "../../../dist/extensions/memory/three-memory-stores/heuristics.js",
+    import.meta.url,
+  ).href;
+  const storePath = heuristicsFilePath();
+  const childSource = [
+    `import { readFileSync } from "node:fs";`,
+    `const mod = await import(${JSON.stringify(moduleUrl)});`,
+    `if (mod.heuristicsFilePath() !== ${JSON.stringify(storePath)}) throw new Error("child store path mismatch: " + mod.heuristicsFilePath());`,
+    `const other = { heuristics: [] };`,
+    `mod.addHeuristicRule(other, "other process rule", "filed by a second live session");`,
+    `await mod.persistHeuristics(other);`,
+    `const written = JSON.parse(readFileSync(${JSON.stringify(storePath)}, "utf8"));`,
+    `if (!written.rules.some((r) => r.condition === "other process rule")) { console.error("child persistHeuristics did not leave rule on disk"); process.exit(4); }`,
+  ].join("\n");
+  await execFileAsync(process.execPath, ["--input-type=module", "-e", childSource], {
+    env: { ...process.env, HOME: FAKE_ROOT, BRAID_HOME: process.env.BRAID_HOME },
   });
-  writeFileSync(heuristicsFilePath(), JSON.stringify(onDisk, null, 2));
+  const onDisk = JSON.parse(readFileSync(storePath, "utf8"));
+  assert.ok(
+    onDisk.rules.some((r) => r.condition === "other process rule"),
+    "the second process's rule must be on disk before this process writes",
+  );
 
   const mine = createMemoryStoresState();
   addHeuristicRule(mine, "my own rule", "filed while the other session was live");
