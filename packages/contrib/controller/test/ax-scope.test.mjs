@@ -387,7 +387,8 @@ test("perceiveLive threads app/pid to the AX dump, exposes frame elementRefs and
     pid: 111,
     ocrFallbackBelow: 5,
   });
-  assert.deepEqual(dumpCalls, [{ app: "Calculator", pid: 111 }]);
+  // pid wins over app so real createAxAdapter.dump's pid XOR app guard never trips.
+  assert.deepEqual(dumpCalls, [{ pid: 111 }]);
   assert.equal(result.state.app, "Calculator");
   assert.equal(result.state.target_pid, 111);
   assert.deepEqual(

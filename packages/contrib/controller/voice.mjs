@@ -42,7 +42,22 @@ import {
   resolveAuditDir,
   resolveConfirmStateDir,
 } from "./config.mjs";
-import { createJevController, createLiveTransport } from "./controller.mjs";
+import {
+  GAME_ALLOWED_ACTIONS,
+  GAME_APP_NAME,
+  GAME_THRESHOLDS,
+  buildGameGoal,
+  createGameScopedSender,
+  createJevController,
+  createLiveTransport,
+} from "./controller.mjs";
+import {
+  DEFAULT_GAMES_DIR,
+  discoverGames,
+  launchGame,
+  matchGame,
+  stopGame,
+} from "./games.mjs";
 import { CHAT_HISTORY_TURNS, createChatBrain } from "./chat-brain.mjs";
 import { createExecutor, plan as planExecutor } from "./executor.mjs";
 import { createControllerLoop, DEFAULT_LOOP_LIMITS } from "./loop.mjs";
@@ -830,6 +845,11 @@ function voiceSessionError(reason, status = null) {
   return err;
 }
 
+function sleepSyncMs(ms) {
+  const buf = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.wait(buf, 0, 0, ms);
+}
+
 /**
  * Create one live controller session over the same boundaries `cli.mjs run
  * --live` uses: live capture/AX/input adapters, the routed decision client,
@@ -865,6 +885,9 @@ export function createLiveSession({
   baseDir = MODULE_DIR,
   runId = null,
   pollMs = DEFAULT_POLL_MS,
+  launchGameFn = null,
+  stopGameFn = null,
+  gameSpec = null,
 } = {}) {
   if (!config || typeof config !== "object") {
     throw new Error("voice session: config is required");
@@ -877,6 +900,9 @@ export function createLiveSession({
   }
   const safety = compileSafety(config.safety);
   let persistentRunner = null;
+  let activeGameHandle = null;
+  let gameStopped = false;
+  let loopGoal = goal;
   let boundaries;
   if (
     typeof perceive === "function" &&
@@ -889,7 +915,10 @@ export function createLiveSession({
       capture ??
       createCaptureAdapter({
         run,
-        maxEdge: config.live.captureMaxEdge,
+        maxEdge:
+          kind === "game"
+            ? (config.games?.captureMaxEdge ?? 640)
+            : config.live.captureMaxEdge,
         jpegQuality: config.live.jpegQuality,
       });
     const captureStatus = captureAdapter.status();
@@ -919,12 +948,98 @@ export function createLiveSession({
           : createPersistentOcrRunner({});
     }
     let seq = 0;
+    let gamePerceiveScope = { app: "", pid: null };
+    if (kind === "game") {
+      const gamesDir = config.games?.dir ?? DEFAULT_GAMES_DIR;
+      const discovered = gameSpec
+        ? []
+        : discoverGames({ rootDir: gamesDir, env });
+      const spec =
+        gameSpec ??
+        matchGame(game || goal, discovered) ??
+        matchGame(`play from ${game || goal}`, discovered);
+      if (!spec) {
+        if (persistentRunner) {
+          try {
+            void persistentRunner.close();
+          } catch {
+            // best-effort close
+          }
+        }
+        throw voiceSessionError("game_not_found", {
+          game: game || goal,
+          gamesDir,
+        });
+      }
+      try {
+        activeGameHandle = (launchGameFn ?? launchGame)(spec, {
+          binary: config.games?.dosboxBinary ?? undefined,
+          cycles: config.games?.cycles ?? null,
+          sound: config.games?.sound !== false,
+          windowWidth: config.games?.windowWidth ?? 960,
+          windowHeight: config.games?.windowHeight ?? 600,
+          baseWorkRoot: config.games?.baseWorkRoot || undefined,
+          env,
+        });
+        const deadline = Date.now() + (config.games?.launchTimeoutMs ?? 15000);
+        let sawWindow = false;
+        while (Date.now() < deadline) {
+          try {
+            const d = axAdapter.dump({ pid: activeGameHandle.pid });
+            const wb = d?.windowBounds;
+            const wbOk =
+              wb &&
+              ((Number(wb.w) > 0 && Number(wb.h) > 0) ||
+                (Array.isArray(wb) && Number(wb[2]) > 0 && Number(wb[3]) > 0));
+            if (
+              wbOk ||
+              (Array.isArray(d?.nodes) && d.nodes.length > 0) ||
+              (Array.isArray(d?.axNodes) && d.axNodes.length > 0)
+            ) {
+              sawWindow = true;
+              break;
+            }
+          } catch {
+            // Window not registered yet; retry until deadline.
+          }
+          sleepSyncMs(200);
+        }
+        if (!sawWindow) {
+          throw voiceSessionError("game_window_timeout", {
+            pid: activeGameHandle.pid,
+          });
+        }
+        gamePerceiveScope = { app: GAME_APP_NAME, pid: activeGameHandle.pid };
+        loopGoal = buildGameGoal(spec, game && game !== spec.title ? game : "");
+      } catch (err) {
+        if (activeGameHandle) {
+          try {
+            void Promise.resolve(
+              (stopGameFn ?? stopGame)(activeGameHandle, { timeoutMs: 3000 }),
+            ).catch(() => {});
+          } catch {
+            // best-effort cleanup
+          }
+        }
+        if (persistentRunner) {
+          try {
+            void persistentRunner.close();
+          } catch {
+            // best-effort close
+          }
+        }
+        throw err;
+      }
+    }
     const livePerceive = () =>
       perceiveLive({
         capture: captureAdapter,
         ax: axAdapter,
         ocr: typeof runOcr === "function" ? runOcr : undefined,
         ocrRunner: persistentRunner ?? undefined,
+        ...(activeGameHandle
+          ? { app: gamePerceiveScope.app, pid: gamePerceiveScope.pid }
+          : {}),
         ocrFallbackBelow: config.live.ocrFallbackBelow,
         caps: config.caps,
         languages: config.ocr.languages,
@@ -940,9 +1055,17 @@ export function createLiveSession({
         fetchImpl: fetchImpl ?? undefined,
         baseDir,
       }),
-      thresholds: config.thresholds,
+      thresholds: activeGameHandle
+        ? {
+            ...GAME_THRESHOLDS,
+            minActionProb:
+              config.games?.minActionProb ?? GAME_THRESHOLDS.minActionProb,
+          }
+        : config.thresholds,
       safety,
-      textQuestion: config.textQuestion === true,
+      textQuestion: activeGameHandle ? false : config.textQuestion === true,
+      autopilot: Boolean(activeGameHandle),
+      allowedActions: GAME_ALLOWED_ACTIONS,
     });
     const liveDecide = ({ goal: goalText, state, frame, ownerNotes }) =>
       controller({
@@ -953,17 +1076,36 @@ export function createLiveSession({
         ownerNotes,
       });
     const liveSender = createLiveSender({ run, enabled: true, safety });
+    if (activeGameHandle) {
+      try {
+        liveSender({
+          kind: "focus_window",
+          params: {
+            title: "",
+            pid: activeGameHandle.pid,
+            app: GAME_APP_NAME,
+          },
+        });
+      } catch {
+        // Loop can refocus on later steps.
+      }
+    }
     boundaries = {
       perceive: livePerceive,
       decide: liveDecide,
-      sender: liveSender,
+      sender: activeGameHandle
+        ? createGameScopedSender(liveSender, {
+            pid: activeGameHandle.pid,
+            app: GAME_APP_NAME,
+          })
+        : liveSender,
     };
   }
   const executor = createExecutor({
     sender: boundaries.sender,
     safety,
     clock,
-    goal,
+    goal: loopGoal,
     confirmationTtlMs: config.executor?.confirmationTtlMs,
     auditTypedText: config.executor?.auditTypedText,
   });
@@ -1005,7 +1147,7 @@ export function createLiveSession({
   };
 
   const loop = createControllerLoop({
-    goal,
+    goal: loopGoal,
     runId: effectiveRunId,
     perceive: wrappedPerceive,
     decide: wrappedDecide,
@@ -1017,10 +1159,19 @@ export function createLiveSession({
       maxSteps:
         Number.isInteger(maxSteps) && maxSteps >= 1
           ? maxSteps
-          : (config.loop?.maxSteps ?? DEFAULT_LOOP_LIMITS.maxSteps),
-      maxConsecutiveRefusals:
-        config.loop?.maxConsecutiveRefusals ??
-        DEFAULT_LOOP_LIMITS.maxConsecutiveRefusals,
+          : activeGameHandle
+            ? (config.games?.maxSteps ?? 120)
+            : (config.loop?.maxSteps ?? DEFAULT_LOOP_LIMITS.maxSteps),
+      maxConsecutiveRefusals: activeGameHandle
+        ? (config.games?.maxConsecutiveRefusals ?? 5)
+        : (config.loop?.maxConsecutiveRefusals ??
+          DEFAULT_LOOP_LIMITS.maxConsecutiveRefusals),
+      ...(activeGameHandle
+        ? {
+            stepIntervalMs: config.games?.stepIntervalMs ?? 250,
+            maxDurationMs: config.games?.maxDurationMs ?? 300000,
+          }
+        : {}),
     },
     confirmationChannel: {
       dir: stateDir,
@@ -1034,6 +1185,17 @@ export function createLiveSession({
     return loop.abort(reason);
   }
 
+  async function closeGameOnSettle() {
+    if (activeGameHandle && keep === false && !gameStopped) {
+      gameStopped = true;
+      try {
+        await (stopGameFn ?? stopGame)(activeGameHandle, { timeoutMs: 5000 });
+      } catch {
+        // best-effort cleanup on settle
+      }
+    }
+  }
+
   const settled = Promise.resolve()
     .then(() => loop.run())
     .then(
@@ -1045,6 +1207,7 @@ export function createLiveSession({
             /* helper shutdown is best-effort on session settle */
           }
         }
+        await closeGameOnSettle();
         return {
           ...result,
           auditPath: audit.path,
@@ -1059,6 +1222,7 @@ export function createLiveSession({
             /* helper shutdown is best-effort on session settle */
           }
         }
+        await closeGameOnSettle();
         return {
           goal,
           status: "error",
@@ -1102,6 +1266,20 @@ export function createLiveSession({
     if (keepOpen !== false) return { ok: true, skipped: true };
     if (kind !== "game") return { ok: true, skipped: true };
     if (!aborted) return { ok: true, skipped: true };
+    if (activeGameHandle) {
+      if (gameStopped) return { ok: true, alreadyStopped: true };
+      gameStopped = true;
+      try {
+        const result = await (stopGameFn ?? stopGame)(activeGameHandle, {
+          timeoutMs: 5000,
+        });
+        const ok = result?.ok !== false;
+        log("voice_game_release", { goal: clipText(goal), ok });
+        return { ok, result };
+      } catch (err) {
+        return { ok: false, error: String(err?.message ?? err) };
+      }
+    }
     try {
       const intent = planExecutor(
         { action: "key", key: "cmd+q", outcome: "act", reason: "no_keep" },

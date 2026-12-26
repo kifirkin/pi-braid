@@ -59,12 +59,16 @@ function buildSyntheticLibrary(t) {
   putFile(root, "Z/Z.BAT", "ZD");
   putFile(root, "Z/ZED.EXE", "zed");
 
-  putFile(root, "MANIFEST/game.json", JSON.stringify({
-    title: "Custom Game",
-    exe: "custom.exe",
-    aliases: ["cg"],
-    cycles: 1234,
-  }));
+  putFile(
+    root,
+    "MANIFEST/game.json",
+    JSON.stringify({
+      title: "Custom Game",
+      exe: "custom.exe",
+      aliases: ["cg"],
+      cycles: 1234,
+    }),
+  );
   putFile(root, "MANIFEST/CUSTOM.EXE", "custom");
   putFile(root, "MANIFEST/BIGGER.EXE", "bigger");
 
@@ -105,7 +109,11 @@ test("discoverGames finds synthetic games, honours manifest, curates and heurist
   assert.equal(byId.has("EMPTY"), false);
   assert.equal(byId.has(".HIDDEN"), false);
   assert.equal(byId.has("notadir.exe"), false);
-  assert.equal(byId.has("SUPAPLEX"), false, "only immediate subdirectories are scanned");
+  assert.equal(
+    byId.has("SUPAPLEX"),
+    false,
+    "only immediate subdirectories are scanned",
+  );
 
   // Curated PERSIA
   const persia = byId.get("PERSIA");
@@ -175,17 +183,25 @@ test("discoverGames handles missing root, bad manifests, and curated exe fallbac
   // Corrupt manifest falls through to curated
   putFile(root, "PERSIA/game.json", "{not json");
   putFile(root, "PERSIA/PRINCE.EXE", "prince");
-  const persia = discoverGames({ rootDir: root }).find((game) => game.id === "PERSIA");
+  const persia = discoverGames({ rootDir: root }).find(
+    (game) => game.id === "PERSIA",
+  );
   assert.ok(persia);
   assert.equal(persia.source, "curated");
   assert.equal(persia.exe, "PRINCE.EXE");
 
   // Manifest naming missing exe falls through to curated metadata + heuristic exe
   const root2 = tempRoot(t, "jev-games-edge2-");
-  putFile(root2, "DUNE2/game.json", JSON.stringify({ title: "X", exe: "NOPE.EXE" }));
+  putFile(
+    root2,
+    "DUNE2/game.json",
+    JSON.stringify({ title: "X", exe: "NOPE.EXE" }),
+  );
   putFile(root2, "DUNE2/PLAY.EXE", "play");
   putFile(root2, "DUNE2/SETUP.EXE", "setup");
-  const dune = discoverGames({ rootDir: root2 }).find((game) => game.id === "DUNE2");
+  const dune = discoverGames({ rootDir: root2 }).find(
+    (game) => game.id === "DUNE2",
+  );
   assert.ok(dune);
   assert.equal(dune.source, "curated");
   assert.equal(dune.title, "Dune II");
@@ -252,7 +268,10 @@ test("matchGame resolves exact, prefix, substring, play wrappers, Russian and fr
   assert.equal(fromQuoted.title, "Custom Game");
 
   // Missing from path falls through to name matching
-  assert.equal(matchGame("prince from /nonexistent/dir/xyz", games)?.id, "PERSIA");
+  assert.equal(
+    matchGame("prince from /nonexistent/dir/xyz", games)?.id,
+    "PERSIA",
+  );
 
   // from path on a directory without a valid exe returns null
   const emptyDir = join(root, "EMPTY");
@@ -260,8 +279,22 @@ test("matchGame resolves exact, prefix, substring, play wrappers, Russian and fr
 
   // Tie-break: higher score, then shorter normalized title, then alphabetical
   const tieGames = [
-    { id: "long", title: "Dune II", dir: "/x", exe: "a.exe", aliases: ["dune"], kind: "exe" },
-    { id: "short", title: "Dune", dir: "/x", exe: "b.exe", aliases: ["dune"], kind: "exe" },
+    {
+      id: "long",
+      title: "Dune II",
+      dir: "/x",
+      exe: "a.exe",
+      aliases: ["dune"],
+      kind: "exe",
+    },
+    {
+      id: "short",
+      title: "Dune",
+      dir: "/x",
+      exe: "b.exe",
+      aliases: ["dune"],
+      kind: "exe",
+    },
   ];
   assert.equal(matchGame("dune", tieGames)?.id, "short");
 });
@@ -283,7 +316,8 @@ test("dosboxBinary prefers env override and falls back to known paths", () => {
   // Earlier fallback path wins
   const firstFallback = dosboxBinary({
     env: {},
-    existsSyncFn: (p) => p === "/usr/local/bin/dosbox-x" || p === "/usr/bin/dosbox",
+    existsSyncFn: (p) =>
+      p === "/usr/local/bin/dosbox-x" || p === "/usr/bin/dosbox",
   });
   assert.equal(firstFallback, "/usr/local/bin/dosbox-x");
 
@@ -347,7 +381,12 @@ test("buildDosboxConfig emits a valid conf and rejects unsafe values", () => {
     /invalid conf field: mountPath/,
   );
   assert.throws(
-    () => buildDosboxConfig({ mountPath: "/tmp/x", cdDir: "A\nB", exeCommand: "A.EXE" }),
+    () =>
+      buildDosboxConfig({
+        mountPath: "/tmp/x",
+        cdDir: "A\nB",
+        exeCommand: "A.EXE",
+      }),
     /invalid conf field: cdDir/,
   );
   assert.throws(
@@ -355,19 +394,39 @@ test("buildDosboxConfig emits a valid conf and rejects unsafe values", () => {
     /invalid conf field: exeCommand/,
   );
   assert.throws(
-    () => buildDosboxConfig({ mountPath: "/tmp/x", exeCommand: "A.EXE", cycles: 99 }),
+    () =>
+      buildDosboxConfig({
+        mountPath: "/tmp/x",
+        exeCommand: "A.EXE",
+        cycles: 99,
+      }),
     /invalid conf field: cycles/,
   );
   assert.throws(
-    () => buildDosboxConfig({ mountPath: "/tmp/x", exeCommand: "A.EXE", cycles: 1500.5 }),
+    () =>
+      buildDosboxConfig({
+        mountPath: "/tmp/x",
+        exeCommand: "A.EXE",
+        cycles: 1500.5,
+      }),
     /invalid conf field: cycles/,
   );
   assert.throws(
-    () => buildDosboxConfig({ mountPath: "/tmp/x", exeCommand: "A.EXE", windowWidth: 319 }),
+    () =>
+      buildDosboxConfig({
+        mountPath: "/tmp/x",
+        exeCommand: "A.EXE",
+        windowWidth: 319,
+      }),
     /invalid conf field: windowWidth/,
   );
   assert.throws(
-    () => buildDosboxConfig({ mountPath: "/tmp/x", exeCommand: "A.EXE", windowHeight: 319 }),
+    () =>
+      buildDosboxConfig({
+        mountPath: "/tmp/x",
+        exeCommand: "A.EXE",
+        windowHeight: 319,
+      }),
     /invalid conf field: windowHeight/,
   );
   assert.throws(
@@ -384,18 +443,34 @@ test("prepareGameSession copies the game into an isolated work root", (t) => {
 
   const prep = prepareGameSession(
     { id: "PERSIA", dir: gameRoot, exe: "PRINCE.EXE", cycles: 2500 },
-    { baseWorkRoot, cycles: 1500, sound: false, windowWidth: 1024, windowHeight: 720, quitWarning: true },
+    {
+      baseWorkRoot,
+      cycles: 1500,
+      sound: false,
+      windowWidth: 1024,
+      windowHeight: 720,
+      quitWarning: true,
+    },
   );
   t.after(() => rmSync(prep.workRoot, { recursive: true, force: true }));
 
   assert.ok(prep.workRoot.startsWith(baseWorkRoot));
   assert.equal(prep.copyDir, join(prep.workRoot, "PERSIA"));
-  assert.equal(readFileSync(join(prep.copyDir, "PRINCE.EXE"), "utf8"), "original-prince");
-  assert.equal(readFileSync(join(prep.copyDir, "DATA", "LEVEL1.DAT"), "utf8"), "level");
+  assert.equal(
+    readFileSync(join(prep.copyDir, "PRINCE.EXE"), "utf8"),
+    "original-prince",
+  );
+  assert.equal(
+    readFileSync(join(prep.copyDir, "DATA", "LEVEL1.DAT"), "utf8"),
+    "level",
+  );
 
   // Editing the copy must not touch the original
   writeFileSync(join(prep.copyDir, "PRINCE.EXE"), "changed");
-  assert.equal(readFileSync(join(gameRoot, "PRINCE.EXE"), "utf8"), "original-prince");
+  assert.equal(
+    readFileSync(join(gameRoot, "PRINCE.EXE"), "utf8"),
+    "original-prince",
+  );
 
   assert.ok(existsSync(prep.savesDir));
   assert.ok(existsSync(prep.confPath));
@@ -432,7 +507,10 @@ test("prepareGameSession rejects invalid input and oversized games without lefto
   const baseWorkRoot = tempRoot(t, "jev-games-work2-");
   putFile(gameRoot, "BIG.BIN", Buffer.alloc(100));
 
-  assert.throws(() => prepareGameSession(null, { baseWorkRoot }), /invalid_game/);
+  assert.throws(
+    () => prepareGameSession(null, { baseWorkRoot }),
+    /invalid_game/,
+  );
   assert.throws(
     () => prepareGameSession({ dir: "", exe: "X.EXE" }, { baseWorkRoot }),
     /invalid_game/,
@@ -442,7 +520,11 @@ test("prepareGameSession rejects invalid input and oversized games without lefto
     /invalid_game/,
   );
   assert.throws(
-    () => prepareGameSession({ dir: join(baseWorkRoot, "missing"), exe: "X.EXE" }, { baseWorkRoot }),
+    () =>
+      prepareGameSession(
+        { dir: join(baseWorkRoot, "missing"), exe: "X.EXE" },
+        { baseWorkRoot },
+      ),
     /game_dir_not_found/,
   );
   const filePath = putFile(baseWorkRoot, "notadir.txt", "x");
@@ -452,13 +534,16 @@ test("prepareGameSession rejects invalid input and oversized games without lefto
   );
 
   assert.throws(
-    () => prepareGameSession(
-      { id: "BIG", dir: gameRoot, exe: "BIG.BIN" },
-      { baseWorkRoot, maxCopyBytes: 10 },
-    ),
+    () =>
+      prepareGameSession(
+        { id: "BIG", dir: gameRoot, exe: "BIG.BIN" },
+        { baseWorkRoot, maxCopyBytes: 10 },
+      ),
     /game_too_large/,
   );
-  const leftovers = readdirSync(baseWorkRoot).filter((name) => name.startsWith("jev-game-run-"));
+  const leftovers = readdirSync(baseWorkRoot).filter((name) =>
+    name.startsWith("jev-game-run-"),
+  );
   assert.deepEqual(leftovers, []);
 });
 
@@ -502,7 +587,10 @@ test("launchGame spawns detached with file descriptors and cleans up on spawn fa
   assert.equal(captured.args[5], "-savedir");
   assert.equal(captured.args[6], handle.savesDir);
   assert.equal(captured.options.detached, true);
-  assert.deepEqual(captured.options.stdio.slice(1).map((v) => typeof v), ["number", "number"]);
+  assert.deepEqual(
+    captured.options.stdio.slice(1).map((v) => typeof v),
+    ["number", "number"],
+  );
   assert.equal(captured.options.stdio[0], "ignore");
   assert.equal(captured.options.env.CUSTOM_VAR, "1");
   assert.equal(fakeChild.unrefCalled, true);
@@ -510,7 +598,9 @@ test("launchGame spawns detached with file descriptors and cleans up on spawn fa
   assert.equal(handle.pid, 4242);
   assert.equal(handle.binary, "/fake/dosbox-x");
   assert.equal(handle.app, "dosbox-x");
-  assert.ok(typeof handle.startedAt === "string" && handle.startedAt.length > 0);
+  assert.ok(
+    typeof handle.startedAt === "string" && handle.startedAt.length > 0,
+  );
   assert.ok(handle.workRoot.startsWith(baseWorkRoot));
   assert.ok(existsSync(handle.confPath));
   assert.ok(existsSync(handle.stdoutLog));
@@ -540,7 +630,9 @@ test("launchGame spawns detached with file descriptors and cleans up on spawn fa
   assert.ok(spawnError);
   assert.match(spawnError.message, /spawn boom/);
   const leftovers = readdirSync(baseWorkRoot).filter(
-    (name) => name.startsWith("jev-game-run-") && join(baseWorkRoot, name) !== handle.workRoot,
+    (name) =>
+      name.startsWith("jev-game-run-") &&
+      join(baseWorkRoot, name) !== handle.workRoot,
   );
   assert.deepEqual(leftovers, []);
 });
@@ -619,7 +711,12 @@ test("stopGame sends SIGTERM, escalates to SIGKILL, is idempotent and tolerates 
     };
     const result = await stopGame(
       { pid: 5002, workRoot: workRoot2 },
-      { killImpl, sleepImpl: async () => {}, timeoutMs: 150, removeWorkDir: false },
+      {
+        killImpl,
+        sleepImpl: async () => {},
+        timeoutMs: 150,
+        removeWorkDir: false,
+      },
     );
     assert.deepEqual(result, {
       ok: true,
@@ -645,7 +742,12 @@ test("stopGame sends SIGTERM, escalates to SIGKILL, is idempotent and tolerates 
     };
     const result = await stopGame(
       { pid: 5003 },
-      { killImpl, sleepImpl: async () => {}, timeoutMs: 100, removeWorkDir: false },
+      {
+        killImpl,
+        sleepImpl: async () => {},
+        timeoutMs: 100,
+        removeWorkDir: false,
+      },
     );
     assert.deepEqual(result, {
       ok: true,

@@ -412,6 +412,8 @@ export function createCaptureAdapter({
     outPath = null,
     maxEdge: edge,
     jpegQuality: quality,
+    pid = null,
+    app = null,
   } = {}) {
     let outAbs;
     if (outPath) {
@@ -423,10 +425,18 @@ export function createCaptureAdapter({
       outAbs = join(dir, `capture-${stamp}.jpg`);
     }
     const args = ["--out", outAbs, ...encodeArgs(edge, quality)];
+    if (pid != null) {
+      const n = Number(pid);
+      if (Number.isInteger(n) && n > 1) args.push("--pid", String(n));
+    }
+    if (typeof app === "string" && app.trim() !== "") {
+      args.push("--app", app.trim());
+    }
     const parsed = assertHelperSuccess("capture", invoke({ args }));
     const { width, height } = requireDimensions(parsed, "capture");
     requireShortSide(width, height, "capture");
     const verified = verifyOutputFile(outAbs, parsed, "capture");
+    const winBounds = normalizeWindowBounds(parsed.windowBounds);
     return {
       image: {
         path: outAbs,
@@ -435,6 +445,7 @@ export function createCaptureAdapter({
         width,
         height,
       },
+      ...(winBounds ? { windowBounds: winBounds, captureScope: "window" } : {}),
     };
   }
 
@@ -719,7 +730,7 @@ function buildInputPayload(kind, intent, params) {
       const x = finiteNumber(params.x ?? intent.x);
       const y = finiteNumber(params.y ?? intent.y);
       if (x === null || y === null) return { error: "invalid_point" };
-      return { payload: { kind, x, y } };
+      return { payload: applyInputScope({ kind, x, y }, params, intent) };
     }
     case "click_element": {
       let axTarget = null;
@@ -774,12 +785,23 @@ function buildInputPayload(kind, intent, params) {
     }
     case "type_text": {
       if (typeof params.text !== "string") return { error: "invalid_text" };
-      return { payload: { kind, text: params.text } };
+      return {
+        payload: applyInputScope({ kind, text: params.text }, params, intent),
+      };
     }
     case "key": {
       const chord = String(params.chord ?? "").trim();
       if (!chord) return { error: "unknown_key_chord" };
-      return { payload: { kind, chord } };
+      const payload = { kind, chord };
+      const rawHold = params.holdMs ?? intent.holdMs;
+      if (rawHold !== undefined && rawHold !== null) {
+        const hold = Number(rawHold);
+        if (!Number.isFinite(hold) || hold < 0 || hold > 3000) {
+          return { error: "invalid_hold_ms" };
+        }
+        payload.holdMs = hold;
+      }
+      return { payload: applyInputScope(payload, params, intent) };
     }
     case "scroll": {
       const dx = finiteNumber(params.dx ?? 0) ?? 0;
@@ -800,6 +822,12 @@ function buildInputPayload(kind, intent, params) {
       if (typeof params.app === "string" && params.app)
         payload.app = params.app;
       if (params.allWindows === true) payload.allWindows = true;
+      const scopePid = finiteNumber(
+        params.pid ?? params.targetPid ?? intent.pid,
+      );
+      if (scopePid !== null && Number.isInteger(scopePid) && scopePid > 1) {
+        payload.pid = scopePid;
+      }
       return { payload };
     }
     case "read_screen":
@@ -941,11 +969,22 @@ function roundMs(value) {
   return Math.round(value * 100) / 100;
 }
 
-function resolveCaptureResult(capture) {
+function applyInputScope(payload, params, intent) {
+  const scopePid = finiteNumber(params.pid ?? params.targetPid ?? intent.pid);
+  if (scopePid !== null && Number.isInteger(scopePid) && scopePid > 1) {
+    payload.pid = scopePid;
+    if (params.focusIfNeeded === true || intent.focusIfNeeded === true) {
+      payload.focusIfNeeded = true;
+    }
+  }
+  return payload;
+}
+
+function resolveCaptureResult(capture, target = {}) {
   let result;
-  if (typeof capture === "function") result = capture();
+  if (typeof capture === "function") result = capture(target);
   else if (capture && typeof capture.capture === "function")
-    result = capture.capture();
+    result = capture.capture(target);
   else result = capture;
   if (!result || typeof result !== "object") {
     throw new LiveAdapterError(
@@ -984,6 +1023,9 @@ function resolveCaptureResult(capture) {
       "controller live: capture frame needs image width and height",
     );
   }
+  const capBounds = normalizeWindowBounds(
+    result.windowBounds ?? image.windowBounds,
+  );
   return {
     image: {
       path: image.path,
@@ -995,6 +1037,7 @@ function resolveCaptureResult(capture) {
       width,
       height,
     },
+    ...(capBounds ? { windowBounds: capBounds, captureScope: "window" } : {}),
   };
 }
 
@@ -1055,12 +1098,50 @@ function resolveAxResult(ax, { pid = null, app = "" } = {}) {
 
 function resolveLiveFrameInputs(capture, ax, target = {}) {
   const captureStarted = performance.now();
-  const captured = resolveCaptureResult(capture);
+  const hasPid =
+    target &&
+    target.pid !== null &&
+    target.pid !== undefined &&
+    target.pid !== "";
+  // Adapters enforce pid XOR app on ax dump; pid is authoritative when both
+  // are given, while callers still pass target.app for the state label.
+  const selector = hasPid
+    ? { pid: target.pid, app: "" }
+    : { pid: null, app: target?.app ?? "" };
+  const captured = resolveCaptureResult(capture, selector);
   const captureMs = performance.now() - captureStarted;
   const axStarted = performance.now();
-  const dumped = resolveAxResult(ax, target);
+  const dumped = resolveAxResult(ax, selector);
   const axMs = performance.now() - axStarted;
   return { captured, captureMs, dumped, axMs };
+}
+
+// When capture returned a window-only image, OCR boxes are window-local in
+// window points while AX boxes are already global. AX elements come first in
+// buildState's merged list (OCR dedup only drops OCR records), so shift only
+// elements after axCount and record window origin/size for click_point.
+function applyWindowCaptureScope(state, axCount, capBounds) {
+  if (!capBounds || !state || typeof state !== "object") return;
+  const ox = Math.round(capBounds.x);
+  const oy = Math.round(capBounds.y);
+  const items = Array.isArray(state.elements) ? state.elements : [];
+  for (let i = Math.max(0, axCount); i < items.length; i++) {
+    const b = items[i]?.bbox;
+    if (Array.isArray(b) && b.length >= 4) {
+      items[i].bbox = [b[0] + ox, b[1] + oy, b[2], b[3]];
+    }
+  }
+  state.screen = {
+    width: Math.round(capBounds.w),
+    height: Math.round(capBounds.h),
+  };
+  state.captureScope = "window";
+  state.windowBounds = {
+    x: capBounds.x,
+    y: capBounds.y,
+    w: capBounds.w,
+    h: capBounds.h,
+  };
 }
 
 function liveResult({
@@ -1122,19 +1203,25 @@ function perceiveLiveSync({
     { pid, app },
   );
   const image = captured.image;
+  const capBounds = captured.windowBounds ?? null;
   const appName = app || dumped.app || "";
   const title = windowTitle || dumped.windowTitle || "";
   const axNodes = dumped.nodes;
   const screenshot = { path: image.path, sha256: image.sha256 };
-  const screen =
-    dumped.width > 0 && dumped.height > 0
+  const screen = capBounds
+    ? { width: Math.round(capBounds.w), height: Math.round(capBounds.h) }
+    : dumped.width > 0 && dumped.height > 0
       ? { width: dumped.width, height: dumped.height }
       : { width: image.width, height: image.height };
+  const ocrWidth = capBounds ? capBounds.w : image.width;
+  const ocrHeight = capBounds ? capBounds.h : image.height;
   const elementRefs = {};
   const scope = {
     targetPid: dumped.pid,
     frontmostPid: dumped.frontmostPid,
-    windowBounds: dumped.windowBounds,
+    windowBounds: capBounds
+      ? { x: 0, y: 0, w: capBounds.w, h: capBounds.h }
+      : dumped.windowBounds,
     elementRefs,
   };
 
@@ -1146,8 +1233,8 @@ function perceiveLiveSync({
       image: image.path,
       app: appName,
       windowTitle: title,
-      width: image.width,
-      height: image.height,
+      width: ocrWidth,
+      height: ocrHeight,
       screen,
       axNodes,
       screenshot,
@@ -1165,8 +1252,8 @@ function perceiveLiveSync({
     state = buildState({
       app: appName,
       windowTitle: title,
-      width: image.width,
-      height: image.height,
+      width: ocrWidth,
+      height: ocrHeight,
       screen,
       ocrLines: [],
       axNodes,
@@ -1176,6 +1263,7 @@ function perceiveLiveSync({
     });
     buildMs = performance.now() - buildStarted;
   }
+  applyWindowCaptureScope(state, axNodes.length, capBounds);
   return liveResult({
     state,
     image,
@@ -1213,19 +1301,25 @@ async function perceiveLiveViaRunner({
     { pid, app },
   );
   const image = captured.image;
+  const capBounds = captured.windowBounds ?? null;
   const appName = app || dumped.app || "";
   const title = windowTitle || dumped.windowTitle || "";
   const axNodes = dumped.nodes;
   const screenshot = { path: image.path, sha256: image.sha256 };
-  const screen =
-    dumped.width > 0 && dumped.height > 0
+  const screen = capBounds
+    ? { width: Math.round(capBounds.w), height: Math.round(capBounds.h) }
+    : dumped.width > 0 && dumped.height > 0
       ? { width: dumped.width, height: dumped.height }
       : { width: image.width, height: image.height };
+  const ocrWidth = capBounds ? capBounds.w : image.width;
+  const ocrHeight = capBounds ? capBounds.h : image.height;
   const elementRefs = {};
   const scope = {
     targetPid: dumped.pid,
     frontmostPid: dumped.frontmostPid,
-    windowBounds: dumped.windowBounds,
+    windowBounds: capBounds
+      ? { x: 0, y: 0, w: capBounds.w, h: capBounds.h }
+      : dumped.windowBounds,
     elementRefs,
   };
 
@@ -1253,8 +1347,8 @@ async function perceiveLiveViaRunner({
     state = buildState({
       app: appName,
       windowTitle: title,
-      width: item.width ?? image.width,
-      height: item.height ?? image.height,
+      width: capBounds ? ocrWidth : (item.width ?? image.width),
+      height: capBounds ? ocrHeight : (item.height ?? image.height),
       screen,
       ocrLines: item.lines ?? [],
       axNodes,
@@ -1268,8 +1362,8 @@ async function perceiveLiveViaRunner({
     state = buildState({
       app: appName,
       windowTitle: title,
-      width: image.width,
-      height: image.height,
+      width: ocrWidth,
+      height: ocrHeight,
       screen,
       ocrLines: [],
       axNodes,
@@ -1279,6 +1373,7 @@ async function perceiveLiveViaRunner({
     });
     buildMs = performance.now() - buildStarted;
   }
+  applyWindowCaptureScope(state, axNodes.length, capBounds);
   return liveResult({
     state,
     image,

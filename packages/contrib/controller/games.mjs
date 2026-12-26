@@ -176,7 +176,8 @@ function makeSpec({ id, title, dir, exe, aliases, cycles, prompt, source }) {
     exe,
     kind: kindFromExe(exe),
     aliases,
-    cycles: typeof cycles === "number" && Number.isFinite(cycles) ? cycles : null,
+    cycles:
+      typeof cycles === "number" && Number.isFinite(cycles) ? cycles : null,
     prompt: typeof prompt === "string" ? prompt : null,
     source,
   };
@@ -233,7 +234,8 @@ function pickHeuristicLaunchFile(dir, dirName, fileEntries) {
     const matching = candidates.exe.filter(
       (exe) => gameStem && exe.stem === gameStem,
     );
-    const chosen = matching.length > 0 ? pickLargest(matching) : pickLargest(candidates.exe);
+    const chosen =
+      matching.length > 0 ? pickLargest(matching) : pickLargest(candidates.exe);
     return chosen.name;
   }
 
@@ -267,8 +269,7 @@ function buildGameSpec(dir, dirName, env = process.env) {
     try {
       const parsed = JSON.parse(readFileSync(join(dir, manifestFile), "utf8"));
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const wanted =
-          typeof parsed.exe === "string" ? parsed.exe.trim() : "";
+        const wanted = typeof parsed.exe === "string" ? parsed.exe.trim() : "";
         const actualExe = wanted
           ? fileByNameLower.get(wanted.toLowerCase())
           : null;
@@ -384,7 +385,10 @@ function buildGameSpec(dir, dirName, env = process.env) {
   });
 }
 
-export function discoverGames({ rootDir = DEFAULT_GAMES_DIR, env = process.env } = {}) {
+export function discoverGames({
+  rootDir = DEFAULT_GAMES_DIR,
+  env = process.env,
+} = {}) {
   const expanded = expandHome(rootDir, env);
   if (!expanded) return [];
   const root = resolve(expanded);
@@ -454,9 +458,11 @@ function scoreGame(norm, game) {
     }
     if (norm.length >= 3) {
       if (key.startsWith(norm)) best = Math.max(best, 700);
-      else if (key.length >= 3 && norm.startsWith(key)) best = Math.max(best, 700);
+      else if (key.length >= 3 && norm.startsWith(key))
+        best = Math.max(best, 700);
       if (key.includes(norm)) best = Math.max(best, 500);
-      else if (key.length >= 3 && norm.includes(key)) best = Math.max(best, 500);
+      else if (key.length >= 3 && norm.includes(key))
+        best = Math.max(best, 500);
     }
   }
   return best;
@@ -519,7 +525,10 @@ export function matchGame(query, games) {
   return bestScore > 0 ? best : null;
 }
 
-export function dosboxBinary({ env = process.env, existsSyncFn = existsSync } = {}) {
+export function dosboxBinary({
+  env = process.env,
+  existsSyncFn = existsSync,
+} = {}) {
   const check = typeof existsSyncFn === "function" ? existsSyncFn : existsSync;
   const override =
     env && typeof env.DOSBOX_X_BIN === "string" ? env.DOSBOX_X_BIN.trim() : "";
@@ -530,7 +539,11 @@ export function dosboxBinary({ env = process.env, existsSyncFn = existsSync } = 
   return null;
 }
 
-function assertConfString(value, fieldName, { allowLineBreaks = false, allowQuote = false } = {}) {
+function assertConfString(
+  value,
+  fieldName,
+  { allowLineBreaks = false, allowQuote = false } = {},
+) {
   if (typeof value !== "string" || value.trim() === "") {
     throw new Error(`invalid conf field: ${fieldName}`);
   }
@@ -808,10 +821,8 @@ export async function stopGame(
     typeof sleepImpl === "function"
       ? sleepImpl
       : (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
-  const exists =
-    typeof existsSyncFn === "function" ? existsSyncFn : existsSync;
-  const remove =
-    typeof rmSyncFn === "function" ? rmSyncFn : rmSync;
+  const exists = typeof existsSyncFn === "function" ? existsSyncFn : existsSync;
+  const remove = typeof rmSyncFn === "function" ? rmSyncFn : rmSync;
 
   const pid =
     handle &&

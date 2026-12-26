@@ -409,9 +409,130 @@ func findRunningApp(name: String?) -> NSRunningApplication? {
     return nil
 }
 
-func focusWindow(title: String?, appName: String?, allWindows: Bool) -> Outcome {
+func sessionIsLockedOrInactive() -> Bool {
+    guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+        return false
+    }
+    if let locked = dict["CGSSessionScreenIsLocked"] as? Bool, locked { return true }
+    if let onConsole = dict["kCGSSessionOnConsoleKey"] as? Bool, !onConsole {
+        return true
+    }
+    return false
+}
+
+func targetPidFromRequest(_ request: [String: Any]) -> (pid_t?, String?) {
+    let raw = request["pid"] ?? request["targetPid"]
+    if raw == nil || raw is NSNull { return (nil, nil) }
+    guard let value = number(raw), value.isFinite, value.rounded() == value,
+        value > 1, value <= Double(Int32.max)
+    else { return (nil, "invalid_target_pid") }
+    return (pid_t(Int32(value)), nil)
+}
+
+// Verifies the session is unlocked and, when a target pid is given, that the
+// target app is frontmost (optionally activating it first with a bounded wait)
+// before any event is posted. Returns nil on success or a refusal error code.
+func ensureTargetFrontmost(targetPid: pid_t?, focusIfNeeded: Bool) -> String? {
+    if sessionIsLockedOrInactive() { return "screen_locked" }
+    guard let pid = targetPid else { return nil }
+    guard let app = NSRunningApplication(processIdentifier: pid) else {
+        return "target_not_found"
+    }
+    if app.activationPolicy == .prohibited || isForbiddenApp(app) {
+        return "target_not_allowed"
+    }
+    let currentFront = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    if currentFront == pid { return nil }
+    guard focusIfNeeded else { return "target_not_frontmost" }
+    _ = app.activate(options: [])
+    let deadline = Date(timeIntervalSinceNow: 0.45)
+    while Date() < deadline {
+        if sessionIsLockedOrInactive() { return "screen_locked" }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+            return nil
+        }
+        RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.025))
+    }
+    return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        ? nil : "target_not_frontmost"
+}
+
+func modifierEntries(flags: CGEventFlags) -> [(code: CGKeyCode, flag: CGEventFlags)] {
+    var list: [(CGKeyCode, CGEventFlags)] = []
+    if flags.contains(.maskShift) { list.append((56, .maskShift)) }
+    if flags.contains(.maskControl) { list.append((59, .maskControl)) }
+    if flags.contains(.maskAlternate) { list.append((58, .maskAlternate)) }
+    if flags.contains(.maskCommand) { list.append((55, .maskCommand)) }
+    return list
+}
+
+// Holds modifiers and the main key down for holdMs and always releases every
+// pressed key via defer, even when a CGEvent allocation or post fails mid-hold.
+func postHeldChord(code: CGKeyCode, flags: CGEventFlags, holdMs: Double) -> Bool {
+    let mods = modifierEntries(flags: flags)
+    var pressedMods: [CGKeyCode] = []
+    var mainDown = false
+    defer {
+        if mainDown,
+            let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
+        {
+            up.flags = flags
+            up.post(tap: .cghidEventTap)
+        }
+        for m in pressedMods.reversed() {
+            if let up = CGEvent(keyboardEventSource: nil, virtualKey: m, keyDown: false) {
+                up.flags = flags
+                up.post(tap: .cghidEventTap)
+            }
+        }
+    }
+    for m in mods {
+        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: m.code, keyDown: true)
+        else { return false }
+        down.flags = flags
+        if !postEvent(down) { return false }
+        pressedMods.append(m.code)
+        usleep(4_000)
+    }
+    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true) else {
+        return false
+    }
+    down.flags = flags
+    if !postEvent(down) { return false }
+    mainDown = true
+    let ms = min(max(holdMs, 1.0), 5000.0)
+    usleep(useconds_t(ms * 1000.0))
+    if let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) {
+        up.flags = flags
+        _ = postEvent(up)
+    }
+    mainDown = false
+    for m in pressedMods.reversed() {
+        if let up = CGEvent(keyboardEventSource: nil, virtualKey: m, keyDown: false) {
+            up.flags = flags
+            _ = postEvent(up)
+        }
+    }
+    pressedMods.removeAll()
+    return true
+}
+
+func focusWindow(
+    title: String?, appName: String?, allWindows: Bool, targetPid: pid_t? = nil
+) -> Outcome {
     var outcome = Outcome()
-    guard let running = findRunningApp(name: appName) else {
+    let running: NSRunningApplication?
+    if let pid = targetPid {
+        running = NSRunningApplication(processIdentifier: pid)
+        if let app = running, isForbiddenApp(app) {
+            outcome.error = "app_not_allowed"
+            outcome.exitCode = 2
+            return outcome
+        }
+    } else {
+        running = findRunningApp(name: appName)
+    }
+    guard let running = running else {
         outcome.error = "app_not_found"
         outcome.exitCode = 2
         return outcome
@@ -484,6 +605,22 @@ func focusWindow(title: String?, appName: String?, allWindows: Bool) -> Outcome 
 
 var outcome = Outcome()
 
+let (targetPid, targetPidError) = targetPidFromRequest(request)
+let focusIfNeeded = (request["focusIfNeeded"] as? Bool) ?? false
+if let targetPidError = targetPidError {
+    outcome.error = targetPidError
+    outcome.exitCode = 2
+}
+let actingKinds: Set<String> = [
+    "click_point", "click_element", "type_text", "key", "scroll", "open_app",
+    "focus_window",
+]
+if outcome.error == nil && actingKinds.contains(kind) && sessionIsLockedOrInactive() {
+    outcome.error = "screen_locked"
+    outcome.exitCode = 6
+}
+
+if outcome.error == nil {
 switch kind {
 case "click_point":
     guard let x = number(request["x"]), let y = number(request["y"]),
@@ -491,6 +628,11 @@ case "click_point":
     else {
         outcome.error = "invalid_point"
         outcome.exitCode = 2
+        break
+    }
+    if let scopeError = ensureTargetFrontmost(targetPid: targetPid, focusIfNeeded: focusIfNeeded) {
+        outcome.error = scopeError
+        outcome.exitCode = scopeError == "target_not_frontmost" ? 7 : 2
         break
     }
     if !clickAt(CGPoint(x: x, y: y)) {
@@ -578,6 +720,11 @@ case "type_text":
         outcome.exitCode = 2
         break
     }
+    if let scopeError = ensureTargetFrontmost(targetPid: targetPid, focusIfNeeded: focusIfNeeded) {
+        outcome.error = scopeError
+        outcome.exitCode = scopeError == "target_not_frontmost" ? 7 : 2
+        break
+    }
     if let error = typeText(textToType) {
         outcome.error = error
         outcome.exitCode = 1
@@ -590,19 +737,35 @@ case "key":
         outcome.exitCode = 2
         break
     }
-    guard
-        let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
-        let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
-    else {
+    let holdMs: Double
+    if let rawHold = request["holdMs"] {
+        guard let parsedHold = number(rawHold), parsedHold.isFinite,
+            parsedHold >= 0, parsedHold <= 3000
+        else {
+            outcome.error = "invalid_hold_ms"
+            outcome.exitCode = 2
+            break
+        }
+        holdMs = parsedHold
+    } else {
+        holdMs = 5
+    }
+    if let scopeError = ensureTargetFrontmost(targetPid: targetPid, focusIfNeeded: focusIfNeeded) {
+        outcome.error = scopeError
+        outcome.exitCode = scopeError == "target_not_frontmost" ? 7 : 2
+        break
+    }
+    if !postHeldChord(code: code, flags: flags, holdMs: holdMs) {
         outcome.error = "event_post_failed"
         outcome.exitCode = 1
         break
     }
-    down.flags = flags
-    up.flags = flags
-    down.post(tap: .cghidEventTap)
-    usleep(5_000)
-    up.post(tap: .cghidEventTap)
+    if request["holdMs"] != nil {
+        outcome.extra["holdMs"] = holdMs
+    }
+    if let pid = targetPid {
+        outcome.extra["pid"] = Int(pid)
+    }
 case "scroll":
     let dx = number(request["dx"]) ?? 0
     let dy = number(request["dy"]) ?? 0
@@ -635,12 +798,14 @@ case "focus_window":
     outcome = focusWindow(
         title: request["title"] as? String,
         appName: (request["app"] as? String) ?? (request["name"] as? String),
-        allWindows: (request["allWindows"] as? Bool) ?? false)
+        allWindows: (request["allWindows"] as? Bool) ?? false,
+        targetPid: targetPid)
 case "read_screen":
     break
 default:
     outcome.error = "unsupported_action"
     outcome.exitCode = 2
+}
 }
 
 finish(

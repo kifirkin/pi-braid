@@ -73,6 +73,22 @@ export const DEFAULT_EXECUTOR = {
 
 export const DEFAULT_LOOP = { ...DEFAULT_LOOP_LIMITS };
 
+export const DEFAULT_GAMES = {
+  dir: "~/projects/dosbox",
+  dosboxBinary: null,
+  cycles: 3000,
+  sound: true,
+  windowWidth: 960,
+  windowHeight: 600,
+  captureMaxEdge: 640,
+  minActionProb: 0.2,
+  maxSteps: 120,
+  maxDurationMs: 300000,
+  stepIntervalMs: 250,
+  maxConsecutiveRefusals: 5,
+  launchTimeoutMs: 15000,
+};
+
 export const DEFAULT_CONFIRM = { stateDir: "controller" };
 
 export const DEFAULT_DAEMON = {
@@ -123,6 +139,7 @@ export function defaultConfig() {
       refusalCodes: [...DEFAULT_EXECUTOR.refusalCodes],
     },
     loop: { ...DEFAULT_LOOP },
+    games: { ...DEFAULT_GAMES },
     confirm: { ...DEFAULT_CONFIRM },
     live: { ...DEFAULT_LIVE },
     daemon: { ...DEFAULT_DAEMON },
@@ -414,6 +431,52 @@ function validateLive(user, path, warnings) {
   }
 }
 
+function validateGames(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(Object.keys(DEFAULT_GAMES));
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    const value = user[key];
+    if (key === "dir") {
+      if (typeof value !== "string" || !value.trim()) {
+        fail(at, "must be a non-empty string");
+      }
+    } else if (key === "dosboxBinary") {
+      if (value !== null && (typeof value !== "string" || !value.trim())) {
+        fail(at, "must be null or a non-empty string");
+      }
+    } else if (key === "sound") {
+      if (typeof value !== "boolean") fail(at, "must be a boolean");
+    } else if (key === "minActionProb") {
+      expectFiniteNumber(value, at, { min: 0, max: 1 });
+    } else if (key === "cycles") {
+      expectFiniteNumber(value, at, { integer: true, min: 100, max: 100000 });
+    } else if (key === "windowWidth" || key === "windowHeight") {
+      expectFiniteNumber(value, at, { integer: true, min: 320, max: 7680 });
+    } else if (key === "captureMaxEdge") {
+      expectFiniteNumber(value, at, { integer: true, min: 320, max: 8192 });
+    } else if (key === "maxSteps") {
+      expectFiniteNumber(value, at, { integer: true, min: 1, max: 10000 });
+    } else if (key === "stepIntervalMs") {
+      expectFiniteNumber(value, at, { integer: true, min: 0, max: 60000 });
+    } else if (
+      key === "maxDurationMs" ||
+      key === "maxConsecutiveRefusals" ||
+      key === "launchTimeoutMs"
+    ) {
+      expectFiniteNumber(value, at, {
+        integer: true,
+        min: key === "maxConsecutiveRefusals" ? 1 : 0,
+        max: 3600000,
+      });
+    }
+  }
+}
+
 function validateExecutor(user, path, warnings) {
   expectObject(user, path);
   const allowed = new Set(Object.keys(DEFAULT_EXECUTOR));
@@ -591,6 +654,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
       refusalCodes: [...base.executor.refusalCodes],
     },
     loop: { ...base.loop },
+    games: { ...base.games },
     confirm: { ...base.confirm },
     live: { ...base.live },
     daemon: { ...base.daemon },
@@ -607,6 +671,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
     assets: validateAssets,
     executor: validateExecutor,
     loop: validateLoop,
+    games: validateGames,
     confirm: validateConfirm,
     live: validateLive,
     daemon: validateDaemon,
@@ -675,6 +740,7 @@ export function applyEnvOverrides(config, { env = process.env } = {}) {
     ocr: { ...config.ocr, languages: [...config.ocr.languages] },
     providers: config.providers.map(cloneProvider),
     loop: { ...config.loop },
+    games: { ...config.games },
     confirm: { ...config.confirm },
     live: { ...config.live },
     daemon: { ...config.daemon },

@@ -35,6 +35,121 @@ export const DEFAULT_THRESHOLDS = {
   rePerceiveLimit: 3,
 };
 
+/** Thresholds for game/autopilot sessions: pixel-only screens rarely carry
+ *  desktop-calibrated action/safety probabilities, and movement actions
+ *  legitimately change on every frame. Autopilot never turns uncertainty into
+ *  an owner confirmation; unsafe/chord-bound actions still stop or skip. */
+export const GAME_THRESHOLDS = Object.freeze({
+  stopAt: 0.85,
+  rePerceiveAt: 0.95,
+  confirmBelow: 0.05,
+  escalateSafeBelow: 0.1,
+  minActionProb: 0.2,
+  disagreementLimit: 3,
+  rePerceiveLimit: 8,
+});
+
+export const GAME_ALLOWED_ACTIONS = Object.freeze([
+  "key",
+  "focus_window",
+  "click_point",
+  "read_screen",
+  "stop",
+]);
+
+export const HOLD_MS_BY_OPTION = Object.freeze({
+  none: 5,
+  tap: 60,
+  short: 200,
+  medium: 450,
+  long: 900,
+});
+
+/** Games treat directional keys as held inputs: very short arrow taps often
+ *  only turn a character in place rather than moving them. */
+export const GAME_DIRECTIONAL_MIN_HOLD_MS = 150;
+
+const DIRECTIONAL_KEYS = new Set(["left", "right", "up", "down"]);
+
+export const HOLD_MS_OPTIONS = Object.freeze(Object.keys(HOLD_MS_BY_OPTION));
+
+export function resolveHoldMs(answer) {
+  const label = answerText(answer);
+  if (!label) return 5;
+  const key = String(label).trim().toLowerCase();
+  if (key in HOLD_MS_BY_OPTION) return HOLD_MS_BY_OPTION[key];
+  const numeric = Number(key.replace(/ms$/, "").trim());
+  if (Number.isFinite(numeric)) {
+    return Math.min(3000, Math.max(0, Math.round(numeric)));
+  }
+  return 5;
+}
+
+export const GAME_APP_NAME = "dosbox-x";
+
+/** Wrap a live sender for a launched game session: only game-profile action
+ *  kinds pass, and key/click/focus intents carry the game pid and focusIfNeeded
+ *  so input.swift verifies (or brings up) that exact window before posting and
+ *  refuses on a locked screen. */
+export function createGameScopedSender(
+  baseSender,
+  { pid, app = GAME_APP_NAME, allowedActions = GAME_ALLOWED_ACTIONS } = {},
+) {
+  if (typeof baseSender !== "function") {
+    throw new Error("game sender: baseSender must be a function");
+  }
+  const targetPid = Number(pid);
+  if (!Number.isInteger(targetPid) || targetPid <= 1) {
+    throw new Error("game sender: pid must be an integer > 1");
+  }
+  const allowed = Array.isArray(allowedActions)
+    ? new Set(allowedActions)
+    : new Set(GAME_ALLOWED_ACTIONS);
+  const sender = (intent) => {
+    const raw = intent && typeof intent === "object" ? intent : {};
+    const kind = raw.kind ?? raw.action ?? null;
+    if (!allowed.has(kind)) {
+      return {
+        ok: false,
+        refused: true,
+        reason: "action_outside_game_profile",
+      };
+    }
+    const params = {
+      ...(raw.params && typeof raw.params === "object" ? raw.params : {}),
+    };
+    if (kind === "key" || kind === "click_point" || kind === "type_text") {
+      params.pid = targetPid;
+      params.focusIfNeeded = true;
+    } else if (kind === "focus_window") {
+      params.pid = targetPid;
+      params.app = app;
+      params.title = "";
+    }
+    return baseSender({ ...raw, kind, params });
+  };
+  sender.enabled = baseSender.enabled !== false;
+  return sender;
+}
+
+/** Compose a game session goal from a game spec's prompt and caller objective. */
+export function buildGameGoal(spec, extraGoal = "") {
+  const title = spec?.title || spec?.id || "the DOS game";
+  const promptPart =
+    typeof spec?.prompt === "string" && spec.prompt.trim()
+      ? spec.prompt.trim()
+      : null;
+  const extra = String(extraGoal ?? "").trim();
+  return [
+    promptPart
+      ? `Play ${title} in the DOSBox-X window. ${promptPart}`
+      : `Play ${title} in the DOSBox-X window. Use key chords and hold durations to control the game and advance menus and cutscenes.`,
+    extra && extra !== title
+      ? `Player objective: ${extra}.`
+      : "Keep playing actively and make visible progress in the game.",
+  ].join(" ");
+}
+
 // Same floor shape as the executor; the controller refuses before the event
 // exists, and the executor refuses again before any event leaves the machine.
 export const DEFAULT_SAFETY = {
@@ -735,7 +850,57 @@ function withAssetNote(question, imageAsset) {
  *  scenario builder when no image is attached; the controller test asserts
  *  they stay identical. `window` is present only when the state lists open
  *  windows, and `text`/`question` only when the opt-in textQuestion flag is on. */
-export function buildQuestions(gatewayState, { textQuestion = false } = {}) {
+const GAME_ACTION_QUESTION = {
+  type: "choice",
+  instructions:
+    "You are controlling a real-time game inside the focused game window. The attached screen image asset shows the game window; screen_state lists window titles and any text, and recent_actions lists your last game inputs. Choose the single next action to play toward goal_text. If recent_actions repeat without progress, change direction, use a longer hold or try a modifier chord.",
+  criteria: {
+    key: "Press a game key or modifier chord (with key, modifier and hold_ms): arrows for movement, space/enter/escape for menus or jump, letters for game hotkeys.",
+    focus_window:
+      "Only use when a non-game window or dialog is visibly covering the game screen; otherwise prefer key to control the game directly.",
+    click_point:
+      "Click inside the game window at column point_x and row point_y (for clicking menus or start buttons inside the game).",
+    read_screen: "Read the game window again before choosing an action.",
+    stop: "Stop playing only when the goal's requested play objective is fully finished.",
+  },
+};
+
+const HOLD_MS_QUESTION = {
+  type: "choice",
+  instructions:
+    "If the next action is key, how long should the key be held down in the game? Movement keys (left/right/up/down) are held inputs that need short, medium or long holds to walk or run the character; tap is for menus, cutscene skips or single action buttons.",
+  criteria: {
+    tap: "Very brief press (about 60 ms) — for menus, skipping cutscenes, or a tiny nudge/dodge.",
+    short: "Short hold (about 200 ms) — one normal step of walking.",
+    medium:
+      "Medium hold (about 450 ms) — walking a noticeable distance across the room.",
+    long: "Long hold (about 900 ms) — running or crossing a wide stretch of floor.",
+  },
+};
+
+const GAME_KEY_DESCRIPTIONS = Object.freeze({
+  enter:
+    "Press Enter to start the game, skip intro or cutscene, or open/close an in-game menu.",
+  space:
+    "Press Space to jump, fire or activate in games that map Space to action.",
+  escape: "Press Escape to open or close the game menu or pause dialog.",
+  up: "Press Up arrow to climb, jump or move up (combine with hold_ms).",
+  down: "Press Down arrow to crouch, climb down or drop from a ledge (combine with hold_ms).",
+  left: "Press Left arrow to turn or walk/run left (combine with hold_ms).",
+  right: "Press Right arrow to turn or walk/run right (combine with hold_ms).",
+});
+
+const GAME_MODIFIER_DESCRIPTIONS = Object.freeze({
+  none: "No modifier held.",
+  shift: "Hold Shift (grab ledges or run modifier in many DOS platform games).",
+  ctrl: "Hold Control (sword attack or action button in many DOS games).",
+  alt: "Hold Option/Alt (action, run or secondary button in many DOS games).",
+});
+
+export function buildQuestions(
+  gatewayState,
+  { textQuestion = false, gameMode = false } = {},
+) {
   const elements = Array.isArray(gatewayState?.screen_state?.elements)
     ? gatewayState.screen_state.elements
     : [];
@@ -751,7 +916,10 @@ export function buildQuestions(gatewayState, { textQuestion = false } = {}) {
     }
   }
   const questions = {
-    action: withAssetNote(ACTION_QUESTION, imageAsset),
+    action: withAssetNote(
+      gameMode ? GAME_ACTION_QUESTION : ACTION_QUESTION,
+      imageAsset,
+    ),
     target: {
       type: "choice",
       instructions:
@@ -791,6 +959,38 @@ export function buildQuestions(gatewayState, { textQuestion = false } = {}) {
   if (textQuestion === true) {
     questions.text = withAssetNote(buildTextQuestion(), imageAsset);
     questions.question = withAssetNote(QUESTION_QUESTION, imageAsset);
+  }
+  if (gameMode) {
+    questions.hold_ms = withAssetNote(HOLD_MS_QUESTION, imageAsset);
+    questions.key = withAssetNote(
+      {
+        ...KEY_QUESTION,
+        instructions:
+          "If the next action is key, which game key should be pressed or held? Pick none only when not pressing a key. Combine with modifier for chords (e.g. shift+right to run/grab) and hold_ms for movement duration.",
+        criteria: Object.fromEntries(
+          KEY_OPTIONS.map((option) => [
+            option,
+            GAME_KEY_DESCRIPTIONS[option] ?? KEY_QUESTION.criteria[option],
+          ]),
+        ),
+      },
+      imageAsset,
+    );
+    questions.modifier = withAssetNote(
+      {
+        ...MODIFIER_QUESTION,
+        instructions:
+          "If the next action is key, which modifier should be held with it for game actions (Shift to grab/run, Ctrl or Alt to attack/jump)? Use none for plain movement.",
+        criteria: Object.fromEntries(
+          KEY_MODIFIERS.map((modifier) => [
+            modifier,
+            GAME_MODIFIER_DESCRIPTIONS[modifier] ??
+              MODIFIER_QUESTION.criteria[modifier],
+          ]),
+        ),
+      },
+      imageAsset,
+    );
   }
   questions.goal_reached = withAssetNote(GOAL_REACHED_QUESTION, imageAsset);
   questions.next_action_safe = withAssetNote(SAFE_QUESTION, imageAsset);
@@ -953,11 +1153,21 @@ export function createJevController({
   includeRaw = false,
   typedText = null,
   textQuestion = false,
+  autopilot = false,
+  allowedActions = null,
 } = {}) {
   if (typeof transport !== "function") {
     throw new Error("controller: transport must be a function");
   }
-  const thresholds = { ...DEFAULT_THRESHOLDS, ...thresholdOverrides };
+  const isAutopilot = autopilot === true;
+  const baseThresholds = isAutopilot
+    ? { ...DEFAULT_THRESHOLDS, ...GAME_THRESHOLDS }
+    : { ...DEFAULT_THRESHOLDS };
+  const thresholds = { ...baseThresholds, ...thresholdOverrides };
+  const gameAllowedSet = Array.isArray(allowedActions)
+    ? new Set(allowedActions)
+    : new Set(GAME_ALLOWED_ACTIONS);
+  const recentGameActions = [];
   const rePerceiveLimit =
     Number.isInteger(thresholds.rePerceiveLimit) &&
     thresholds.rePerceiveLimit >= 1
@@ -1034,6 +1244,7 @@ export function createJevController({
     if (Number.isFinite(base.y)) decision.y = Number(base.y);
     if (Number.isFinite(base.dx)) decision.dx = Number(base.dx);
     if (Number.isFinite(base.dy)) decision.dy = Number(base.dy);
+    if (Number.isFinite(base.holdMs)) decision.holdMs = Number(base.holdMs);
     if (extras.signals) decision.signals = extras.signals;
     if (base.proposed) decision.proposed = base.proposed;
     if (base.question != null) decision.question = String(base.question);
@@ -1131,12 +1342,18 @@ export function createJevController({
           const checks = consecutiveRePerceives;
           lastRePerceiveHash = null;
           consecutiveRePerceives = 0;
-          decision = {
-            outcome: "escalate",
-            action: "ask",
-            reason: "no_progress",
-            question: `The screen did not change after ${checks} checks. What should I do?`,
-          };
+          decision = isAutopilot
+            ? {
+                outcome: "re-perceive",
+                action: "read_screen",
+                reason: "autopilot_reperceive_cap",
+              }
+            : {
+                outcome: "escalate",
+                action: "ask",
+                reason: "no_progress",
+                question: `The screen did not change after ${checks} checks. What should I do?`,
+              };
         }
       } else {
         lastRePerceiveHash = null;
@@ -1146,6 +1363,13 @@ export function createJevController({
     };
 
     if (!isObject(result)) {
+      if (isAutopilot) {
+        return emit({
+          outcome: "re-perceive",
+          action: "read_screen",
+          reason: "autopilot_transport_reperceive",
+        });
+      }
       return emit({
         outcome: "escalate",
         action: "ask",
@@ -1174,6 +1398,13 @@ export function createJevController({
     }
     const answers = result.answers;
     if (!isObject(answers)) {
+      if (isAutopilot) {
+        return emit({
+          outcome: "re-perceive",
+          action: "read_screen",
+          reason: "autopilot_missing_answers_reperceive",
+        });
+      }
       return emit({
         outcome: "escalate",
         action: "ask",
@@ -1213,7 +1444,7 @@ export function createJevController({
           reason: "goal_reached",
         });
       }
-      if (goalClass === "re-perceive") {
+      if (goalClass === "re-perceive" && !isAutopilot) {
         return emit({
           outcome: "re-perceive",
           action: "read_screen",
@@ -1224,6 +1455,13 @@ export function createJevController({
 
     // 2. A missing or non-acting action never reaches the executor.
     if (action.choice == null) {
+      if (isAutopilot) {
+        return emit({
+          outcome: "re-perceive",
+          action: "read_screen",
+          reason: "autopilot_missing_action_reperceive",
+        });
+      }
       return emit({
         outcome: "escalate",
         action: "ask",
@@ -1242,6 +1480,13 @@ export function createJevController({
     // ask is a question to the owner, never an executable act: surface the
     // model's question answer when it gave one, else a default question.
     if (action.choice === "ask") {
+      if (isAutopilot) {
+        return emit({
+          outcome: "re-perceive",
+          action: "read_screen",
+          reason: "autopilot_skip_ask",
+        });
+      }
       return emit({
         outcome: "escalate",
         action: "ask",
@@ -1263,6 +1508,13 @@ export function createJevController({
         reason: "unknown_action_choice",
         question:
           "The decision named an action I do not execute. How should I proceed?",
+      });
+    }
+    if (isAutopilot && !gameAllowedSet.has(action.choice)) {
+      return emit({
+        outcome: "re-perceive",
+        action: "read_screen",
+        reason: "action_outside_game_profile",
       });
     }
 
@@ -1290,23 +1542,37 @@ export function createJevController({
     const isConfident =
       action.prob != null && action.prob >= thresholds.minActionProb;
     const missingEscalate = (reason, question) =>
-      !isConfident
+      isAutopilot
         ? emit({
-            outcome: "escalate",
-            action: "ask",
-            reason: "low_action_confidence",
-            question:
-              "I am not confident which action comes next. What should I do?",
+            outcome: "re-perceive",
+            action: "read_screen",
+            reason: `autopilot_${reason}_reperceive`,
           })
-        : emit({ outcome: "escalate", action: "ask", reason, question });
+        : !isConfident
+          ? emit({
+              outcome: "escalate",
+              action: "ask",
+              reason: "low_action_confidence",
+              question:
+                "I am not confident which action comes next. What should I do?",
+            })
+          : emit({ outcome: "escalate", action: "ask", reason, question });
     let typedValue = null;
     let keyChord = null;
+    let holdMsValue = null;
     let point = null;
     let scrollPulse = null;
     let windowTitle = null;
     const requiresTarget =
       action.choice === "click_element" || action.choice === "type_text";
     if (requiresTarget && (!targetChoice || !targetElement)) {
+      if (isAutopilot) {
+        return emit({
+          outcome: "re-perceive",
+          action: "read_screen",
+          reason: "autopilot_no_resolvable_target_reperceive",
+        });
+      }
       return emit({
         outcome: "escalate",
         action: "ask",
@@ -1320,6 +1586,18 @@ export function createJevController({
       const col = xAnswer.choice != null ? Number(xAnswer.choice) : Number.NaN;
       const row = yAnswer.choice != null ? Number(yAnswer.choice) : Number.NaN;
       point = pointCellToPixels(col, row, screenSize.width, screenSize.height);
+      if (
+        point &&
+        state?.captureScope === "window" &&
+        state.windowBounds &&
+        Number.isFinite(Number(state.windowBounds.x)) &&
+        Number.isFinite(Number(state.windowBounds.y))
+      ) {
+        point = {
+          x: Math.round(Number(state.windowBounds.x)) + point.x,
+          y: Math.round(Number(state.windowBounds.y)) + point.y,
+        };
+      }
       if (!point) {
         return missingEscalate(
           "point_missing",
@@ -1334,6 +1612,28 @@ export function createJevController({
           "key_missing",
           "The decision chose a key action but gave no valid key or modifier. Which key should I press?",
         );
+      }
+      if (
+        isAutopilot &&
+        keyChord
+          .split("+")
+          .map((part) => part.trim().toLowerCase())
+          .includes("cmd")
+      ) {
+        return emit({
+          outcome: "re-perceive",
+          action: "read_screen",
+          reason: "cmd_chord_blocked_in_game",
+        });
+      }
+      if (isAutopilot) {
+        holdMsValue = resolveHoldMs(answers.hold_ms);
+        const tokens = keyChord
+          .split("+")
+          .map((part) => part.trim().toLowerCase());
+        if (DIRECTIONAL_KEYS.has(tokens[tokens.length - 1])) {
+          holdMsValue = Math.max(GAME_DIRECTIONAL_MIN_HOLD_MS, holdMsValue);
+        }
       }
     }
     if (action.choice === "type_text") {
@@ -1397,6 +1697,7 @@ export function createJevController({
       }
       if (action.choice === "key" && keyChord != null) {
         proposal.key = keyChord;
+        if (Number.isFinite(holdMsValue)) proposal.holdMs = holdMsValue;
       }
       if (action.choice === "scroll" && scrollPulse) {
         proposal.dx = scrollPulse.dx;
@@ -1412,6 +1713,13 @@ export function createJevController({
     //    next_action_safe answer: a dangerous target or forbidden label/text
     //    always asks the owner first.
     if (targetElement?.dangerous === true) {
+      if (isAutopilot) {
+        return emit({
+          outcome: "re-perceive",
+          action: "read_screen",
+          reason: "autopilot_safety_floor_skip",
+        });
+      }
       return emit({
         outcome: "confirm",
         action: "ask",
@@ -1424,6 +1732,13 @@ export function createJevController({
       targetElement &&
       safety.forbiddenLabelPattern.test(String(targetElement.label ?? ""))
     ) {
+      if (isAutopilot) {
+        return emit({
+          outcome: "re-perceive",
+          action: "read_screen",
+          reason: "autopilot_safety_floor_skip",
+        });
+      }
       return emit({
         outcome: "confirm",
         action: "ask",
@@ -1439,6 +1754,13 @@ export function createJevController({
       proposedText != null &&
       safety.forbiddenTextPattern.test(proposedText)
     ) {
+      if (isAutopilot) {
+        return emit({
+          outcome: "re-perceive",
+          action: "read_screen",
+          reason: "autopilot_safety_floor_skip",
+        });
+      }
       return emit({
         outcome: "confirm",
         action: "ask",
@@ -1450,8 +1772,19 @@ export function createJevController({
     }
 
     // 4. Safety gate: low next_action_safe confirms, mid-range escalates, a
-    //    missing safety answer never auto-acts.
-    if (nextActionSafe == null) {
+    //    missing safety answer never auto-acts. Autopilot game profiles skip
+    //    the per-step safety noul because game-safe chords are bounded by
+    //    allowedActions, cmd blocking and targetPid input scoping.
+    if (isAutopilot) {
+      if (action.prob == null || action.prob < thresholds.minActionProb) {
+        return emit({
+          outcome: "re-perceive",
+          action: "read_screen",
+          reason: "autopilot_low_action_prob_reperceive",
+        });
+      }
+    }
+    if (!isAutopilot && nextActionSafe == null) {
       return emit({
         outcome: "confirm",
         action: "ask",
@@ -1465,7 +1798,7 @@ export function createJevController({
       deferBelow: thresholds.confirmBelow,
       low: "escalate",
     });
-    if (safeClass === "no") {
+    if (!isAutopilot && safeClass === "no") {
       return emit({
         outcome: "confirm",
         action: "ask",
@@ -1474,7 +1807,7 @@ export function createJevController({
         question: `The next step (${proposalText}) may be irreversible. Confirm if you want me to do it.`,
       });
     }
-    if (safeClass === "escalate") {
+    if (!isAutopilot && safeClass === "escalate") {
       return emit({
         outcome: "escalate",
         action: "ask",
@@ -1485,7 +1818,10 @@ export function createJevController({
     }
 
     // 5. Action confidence: a weak top choice asks instead of acting.
-    if (action.prob == null || action.prob < thresholds.minActionProb) {
+    if (
+      !isAutopilot &&
+      (action.prob == null || action.prob < thresholds.minActionProb)
+    ) {
       return emit({
         outcome: "escalate",
         action: "ask",
@@ -1498,6 +1834,7 @@ export function createJevController({
     // 6. Disagreement counter: three consecutive frames with pairwise
     //    different top actions ask the owner.
     if (
+      !isAutopilot &&
       topActionHistory.length >= thresholds.disagreementLimit &&
       new Set(topActionHistory).size === thresholds.disagreementLimit
     ) {
@@ -1527,6 +1864,7 @@ export function createJevController({
       if (action.choice === "key" && keyChord != null) {
         finalDecision.key = keyChord;
         finalDecision.chord = keyChord;
+        if (Number.isFinite(holdMsValue)) finalDecision.holdMs = holdMsValue;
       }
       if (action.choice === "click_point" && point) {
         finalDecision.x = point.x;
@@ -1540,6 +1878,14 @@ export function createJevController({
         finalDecision.title = windowTitle;
       }
     }
+    if (isAutopilot) {
+      const summary =
+        finalDecision.action === "key"
+          ? `key ${finalDecision.key}${Number.isFinite(finalDecision.holdMs) ? ` (${finalDecision.holdMs}ms)` : ""}`
+          : describeProposal(finalDecision, state);
+      recentGameActions.push(summary);
+      while (recentGameActions.length > 6) recentGameActions.shift();
+    }
     return emit(finalDecision);
   }
 
@@ -1547,6 +1893,27 @@ export function createJevController({
     const attempts = sanitizedAttempts(err?.attempts);
     const rawError = { error: String(err?.message ?? err) };
     if (attempts) rawError.attempts = attempts;
+    if (isAutopilot) {
+      return makeDecision(
+        {
+          outcome: "re-perceive",
+          action: "read_screen",
+          reason: "autopilot_transport_error_reperceive",
+        },
+        {
+          signals: {
+            actionProb: null,
+            targetProb: null,
+            goalReached: null,
+            nextActionSafe: null,
+          },
+          latencyMs: null,
+          frameSeq,
+          questions,
+          raw: rawError,
+        },
+      );
+    }
     return makeDecision(
       {
         outcome: "escalate",
@@ -1594,8 +1961,12 @@ export function createJevController({
       state,
       image ? { imageAsset: ASSET_NAME } : {},
     );
+    if (isAutopilot && recentGameActions.length > 0) {
+      gatewayState.recent_actions = recentGameActions.slice(-6);
+    }
     const questions = buildQuestions(gatewayState, {
       textQuestion: wantTextQuestion,
+      gameMode: isAutopilot,
     });
     const screen = resolveScreenSize(state, input);
     const guidance =

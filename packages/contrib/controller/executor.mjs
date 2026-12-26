@@ -226,6 +226,14 @@ function buildIntent(decision, { frame = null, goal = "", cache = null } = {}) {
         return fail("invalid_action_params");
       }
       params = { chord: chord.trim() };
+      const rawHold = raw.holdMs ?? raw.params?.holdMs ?? null;
+      if (rawHold !== null && rawHold !== undefined) {
+        const hold = Number(rawHold);
+        if (!Number.isFinite(hold) || hold < 0 || hold > 3000) {
+          return fail("invalid_action_params");
+        }
+        params.holdMs = hold;
+      }
       break;
     }
     case "scroll": {

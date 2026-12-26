@@ -5,7 +5,7 @@
 // Usage:
 //   capture --status
 //   capture --input <png|jpg> --out <png|jpg> [--max-edge 640] [--jpeg-quality 60]
-//   capture --out <png|jpg> [--max-edge 640] [--jpeg-quality 60]
+//   capture --out <png|jpg> [--max-edge 640] [--jpeg-quality 60] [--pid N | --app NAME]
 import Foundation
 import AppKit
 import CoreGraphics
@@ -20,6 +20,8 @@ struct CaptureOptions {
     var output: String? = nil
     var maxEdge = 640
     var jpegQuality = 60
+    var pid: Int32? = nil
+    var app: String? = nil
 }
 
 func emit(_ object: [String: Any]) {
@@ -65,6 +67,18 @@ func parseOptions(_ args: [String]) -> CaptureOptions {
             }
             i += 1
             options.jpegQuality = value
+        case "--pid":
+            guard i + 1 < args.count, let value = Int32(args[i + 1]), value > 1 else {
+                fail("usage", detail: "--pid needs a pid > 1")
+            }
+            i += 1
+            options.pid = value
+        case "--app":
+            guard i + 1 < args.count, !args[i + 1].isEmpty else {
+                fail("usage", detail: "--app needs a non-empty name")
+            }
+            i += 1
+            options.app = args[i]
         case "--help", "-h":
             print(
                 "usage: capture --status | --input <path> --out <path> [--max-edge N] [--jpeg-quality N] | --out <path>"
@@ -155,14 +169,15 @@ func writeResult(
     outPath: String,
     jpegQuality: Int,
     mode: String,
-    startedNs: UInt64
+    startedNs: UInt64,
+    extra: [String: Any] = [:]
 ) -> Never {
     let url = URL(fileURLWithPath: outPath).standardizedFileURL
     if let error = encodeImage(image, to: url, jpegQuality: jpegQuality) {
         fail(error)
     }
     guard let data = try? Data(contentsOf: url) else { fail("output_unreadable") }
-    emit([
+    var object: [String: Any] = [
         "width": image.width,
         "height": image.height,
         "bytes": data.count,
@@ -170,13 +185,16 @@ func writeResult(
         "sha256": sha256Hex(data),
         "path": url.path,
         "mode": mode,
-    ])
+    ]
+    for (key, value) in extra { object[key] = value }
+    emit(object)
     exit(0)
 }
 
 final class CaptureBox: @unchecked Sendable {
     var image: CGImage?
     var error: String?
+    var windowBounds: CGRect? = nil
 }
 
 func captureMainDisplay() -> CaptureBox {
@@ -283,9 +301,69 @@ if !CGPreflightScreenCaptureAccess() {
     fail("screen_recording_not_granted", exitCode: 3)
 }
 
-let box = captureMainDisplay()
+func captureTargetWindow(pid: Int32?, app: String?) -> CaptureBox {
+    // Initialize AppKit and the CoreGraphics session on the main thread before
+    // any window-filter work on concurrency threads (avoids CGS_REQUIRE_INIT).
+    _ = NSApplication.shared
+    _ = CGMainDisplayID()
+    let box = CaptureBox()
+    let semaphore = DispatchSemaphore(value: 0)
+    Task {
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(
+                false, onScreenWindowsOnly: true)
+            let lowerApp = app?.lowercased()
+            let candidates = content.windows.filter { window in
+                guard window.isOnScreen, window.frame.width >= 100,
+                    window.frame.height >= 100
+                else { return false }
+                if let pid = pid {
+                    return window.owningApplication?.processID == pid
+                }
+                if let lowerApp = lowerApp {
+                    let name = (window.owningApplication?.applicationName ?? "").lowercased()
+                    let bundle = (window.owningApplication?.bundleIdentifier ?? "").lowercased()
+                    return name == lowerApp || bundle == lowerApp
+                }
+                return false
+            }
+            guard
+                let target = candidates.max(by: {
+                    ($0.frame.width * $0.frame.height) < ($1.frame.width * $1.frame.height)
+                })
+            else {
+                box.error = "target_window_not_found"
+                semaphore.signal()
+                return
+            }
+            let filter = SCContentFilter(desktopIndependentWindow: target)
+            let configuration = SCStreamConfiguration()
+            let scale = filter.pointPixelScale
+            configuration.width = Int((target.frame.width * CGFloat(scale)).rounded())
+            configuration.height = Int((target.frame.height * CGFloat(scale)).rounded())
+            configuration.showsCursor = false
+            configuration.capturesAudio = false
+            configuration.queueDepth = 1
+            box.image = try await SCScreenshotManager.captureImage(
+                contentFilter: filter, configuration: configuration)
+            box.windowBounds = target.frame
+        } catch {
+            box.error = error.localizedDescription
+        }
+        semaphore.signal()
+    }
+    semaphore.wait()
+    return box
+}
+
+let windowScoped = options.pid != nil || options.app != nil
+let box = windowScoped
+    ? captureTargetWindow(pid: options.pid, app: options.app)
+    : captureMainDisplay()
 guard let captured = box.image else {
-    fail("capture_failed", detail: box.error ?? "unknown", exitCode: 1)
+    fail(
+        windowScoped ? "window_capture_failed" : "capture_failed",
+        detail: box.error ?? "unknown", exitCode: 1)
 }
 guard
     let (liveWidth, liveHeight) = scaledSize(
@@ -300,6 +378,14 @@ let liveImage =
 guard let finalLive = liveImage else {
     fail("resize_failed", exitCode: 1)
 }
+var liveExtra: [String: Any] = [:]
+if windowScoped, let wb = box.windowBounds {
+    liveExtra["windowBounds"] = [
+        Double(wb.origin.x), Double(wb.origin.y),
+        Double(wb.size.width), Double(wb.size.height),
+    ]
+    liveExtra["captureScope"] = "window"
+}
 writeResult(
     image: finalLive, outPath: outPath, jpegQuality: options.jpegQuality,
-    mode: "live", startedNs: startedNs)
+    mode: "live", startedNs: startedNs, extra: liveExtra)

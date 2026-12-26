@@ -100,6 +100,21 @@
     "maxSteps": 20,
     "maxConsecutiveRefusals": 2
   },
+  "games": {
+    "dir": "~/projects/dosbox",
+    "dosboxBinary": null,
+    "cycles": 3000,
+    "sound": true,
+    "windowWidth": 960,
+    "windowHeight": 600,
+    "captureMaxEdge": 640,
+    "minActionProb": 0.2,
+    "maxSteps": 120,
+    "maxDurationMs": 300000,
+    "stepIntervalMs": 250,
+    "maxConsecutiveRefusals": 5,
+    "launchTimeoutMs": 15000
+  },
   "confirm": {
     "stateDir": "controller"
   },

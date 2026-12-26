@@ -15,7 +15,8 @@ a pi extension.
 | `decision-client.mjs`                                                            | decision request builder, provider routing (agent-zero, venice), image asset validation, key resolution                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `config.mjs`, `config.example.json`                                              | defaults, strict validation, env overrides, safety regex compilation, config path under the braid home                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `executor.mjs`                                                                   | action intents, final safety floor, one-shot confirmations, action ledger, effect verification                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `loop.mjs`                                                                       | controller loop over injected boundaries: perceive, decide, floor, execute, verify, confirmation turn; owner steering queue (`steer`, `guidance` audit entries) and `abort`; audit decision lines carry provider, model and Desk-shaped probabilities when known                                                                                                                                                                                                                                                                                                                |
+| `loop.mjs`                                                                       | controller loop over injected boundaries: perceive, decide, floor, execute, verify, confirmation turn; owner steering queue (`steer`, `guidance` audit entries) and `abort`; audit decision lines carry provider, model and Desk-shaped probabilities when known; optional `limits.stepIntervalMs` and `limits.maxDurationMs` (default 0 = off) and immediate stop on `screen_locked`                                                                                                                                                                                           |
+| `games.mjs`                                                                      | DOSBox game discovery (`discoverGames`, `matchGame`, curated exe/aliases + `game.json` override + heuristic), `dosboxBinary`, isolated `/tmp` run-copy config (`buildDosboxConfig` with `quit warning = false`), `launchGame` and `stopGame` lifecycle helpers, and `DEFAULT_GAMES_DIR` / `CURATED_GAMES`                                                                                                                                                                                                                                                                       |
 | `voice.mjs`                                                                      | spoken controller driver: spawns the Fish voice client, routes EN/RU asks, steers or runs one live session (`createLiveSession`), answers the confirmation mailbox and writes `voice-status.json` for the Desk                                                                                                                                                                                                                                                                                                                                                                  |
 | `confirm-channel.mjs`                                                            | on-disk confirmation mailbox: `pending-confirm.json` / `answer-confirm.json` in a 0700 directory (files 0600), atomic writes, tolerant reads, `pollAnswer`, answer validation                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `audit.mjs`                                                                      | JSONL audit log with redaction, file modes and size rotation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -49,11 +50,24 @@ a pi extension.
   `normalizeProbabilities`, `normalizeOwnerNotes`, `composeGoalWithGuidance`,
   `GUIDANCE_MAX_NOTES`, `GUIDANCE_MAX_CHARS`, `OWNER_GUIDANCE_LABEL`,
   `KEY_MODIFIERS`, `KEY_OPTIONS`, `SCROLL_PULSES`, `POINT_COLUMNS`, `POINT_ROWS`,
-  `DEFAULT_SCREEN`, `DEFAULT_THRESHOLDS`, `DEFAULT_SAFETY`, `OUTCOMES`,
+  `DEFAULT_SCREEN`, `DEFAULT_THRESHOLDS`, `GAME_THRESHOLDS`,
+  `GAME_ALLOWED_ACTIONS`, `GAME_APP_NAME`, `HOLD_MS_BY_OPTION`,
+  `HOLD_MS_OPTIONS`, `GAME_DIRECTIONAL_MIN_HOLD_MS`, `resolveHoldMs`,
+  `createGameScopedSender`, `buildGameGoal`, `DEFAULT_SAFETY`, `OUTCOMES`,
   `INTERACTIVE_TIMEOUT_MS`, `ASSET_NAME`.
+  `createJevController` also accepts `autopilot: true` and `allowedActions`:
+  game/autopilot mode adds the `hold_ms` choice question, passes up to six
+  `recent_actions` in state, floors directional arrow holds to
+  `GAME_DIRECTIONAL_MIN_HOLD_MS` (150 ms), blocks `cmd` chords, maps `click_point`
+  on window-scoped captures back to global screen points and re-perceives
+  instead of parking on `ask`/`confirm` for low-confidence steps. `buildQuestions`
+  also accepts `{ gameMode: true }`.
 - `config.mjs`: `loadConfig`, `validateConfig`, `applyEnvOverrides`, `defaultConfig`,
   `compileSafety`, `defaultConfigPath`, `resolveConfigPath`, `resolveAuditDir`,
-  `resolveConfirmStateDir`, `braidRoot`, `DEFAULT_CONFIRM`.
+  `resolveConfirmStateDir`, `braidRoot`, `DEFAULT_CONFIRM`, `DEFAULT_GAMES`.
+- `games.mjs`: `DEFAULT_GAMES_DIR`, `CURATED_GAMES`, `normalizeGameName`,
+  `discoverGames`, `matchGame`, `dosboxBinary`, `buildDosboxConfig`,
+  `prepareGameSession`, `launchGame`, `stopGame`.
 - `confirm-channel.mjs`: `writePending`, `readPending`, `clearPending`,
   `writeAnswer`, `readAnswer`, `clearAnswer`, `answerConfirm`, `pollAnswer`,
   `isPendingExpired`, `getConfirmChannelCounters`, `resetConfirmChannelCounters`,
@@ -234,7 +248,40 @@ node packages/contrib/controller/cli.mjs live transform --input packages/contrib
 node packages/contrib/controller/cli.mjs daemon start --config ~/.pi/agent/braid/controller/config.json
 node packages/contrib/controller/cli.mjs daemon status --state-dir ~/.pi/agent/braid/controller
 node packages/contrib/controller/cli.mjs run --live --goal "turn on dark mode" --standalone
+node packages/contrib/controller/cli.mjs games --json
+node packages/contrib/controller/cli.mjs run --live --game "Prince of Persia" --goal "walk right and explore" --max-steps 20 --duration-ms 120000 --no-sound --enable --runs-dir /tmp/jev-game-run --json
 ```
+
+`games` lists games discovered under the `games.dir` config folder (default
+`~/projects/dosbox`). `run --live --game <name>` (also implies `--live`) runs an
+end-to-end game session owned by the controller: it resolves `<name>` with
+`matchGame`, launches `dosbox-x` on an isolated temporary copy of the game
+directory (`quit warning = false` so exit never opens a quit modal; `--no-sound`
+sets mixer `nosound`), waits for the window and focuses it by pid, runs the
+controller loop in `autopilot` with window-scoped capture (`--pid` on the capture
+helper, capped by `games.captureMaxEdge` so the game image itself fits the
+gateway's 640x400 budget instead of shrinking the whole desktop), scoped input
+(`targetPid`/`pid` and `focusIfNeeded` verified atomically in `input.swift` right
+before key events post) and visual verification, and stops the launched DOSBox
+process on exit unless `--keep` is given. Per-frame controller screenshots are
+copied into `<runs-dir>/frames/` and listed in `frameScreenshots`. Voice sessions
+classified as `kind: "game"` use the same launch, game autopilot loop and
+scoped close (`stopGame` on `--no-keep` instead of sending `cmd+q`).
+
+`input.swift` refuses every event action (`key`, `type_text`, `click_point`,
+`click_element`, `scroll`, `open_app`, `focus_window`) with `screen_locked` when
+the macOS console session is locked or inactive. When `pid` and `focusIfNeeded`
+are present on `key`/`click_point`/`type_text`, it verifies (or briefly activates
+and re-verifies) that exact pid is frontmost right before posting and refuses
+with `target_not_frontmost` otherwise. <!-- doc-ref-exempt: helper error code string from input.swift, not a JS export --> `key` also accepts `holdMs` (0..3000) and
+releases all held modifiers and the main key via `defer`.
+
+In `perceiveLive`, when capture returns window bounds (`capture --pid` or
+`--app`), OCR boxes are computed in window point space and shifted by the window
+origin so element bboxes stay in global points, `state.captureScope` is
+`"window"` and `state.screen` is the window size. When `pid` is set on
+`perceiveLive`, AX and capture selectors use pid only (adapters reject passing
+both `pid` and `app` to `ax`).
 
 `decide` without `--live` prints the dry-run request preview (including
 `open_app_name`, the goal-derived name an `open_app` decision would carry) and
@@ -375,7 +422,11 @@ because larger captures hit the upstream token budget and return HTTP 400), the 
 section (`enabled false`, `host "127.0.0.1"`, `port 8792`, `tokenFile null`; `host`
 accepts only `127.0.0.1` or `::1` and every other host fails validation) and the
 `events` section (`ring 2000`, `maxBytes 4194304`, `clientQueue 256`,
-`heartbeatMs 15000`). Unknown keys warn;
+`heartbeatMs 15000`), and the `games` section (`dir "~/projects/dosbox"`,
+`dosboxBinary null`, `cycles 3000`, `sound true`, `windowWidth 960`,
+`windowHeight 600`, `captureMaxEdge 640`, `minActionProb 0.2`, `maxSteps 120`,
+`maxDurationMs 300000`, `stepIntervalMs 250`, `maxConsecutiveRefusals 5`,
+`launchTimeoutMs 15000`). Unknown keys warn;
 wrong types or out-of-range values fail naming the key path. `JEV_CONTROLLER_*`
 environment variables override thresholds, timeouts, OCR mode/languages/persistent, the
 provider pin, `JEV_CONTROLLER_LIVE_ENABLED`, `JEV_CONTROLLER_LOOP_MAX_STEPS`,

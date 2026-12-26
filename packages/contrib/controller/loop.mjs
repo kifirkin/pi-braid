@@ -151,6 +151,7 @@ export function createControllerLoop({
   runId = null,
   confirmationChannel = null,
   guidance = null,
+  sleepImpl = null,
 } = {}) {
   if (typeof perceive !== "function") {
     throw new Error("controller loop: perceive must be a function");
@@ -180,6 +181,18 @@ export function createControllerLoop({
         ? limits.maxConsecutiveRefusals
         : DEFAULT_LOOP_LIMITS.maxConsecutiveRefusals,
   };
+  const stepIntervalMs =
+    Number.isFinite(limits?.stepIntervalMs) && limits.stepIntervalMs >= 0
+      ? Math.floor(limits.stepIntervalMs)
+      : 0;
+  const maxDurationMs =
+    Number.isFinite(limits?.maxDurationMs) && limits.maxDurationMs >= 0
+      ? Math.floor(limits.maxDurationMs)
+      : 0;
+  const sleepBetweenSteps =
+    typeof sleepImpl === "function"
+      ? sleepImpl
+      : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const ttl =
     Number.isFinite(confirmationTtlMs) && confirmationTtlMs > 0
       ? confirmationTtlMs
@@ -766,6 +779,13 @@ export function createControllerLoop({
         finish("stopped_by_owner", abortReason);
         return snapshot();
       }
+      if (
+        record?.reason === "screen_locked" ||
+        entry.refusal === "screen_locked"
+      ) {
+        finish("stopped_by_owner", "screen_locked");
+        return snapshot();
+      }
       if (attempt.refused && refusalLimitReached(at, entry.refusal)) {
         return snapshot();
       }
@@ -850,6 +870,13 @@ export function createControllerLoop({
       });
       if (abortReason) {
         finish("stopped_by_owner", abortReason);
+        return snapshot();
+      }
+      if (
+        record?.reason === "screen_locked" ||
+        entry.refusal === "screen_locked"
+      ) {
+        finish("stopped_by_owner", "screen_locked");
         return snapshot();
       }
       if (result.refused && refusalLimitReached(at, entry.refusal)) {
@@ -1043,13 +1070,21 @@ export function createControllerLoop({
 
   async function run() {
     if (TERMINAL_STATUSES.has(status)) return snapshot();
+    const loopStartedAt = now();
     while (true) {
       if (abortReason) {
         finish("stopped_by_owner", abortReason);
         break;
       }
+      if (maxDurationMs > 0 && now() - loopStartedAt >= maxDurationMs) {
+        finish("max_steps", "max_duration_ms");
+        break;
+      }
       if (status === "running") {
         await step();
+        if (status === "running" && !abortReason && stepIntervalMs > 0) {
+          await sleepBetweenSteps(stepIntervalMs);
+        }
         continue;
       }
       if (status === "awaiting_confirmation" && channel && pending) {
