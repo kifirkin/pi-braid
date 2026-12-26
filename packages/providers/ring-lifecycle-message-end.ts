@@ -5,7 +5,8 @@
  * through the rotation hooks.
  */
 
-import { providerLog } from "./log";
+import { createThrottledLogger, providerLog } from "./log";
+import { lastServedKeySlot } from "./ring-lifecycle-auth";
 import { classifyFailure } from "./ring-lifecycle-classify";
 import {
   SELF_HEAL_RETRY_MARKER,
@@ -16,10 +17,14 @@ import {
 } from "./ring-lifecycle-markers";
 import {
   isBackendUnavailable,
+  isLocalRingExhaustionError,
   isWafBlockError,
   llmErrorWaf,
 } from "./ring-lifecycle-predicates";
 import { resolveRingMetaForMessage } from "./ring-lifecycle-registry";
+
+/** Throttled sink for the stale-active-slot skip (a key failure whose slot rotated). */
+const staleSlotSkipLog = createThrottledLogger();
 
 /** Optional hooks for the route-order rotation engine (see that section above). */
 export interface MessageEndHooks {
@@ -99,6 +104,15 @@ export function handleMessageEnd(
   }
 
   const errText = String(message.errorMessage || "").toLowerCase();
+
+  // Local transient ring exhaustion: the auth resolver refused before any
+  // request was sent because every key is inside its backoff window. The ring
+  // already knows that state and pi-ai's retry classifier already sees the
+  // retryable provider-error phrase in the message, so nothing here changes: no
+  // key is exhausted (no key served this turn), no marker is needed, and no
+  // walk is consulted. Charging this text to the active key would re-penalize
+  // an innocent key and spiral the shared backoff state.
+  if (isLocalRingExhaustionError(errText)) return;
 
   // WAF / infra block: NOT a key problem. Do not exhaust and write no key-ring
   // state — the key is healthy; the request was stopped at the edge. The FIRST
@@ -252,14 +266,35 @@ export function handleMessageEnd(
 
   // Throttled: the first erroring turn in a burst is loud with full detail;
   // repeats within the window are silent. The key is still
-  // exhausted every time so retryCount escalates the backoff toward max.
+  // exhausted every time so retryCount escalates the backoff toward max — on
+  // the slot that actually served this turn: resolveKeyRingAuth records the
+  // active-slot index at auth-resolution time, and if the ring's active index
+  // moved since (another turn's exhaustion/rotation, a peer merge), the current
+  // active key is innocent and exhausting it would punish a healthy credential.
+  // A legitimate 401/403 that follows a resolve still matches its slot and
+  // keeps the existing exhaust-and-rotate behavior.
+  const served = lastServedKeySlot(ring);
+  const activeMoved =
+    served !== null && ring.health().activeIndex !== served.activeIndex;
   errorLog.occurrence(
     "warn",
     "providers/ring-lifecycle",
     `[pi-braid-providers] Agent LLM error (${message.provider ?? message.model}): "${errText.slice(0, 160)}" — ` +
-      `exhausting active key + persisting state.`,
+      (activeMoved
+        ? `key failure after the active slot moved; leaving the current active key untouched.`
+        : `exhausting active key + persisting state.`),
   );
-  ring.exhaustActiveKey();
+  if (activeMoved && served !== null) {
+    staleSlotSkipLog.occurrence(
+      "warn",
+      "providers/ring-lifecycle",
+      `[pi-braid-providers] ${providerLabel}: key failure arrived after the active slot moved ` +
+        `(served slot ${served.activeIndex}, active slot ${ring.health().activeIndex}) — ` +
+        `leaving the current active key untouched instead of charging an unrelated key.`,
+    );
+  } else {
+    ring.exhaustActiveKey();
+  }
 
   // Self-healing: a fresh key remains => hand the turn a
   // retryable marker so pi-core's turn-level retry re-runs this turn. The re-run

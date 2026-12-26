@@ -2,33 +2,37 @@
 /**
  * key-ring-exhausted.test.mjs
  *
- * Revert-proof deterministic regression test for §5b-1 ("agent-zero transient
- * key exhaustion must NOT surface as 'Provider is not configured'").
+ * Revert-proof deterministic regression test for transient key exhaustion:
+ * an exhausted-but-configured ring must NOT surface as "Provider is not
+ * configured" and must NOT place a fake bearer credential on the wire.
  *
- * Regression (pre-fix): auth.apiKey.resolve (keyRingAuth in index.ts) returned
- * undefined whenever getActiveKey() was null. pi-core's prepareRequest treats a
- * falsy resolution as genuinely misconfigured and throws
+ * Regression (pre-fix): auth.apiKey.resolve (keyRingAuth) returned undefined
+ * whenever getActiveKey() was null. pi-core's prepareRequest treats a falsy
+ * resolution as genuinely misconfigured and throws
  *   ModelsError: Provider is not configured: agent-zero
  * So when ALL keys were only TRANSIENTLY exhausted (every key in backoff after
- * quota/403) a new turn was cancelled with a config MISLABEL, misleading the
- * owner and any retry logic into believing the config was missing.
+ * quota/403) a new turn was cancelled with a config MISLABEL.
+ *
+ * An intermediate fix returned a synthetic sentinel apiKey
+ * (TRANSIENT_EXHAUSTION_API_KEY) so the request went out with a fake bearer;
+ * the gateway answered a REAL 401 "Invalid API key" that pi-ai treats as a
+ * non-retryable credential failure and ring-lifecycle classifies as
+ * key-rotation, charging an innocent key and spiralling backoff.
  *
  * Fix under test: ring-lifecycle.resolveKeyRingAuth discriminates the two
  * null-key states —
  *   - health().total === 0            -> resolve undefined ("Provider is not
  *     configured" stays ACCURATE for a genuinely unconfigured ring);
- *   - health().total > 0 && isFullyExhausted() -> resolve a TRUTHY sentinel
- *     (TRANSIENT_EXHAUSTION_API_KEY) so prepareRequest proceeds and the
- *     provider's REAL 401/403 reaches ring-lifecycle backoff/rotation, never
- *     the config mislabel — plus a throttled steering whisper through the
- *     existing providerLog / notify channel (mandated open-question 2 = YES).
+ *   - health().total > 0 && isFullyExhausted() -> throw KeyRingExhaustedError:
+ *     a LOCAL error raised before any request is sent, carrying pi-ai's
+ *     retryable provider-error phrase and the next backoff estimate, and NOT
+ *     classified as key-rotation — plus a throttled steering whisper through
+ *     the existing providerLog / notify channel.
  *
- * Revert-proof: point PI_BRAID_PROVIDER_SRC_DIR at a PRE-FIX copy (or `git
- * stash` the source files) and resolveKeyRingAuth disappears from the build;
- * the fixture then falls back to a VERBATIM transcription of HEAD's inline
- * keyRingAuth.resolve (returns undefined for null getActiveKey), so the
- * TRANSIENT assertions FAIL (undefined resolution) while the total === 0 and
- * healthy assertions still PASS.
+ * Revert-proof: restore the sentinel return in ring-lifecycle-auth.ts (or
+ * point PI_BRAID_PROVIDER_SRC_DIR at a PRE-FIX copy) and the transient
+ * assertions FAIL (the call returns the sentinel instead of throwing, or
+ * returns undefined pre-old-fix).
  *
  * Runtime: no npm install, no network. ring-lifecycle.ts (+ deps, no pi-ai
  * runtime import) is compiled with the package's own local tsc (CJS emit) into
@@ -44,6 +48,7 @@ import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(here, "..");
@@ -129,20 +134,64 @@ function sanitizeEnv() {
   }
 }
 
-// The fixed build exports resolveKeyRingAuth; a pre-fix build (git stash of
-// source, or PI_BRAID_PROVIDER_SRC_DIR pointing at HEAD) does NOT. In that
-// case fall back to a VERBATIM transcription of HEAD's inline
-// keyRingAuth.resolve — returning undefined for a null getActiveKey — so the
-// transient assertions FAIL pre-fix while non-transient ones still pass.
+// The fixed build exports resolveKeyRingAuth; a pre-fix build whose export is
+// absent falls back to a VERBATIM transcription of the old inline
+// keyRingAuth.resolve (undefined for a null getActiveKey), so the transient
+// assertions FAIL pre-fix while non-transient ones still pass.
 function makeResolveAuth(mod) {
   if (typeof mod.resolveKeyRingAuth === "function")
     return mod.resolveKeyRingAuth;
-  // Pre-fix (HEAD) semantics — the §5b-1 defect this fixture regresses.
   return (_name, ring) => {
     const key = ring.getActiveKey();
     if (!key) return undefined;
     return { auth: { apiKey: key }, source: "key-ring" };
   };
+}
+
+/** Run a resolve call that must reject with the local exhaustion error. */
+async function catchLocalExhaustion(resolveFn, name, ring) {
+  let thrown;
+  try {
+    const result = resolveFn(name, ring);
+    if (result && typeof result.then === "function") await result;
+  } catch (err) {
+    thrown = err;
+  }
+  assert.ok(thrown instanceof Error, "resolve must reject/throw, not resolve");
+  assert.ok(
+    !String(thrown.message).includes(
+      mod.TRANSIENT_EXHAUSTION_API_KEY ?? "pi-braid-key-ring-exhausted",
+    ),
+    "the legacy sentinel value must never be returned",
+  );
+  assert.match(
+    thrown.message,
+    /Provider returned error: key ring temporarily exhausted/,
+  );
+  assert.match(thrown.message, /retry in \d+ms/);
+  assert.equal(
+    mod.isKeyRotationError(thrown.message.toLowerCase()),
+    false,
+    "local exhaustion must not classify as key-rotation",
+  );
+  assert.equal(
+    isRetryableAssistantError({
+      stopReason: "error",
+      errorMessage: thrown.message,
+    }),
+    true,
+    "pi-ai's real classifier retries the raw local error",
+  );
+  const wrapped = `API key auth failed for provider agent-zero: ${thrown.message}`;
+  assert.equal(
+    isRetryableAssistantError({
+      stopReason: "error",
+      errorMessage: wrapped,
+    }),
+    true,
+    "pi-ai's ModelsError-wrapped form stays retryable",
+  );
+  return thrown;
 }
 
 // ── Real-ring module WITH one agent-zero key: healthy + transient integration ────
@@ -162,8 +211,9 @@ logMod.setProvidersLogSink((message, type) =>
 // Mock rings: isolate the resolution contract from the real ring wiring.
 const transientRing = () => ({
   getActiveKey: () => null,
-  health: () => ({ total: 2 }),
+  health: () => ({ total: 2, activeIndex: 0 }),
   isFullyExhausted: () => true,
+  getStatus: () => ({ usable: 0, total: 2, nextRetryMs: 20000 }),
 });
 const emptyRing = () => ({
   getActiveKey: () => null,
@@ -172,21 +222,18 @@ const emptyRing = () => ({
 });
 const healthyRing = () => ({
   getActiveKey: () => "sk-live-1",
-  health: () => ({ total: 1 }),
+  health: () => ({ total: 1, activeIndex: 0 }),
   isFullyExhausted: () => false,
 });
 
-test("(a) all keys transiently exhausted -> truthy resolution, NOT 'Provider is not configured'", () => {
-  const r = resolveAuth("Venice API key", transientRing());
-  assert.ok(
-    r,
-    "transiently exhausted ring must resolve truthy — undefined would make pi-core throw the config mislabel",
+test("(a) all keys transiently exhausted -> local retryable error, NOT a fake key and NOT 'Provider is not configured'", async () => {
+  const thrown = await catchLocalExhaustion(
+    resolveAuth,
+    "Venice API key",
+    transientRing(),
   );
-  assert.equal(r.source, "key-ring");
-  assert.equal(
-    r.auth.apiKey,
-    mod.TRANSIENT_EXHAUSTION_API_KEY ?? "pi-braid-key-ring-exhausted",
-  );
+  assert.match(thrown.message, /retry in 20000ms/);
+  assert.equal(mod.classifyFailure(thrown.message).class, "none");
 });
 
 test("(b) total === 0 -> resolution undefined (config error preserved)", () => {
@@ -200,7 +247,7 @@ test("(c) healthy active key -> normal resolution unchanged", () => {
   });
 });
 
-test("(d) REAL agent-zero ring resolves the sentinel once its key is transiently exhausted", () => {
+test("(d) REAL agent-zero ring rejects locally once its key is transiently exhausted", async () => {
   // Drive the REAL ring-lifecycle path to exhaust the single real agent-zero key.
   const msg = mod.handleMessageEnd({
     message: {
@@ -215,16 +262,7 @@ test("(d) REAL agent-zero ring resolves the sentinel once its key is transiently
   assert.equal(status.total, 1);
   assert.equal(status.usable, 0, "agent-zero key exhausted by its own 401");
 
-  const r = resolveAuth("Venice API key", mod.veniceKeyRing);
-  assert.ok(
-    r,
-    "fully exhausted REAL ring must still resolve truthy — never the config mislabel",
-  );
-  assert.equal(r.source, "key-ring");
-  assert.equal(
-    r.auth.apiKey,
-    mod.TRANSIENT_EXHAUSTION_API_KEY ?? "pi-braid-key-ring-exhausted",
-  );
+  await catchLocalExhaustion(resolveAuth, "Venice API key", mod.veniceKeyRing);
 });
 
 test("(e) exhausted branch emits a steering whisper via the existing log channel", () => {
