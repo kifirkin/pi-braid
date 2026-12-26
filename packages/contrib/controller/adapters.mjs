@@ -15,6 +15,8 @@ import { compileSafety } from "./config.mjs";
 import {
   DEFAULT_LANGUAGES,
   buildState,
+  isValidAxPath,
+  normalizeWindowBounds,
   perceive,
 } from "./perception/perception.mjs";
 
@@ -488,6 +490,8 @@ export function mapAxNode(node) {
       mapped.value = node.value;
     }
   }
+  if (isValidAxPath(node.axPath)) mapped.axPath = node.axPath;
+  if (typeof node.pressable === "boolean") mapped.pressable = node.pressable;
   return mapped;
 }
 
@@ -519,7 +523,36 @@ export function createAxAdapter({
     maxDepth: depth,
     maxNodes: nodes,
     timeoutMs: callTimeoutMs,
+    pid = null,
+    app = null,
   } = {}) {
+    let pidValue = null;
+    if (pid != null) {
+      const number = Number(pid);
+      if (!Number.isInteger(number) || number <= 1) {
+        throw new LiveAdapterError(
+          "invalid_pid",
+          "controller adapter: ax pid must be an integer > 1",
+        );
+      }
+      pidValue = number;
+    }
+    let appValue = null;
+    if (app != null) {
+      if (typeof app !== "string" || !app.trim()) {
+        throw new LiveAdapterError(
+          "invalid_app",
+          "controller adapter: ax app must be a non-empty string",
+        );
+      }
+      appValue = app.trim();
+    }
+    if (pidValue !== null && appValue !== null) {
+      throw new LiveAdapterError(
+        "conflicting_target",
+        "controller adapter: ax accepts pid or app, not both",
+      );
+    }
     const args = [
       "--max-depth",
       String(depth ?? maxDepth),
@@ -528,6 +561,8 @@ export function createAxAdapter({
     ];
     const helperTimeout = callTimeoutMs ?? timeoutMs;
     if (helperTimeout != null) args.push("--timeout-ms", String(helperTimeout));
+    if (pidValue !== null) args.push("--pid", String(pidValue));
+    else if (appValue !== null) args.push("--app", appValue);
     const parsed = assertHelperSuccess("ax", invoke({ args }));
     if (!Array.isArray(parsed.nodes)) {
       throw new LiveAdapterError(
@@ -537,7 +572,7 @@ export function createAxAdapter({
     }
     const width = Number(parsed.width);
     const height = Number(parsed.height);
-    return {
+    const dumpResult = {
       app: typeof parsed.app === "string" ? parsed.app : "",
       windowTitle:
         typeof parsed.windowTitle === "string" ? parsed.windowTitle : "",
@@ -545,6 +580,15 @@ export function createAxAdapter({
       height: Number.isFinite(height) && height > 0 ? height : 0,
       nodes: parsed.nodes.map(mapAxNode),
     };
+    const pidNumber = Number(parsed.pid);
+    const frontNumber = Number(parsed.frontmostPid);
+    if (Number.isInteger(pidNumber) && pidNumber > 1)
+      dumpResult.pid = pidNumber;
+    if (Number.isInteger(frontNumber) && frontNumber > 1)
+      dumpResult.frontmostPid = frontNumber;
+    const bounds = normalizeWindowBounds(parsed.windowBounds);
+    if (bounds) dumpResult.windowBounds = bounds;
+    return dumpResult;
   }
 
   return { status, dump };
@@ -669,22 +713,55 @@ function buildInputPayload(kind, intent, params) {
       return { payload: { kind, x, y } };
     }
     case "click_element": {
+      let axTarget = null;
+      const rawAxTarget = params.axTarget ?? intent.axTarget ?? null;
+      if (rawAxTarget != null) {
+        if (typeof rawAxTarget !== "object" || Array.isArray(rawAxTarget)) {
+          return { error: "invalid_ax_target" };
+        }
+        const pid = Number(rawAxTarget.pid);
+        if (
+          !Number.isInteger(pid) ||
+          pid <= 1 ||
+          !isValidAxPath(rawAxTarget.axPath)
+        ) {
+          return { error: "invalid_ax_target" };
+        }
+        axTarget = { pid, axPath: rawAxTarget.axPath };
+      }
       const bbox = readBbox(params.bbox ?? intent.bbox);
+      let point = null;
       if (bbox) {
         const [bx, by, bw, bh] = bbox;
+        point = {
+          x: Math.round(bx + bw / 2),
+          y: Math.round(by + bh / 2),
+        };
+      } else {
+        const x = finiteNumber(params.x ?? intent.x);
+        const y = finiteNumber(params.y ?? intent.y);
+        if (x !== null && y !== null) point = { x, y };
+      }
+      if (axTarget) {
+        const payload = { kind };
+        if (point) {
+          payload.x = point.x;
+          payload.y = point.y;
+        }
+        if (bbox) payload.bbox = bbox;
+        payload.axTarget = axTarget;
+        if (params.allowCoordinateFallback === true) {
+          payload.allowCoordinateFallback = true;
+        }
+        return { payload };
+      }
+      if (bbox) {
         return {
-          payload: {
-            kind,
-            x: Math.round(bx + bw / 2),
-            y: Math.round(by + bh / 2),
-            bbox: [bx, by, bw, bh],
-          },
+          payload: { kind, x: point.x, y: point.y, bbox },
         };
       }
-      const x = finiteNumber(params.x ?? intent.x);
-      const y = finiteNumber(params.y ?? intent.y);
-      if (x === null || y === null) return { error: "bbox_missing" };
-      return { payload: { kind, x, y } };
+      if (!point) return { error: "bbox_missing" };
+      return { payload: { kind, x: point.x, y: point.y } };
     }
     case "type_text": {
       if (typeof params.text !== "string") return { error: "invalid_text" };
@@ -713,6 +790,7 @@ function buildInputPayload(kind, intent, params) {
       const payload = { kind, title };
       if (typeof params.app === "string" && params.app)
         payload.app = params.app;
+      if (params.allWindows === true) payload.allWindows = true;
       return { payload };
     }
     case "read_screen":
@@ -889,10 +967,27 @@ function resolveCaptureResult(capture) {
   };
 }
 
-function resolveAxResult(ax) {
+function dumpSelectorArgs(pid, app) {
+  const args = {};
+  if (pid != null) {
+    const number = Number(pid);
+    if (!Number.isInteger(number) || number <= 1) {
+      throw new LiveAdapterError(
+        "invalid_pid",
+        "controller live: pid must be an integer > 1",
+      );
+    }
+    args.pid = number;
+  }
+  if (typeof app === "string" && app.trim() !== "") args.app = app.trim();
+  return args;
+}
+
+function resolveAxResult(ax, { pid = null, app = "" } = {}) {
+  const args = dumpSelectorArgs(pid, app);
   let result;
-  if (typeof ax === "function") result = ax();
-  else if (ax && typeof ax.dump === "function") result = ax.dump();
+  if (typeof ax === "function") result = ax(args);
+  else if (ax && typeof ax.dump === "function") result = ax.dump(args);
   else result = ax;
   if (!result || typeof result !== "object") {
     throw new LiveAdapterError(
@@ -911,6 +1006,8 @@ function resolveAxResult(ax) {
       "controller live: AX dump needs a nodes array",
     );
   }
+  const pidNumber = Number(result.pid);
+  const frontNumber = Number(result.frontmostPid);
   return {
     app: typeof result.app === "string" ? result.app : "",
     windowTitle:
@@ -918,15 +1015,19 @@ function resolveAxResult(ax) {
     width: Number(result.width),
     height: Number(result.height),
     nodes,
+    pid: Number.isInteger(pidNumber) && pidNumber > 1 ? pidNumber : null,
+    frontmostPid:
+      Number.isInteger(frontNumber) && frontNumber > 1 ? frontNumber : null,
+    windowBounds: normalizeWindowBounds(result.windowBounds),
   };
 }
 
-function resolveLiveFrameInputs(capture, ax) {
+function resolveLiveFrameInputs(capture, ax, target = {}) {
   const captureStarted = performance.now();
   const captured = resolveCaptureResult(capture);
   const captureMs = performance.now() - captureStarted;
   const axStarted = performance.now();
-  const dumped = resolveAxResult(ax);
+  const dumped = resolveAxResult(ax, target);
   const axMs = performance.now() - axStarted;
   return { captured, captureMs, dumped, axMs };
 }
@@ -941,6 +1042,7 @@ function liveResult({
   ocrMs,
   buildMs,
   started,
+  elementRefs = null,
 }) {
   const totalMs = performance.now() - started;
   const frame = {
@@ -950,6 +1052,9 @@ function liveResult({
     image,
     screenshot,
   };
+  if (elementRefs && Object.keys(elementRefs).length > 0) {
+    frame.elementRefs = elementRefs;
+  }
   return {
     state,
     frame,
@@ -969,6 +1074,7 @@ function perceiveLiveSync({
   ocr = null,
   app = "",
   windowTitle = "",
+  pid = null,
   ocrFallbackBelow = DEFAULT_OCR_FALLBACK_BELOW,
   caps = {},
   languages = DEFAULT_LANGUAGES,
@@ -982,6 +1088,7 @@ function perceiveLiveSync({
   const { captured, captureMs, dumped, axMs } = resolveLiveFrameInputs(
     capture,
     ax,
+    { pid, app },
   );
   const image = captured.image;
   const appName = app || dumped.app || "";
@@ -992,6 +1099,13 @@ function perceiveLiveSync({
     dumped.width > 0 && dumped.height > 0
       ? { width: dumped.width, height: dumped.height }
       : { width: image.width, height: image.height };
+  const elementRefs = {};
+  const scope = {
+    targetPid: dumped.pid,
+    frontmostPid: dumped.frontmostPid,
+    windowBounds: dumped.windowBounds,
+    elementRefs,
+  };
 
   let state;
   let ocrMs = 0;
@@ -1010,6 +1124,7 @@ function perceiveLiveSync({
       languages,
       fast,
       runOcr: typeof ocr === "function" ? ocr : undefined,
+      ...scope,
     });
     ocrMs = built.timing?.ocrMs ?? 0;
     buildMs = built.timing?.buildMs ?? 0;
@@ -1026,6 +1141,7 @@ function perceiveLiveSync({
       axNodes,
       screenshot,
       caps,
+      ...scope,
     });
     buildMs = performance.now() - buildStarted;
   }
@@ -1039,6 +1155,7 @@ function perceiveLiveSync({
     ocrMs,
     buildMs,
     started,
+    elementRefs,
   });
 }
 
@@ -1048,6 +1165,7 @@ async function perceiveLiveViaRunner({
   ocrRunner = null,
   app = "",
   windowTitle = "",
+  pid = null,
   ocrFallbackBelow = DEFAULT_OCR_FALLBACK_BELOW,
   caps = {},
   languages = DEFAULT_LANGUAGES,
@@ -1061,6 +1179,7 @@ async function perceiveLiveViaRunner({
   const { captured, captureMs, dumped, axMs } = resolveLiveFrameInputs(
     capture,
     ax,
+    { pid, app },
   );
   const image = captured.image;
   const appName = app || dumped.app || "";
@@ -1071,6 +1190,13 @@ async function perceiveLiveViaRunner({
     dumped.width > 0 && dumped.height > 0
       ? { width: dumped.width, height: dumped.height }
       : { width: image.width, height: image.height };
+  const elementRefs = {};
+  const scope = {
+    targetPid: dumped.pid,
+    frontmostPid: dumped.frontmostPid,
+    windowBounds: dumped.windowBounds,
+    elementRefs,
+  };
 
   let state;
   let ocrMs = 0;
@@ -1103,6 +1229,7 @@ async function perceiveLiveViaRunner({
       axNodes,
       screenshot,
       caps,
+      ...scope,
     });
     buildMs = performance.now() - buildStarted;
   } else {
@@ -1117,6 +1244,7 @@ async function perceiveLiveViaRunner({
       axNodes,
       screenshot,
       caps,
+      ...scope,
     });
     buildMs = performance.now() - buildStarted;
   }
@@ -1130,6 +1258,7 @@ async function perceiveLiveViaRunner({
     ocrMs,
     buildMs,
     started,
+    elementRefs,
   });
 }
 

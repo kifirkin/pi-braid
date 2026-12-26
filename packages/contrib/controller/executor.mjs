@@ -5,6 +5,7 @@
 // the machine, and with no sender configured the executor refuses.
 import { createHash } from "node:crypto";
 import { redactParams } from "./audit.mjs";
+import { isValidAxPath } from "./perception/perception.mjs";
 
 export const INTENT_KINDS = [
   "click_element",
@@ -311,6 +312,24 @@ export function plan(decision, options = {}) {
       kind: built.intent.kind,
     };
   }
+  if (built.intent.kind === "click_element") {
+    const resolved = resolveAxTargetFor(built.intent, options.frame ?? null);
+    if (resolved.error) {
+      return {
+        ok: false,
+        refused: true,
+        reason: resolved.error,
+        intentId: built.intent.id,
+        kind: built.intent.kind,
+      };
+    }
+    if (resolved.axTarget) {
+      built.intent.params = {
+        ...built.intent.params,
+        axTarget: resolved.axTarget,
+      };
+    }
+  }
   return { ok: true, refused: false, ...built.intent };
 }
 
@@ -318,6 +337,36 @@ function findElement(state, target) {
   if (!isObject(state) || target == null) return null;
   const elements = Array.isArray(state.elements) ? state.elements : [];
   return elements.find((el) => isObject(el) && el.id === target) ?? null;
+}
+
+function frameElementRefs(frame) {
+  if (!isObject(frame)) return null;
+  if (isObject(frame.elementRefs)) return frame.elementRefs;
+  if (isObject(frame.state?.elementRefs)) return frame.state.elementRefs;
+  return null;
+}
+
+/** Resolve the side-channel AX identity for a click_element target. An OCR
+ *  element has no entry and keeps the legacy coordinate click; an entry that
+ *  exists but is malformed refuses instead of falling back to coordinates. */
+function resolveAxTargetFor(intent, frame) {
+  if (intent?.kind !== "click_element" || intent.target == null) {
+    return { axTarget: null };
+  }
+  const refs = frameElementRefs(frame);
+  if (!refs || !Object.prototype.hasOwnProperty.call(refs, intent.target)) {
+    return { axTarget: null };
+  }
+  const ref = refs[intent.target];
+  if (!isObject(ref)) return { error: "invalid_action_params" };
+  const pid = Number(ref.pid);
+  if (!Number.isInteger(pid) || pid <= 1) {
+    return { error: "invalid_action_params" };
+  }
+  if (!isValidAxPath(ref.axPath)) {
+    return { error: "invalid_action_params" };
+  }
+  return { axTarget: { pid, axPath: ref.axPath } };
 }
 
 function textCandidates(state, target, record) {
@@ -846,6 +895,11 @@ export function createExecutor({
           label = element.label ?? label;
         }
       }
+    }
+    if (intent.kind === "click_element") {
+      const resolvedAx = resolveAxTargetFor(intent, frame);
+      if (resolvedAx.error) return refusal(intent, resolvedAx.error, at);
+      if (resolvedAx.axTarget) intent.params.axTarget = resolvedAx.axTarget;
     }
 
     // 5. Dangerous target and forbidden label, before any event exists.

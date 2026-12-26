@@ -22,7 +22,7 @@ a pi extension.
 | `harness.mjs`                                                                    | trace schema and validation, virtual clock, stub controller, mock executor, fixture transport, replay scoring, bench                                                                                                                                             |
 | `vision-transport.mjs`                                                           | System One and vision-chat transports for the vision arm (image data URI path)                                                                                                                                                                                   |
 | `perception/perception.mjs`, `perception/ocr.swift`, `perception/ocr-helper.mjs` | Vision OCR helper wrapper (single image, warm `--batch` and framed request protocol, resident runner), and `buildState` compaction from AX nodes and OCR lines                                                                                                   |
-| `adapters.mjs`, `adapters/*.swift`                                               | live capture, accessibility tree and input helpers compiled with `swiftc`, adapters, the gated live sender and `perceiveLive`                                                                                                                                    |
+| `adapters.mjs`, `adapters/*.swift`                                               | live capture, accessibility tree (frontmost or targeted `--pid`/`--app`, with `axPath`/`pressable`) and input helpers compiled with `swiftc`, adapters, the gated live sender and `perceiveLive`                                                                 |
 | `cli.mjs`                                                                        | one CLI entry: `perceive`, `decide`, `replay`, `run`, `confirm`, `voice`, `bench`, `status`, `config check`, `probe`, `daemon start`, `daemon status`                                                                                                            |
 | `status.mjs`                                                                     | `buildControllerStatus` snapshot over the effective config, provider key presence, runs dir counts, helper availability and the confirm mailbox pending state; `writeControllerStatusFile` atomic `status.json` writer                                           |
 | `daemon.mjs`                                                                     | loopback daemon: single-instance lock, crash recovery, HTTP server wiring, goal submission, mailbox events, atomic `daemon-state.json` / `status.json`                                                                                                           |
@@ -86,7 +86,7 @@ a pi extension.
   `buildVisionChatPrompt`, `parseVisionChatReply`, `VISION_CHAT_PRESETS`.
 - `perception/perception.mjs`: `perceive`, `perceiveBatch`, `perceiveBatchPersistent`,
   `ocrBatch`, `buildState`, `stateHash`, `runOcr`, `ensureOcrBinary`, `loadAxFixture`,
-  `parseCliArgs`; `perception/ocr-helper.mjs`: `createPersistentOcrRunner`,
+  `isValidAxPath`, `normalizeWindowBounds`, `parseCliArgs`; `perception/ocr-helper.mjs`: `createPersistentOcrRunner`,
   `OcrHelperError`, `DEFAULT_IDLE_TIMEOUT_MS`, `DEFAULT_REQUEST_TIMEOUT_MS`.
 - `adapters.mjs`: `createCaptureAdapter`, `createAxAdapter`, `createInputAdapter`,
   `createLiveSender`, `perceiveLive`, `mapAxNode`, `ensureAdapterBinary`,
@@ -134,10 +134,42 @@ elements:
   `scroll_missing`.
 - `focus_window` takes a title from the `window` choice question over
   `state.windows` (or window-role elements), else `deriveFocusTitle(goal)` or
-  `deriveAppName(goal)`; missing escalates `window_missing`.
+  `deriveAppName(goal)`; missing escalates `window_missing`. Activation uses
+  `NSRunningApplication.activate(options: [])` and `AXRaise` on the single target
+  window; an explicit `allWindows: true` restores the old activate-all behavior.
+- `click_element` is AX-first when the frame carries an AX identity for the
+  target. `buildState` keeps `state.elements` lean and returns the per-element
+  `elementRefs` map (`id -> { pid, axPath, role, label, bbox, pressable }`) on the
+  frame, never in the state prompt. The executor copies the matching `{ pid,
+axPath }` into `params.axTarget` and `input.swift` resolves the element from
+  `AXUIElementCreateApplication(pid)` and performs `AXPress` with zero cursor
+  movement. A stale path (`ax_stale_element`), unsupported or failed press
+  (`ax_press_failed`), or malformed reference fails closed as a failed/refused
+  step with no coordinate fallback; only an OCR element without an `elementRefs`
+  entry keeps the legacy center-of-bbox click, and `allowCoordinateFallback:
+true` must be explicit on an intent to permit it.
 - Every new parameter survives a confirmation: `x`, `y`, `dx`, `dy`, `title`,
   `key`/`chord` and `text` are copied into the proposal, the confirmation id seed
   and the confirmed decision.
+
+## AX-scoped perception
+
+`perceive --live --app <name>` (or `--pid <n>`) and `run --live --app <name>`
+(`--pid <n>`) target one running application without activating it: `ax.swift`
+resolves the process from `NSWorkspace.runningApplications` (exact name or
+bundle identifier preferred, `.regular` policy and the frontmost match among
+others), refuses `loginwindow`, `SecurityAgent` and `ScreenSaverEngine` with <!-- doc-ref-exempt: macOS lock-screen app names in the live helper, not JavaScript identifiers -->
+`app_not_allowed`, and fails closed with `app_not_found` rather than falling
+back to the frontmost app. Each AX node carries an `axPath` (raw unfiltered
+child indices from the application root, at most 32 segments) and `pressable`
+(`AXPress` in `AXUIElementCopyActionNames`); the dump also reports `pid`, <!-- doc-ref-exempt: macOS Swift API name in the live helper, not a JavaScript source identifier -->
+`frontmostPid` and `windowBounds`.
+
+When the target pid differs from the frontmost app, the frame records
+`state.target_pid` and drops OCR lines outside `windowBounds` so screen text
+from other windows never enters the target app's element table. `perceiveLive`
+returns `frame.elementRefs` alongside `frame.state`; the JEV request serializes
+only `state` fields and never `axPath` or `pressable`.
 
 Effect verification treats a changed frame screenshot sha as `visual_change` for
 `key`, `click_point`, `scroll` and `click_element` when the AX/OCR state hash is
@@ -182,7 +214,9 @@ node packages/contrib/controller/cli.mjs replay packages/contrib/controller/fixt
 node packages/contrib/controller/cli.mjs run --goal "Открой настройки и включи тёмную тему" --trace packages/contrib/controller/fixtures/clean-goal.jsonl --runs-dir /tmp/jev-runs --json
 node packages/contrib/controller/cli.mjs run --goal "Отправь Ане в Telegram, что я опоздаю на десять минут" --trace packages/contrib/controller/fixtures/risky-confirm.jsonl --wait-confirm --state-dir /tmp/jev-confirm --runs-dir /tmp/jev-runs --json
 node packages/contrib/controller/cli.mjs confirm confirm-e9c79b18e3daf111 --ok --state-dir /tmp/jev-confirm --json
+node packages/contrib/controller/cli.mjs perceive --live --app Calculator --enable
 node packages/contrib/controller/cli.mjs run --live --goal "turn on dark mode" --text "search query"
+node packages/contrib/controller/cli.mjs run --live --goal "toggle the setting" --app Calculator
 node packages/contrib/controller/cli.mjs voice --dry-run --json
 node packages/contrib/controller/cli.mjs voice --enable --voice-dir ~/.pi/agent/braid/voice --runs-dir ~/.pi/agent/braid/controller/runs --state-dir ~/.pi/agent/braid/controller
 node packages/contrib/controller/cli.mjs executor plan --decision-json '{"outcome":"act","action":"click_element","target":"e1"}'
@@ -216,7 +250,10 @@ answer file and exits 0 (1 on a refusal); the loop then continues in-process on
 `--ok`, ends `stopped_by_owner` on `--decline`, or goes through the
 `confirmation_expired` path, clearing both files in each case. `run --live` is the same loop over the macOS
 helpers, the routed decision client and the live sender; `--text <text>` passes an
-explicit `typedText` override ahead of goal or guidance extraction; it refuses `live_disabled`
+explicit `typedText` override ahead of goal or guidance extraction; `--app <name>`
+and `--pid <n>` scope the AX dump (and state app label) to one running application
+without activating it, refusing `loginwindow`/`SecurityAgent`/`ScreenSaverEngine` <!-- doc-ref-exempt: macOS lock-screen app names in the live helper, not JavaScript identifiers -->
+and invalid pids, while `perceive --live` accepts the same two flags; it refuses `live_disabled`
 unless the config or `--enable` opts in, then refuses with the helper preflight code
 before the loop or any request starts. `run` exits 0 for every loop status and 1 for
 a live refusal. `daemon start [--state-dir <dir>] [--config <path>]` runs the
