@@ -7,39 +7,41 @@
  * lose its lock to a contender that only looked at the clock. Every lock file
  * carries `{ token, pid, hostname, at, heartbeatAt }`:
  *
- * - Acquire is an atomic exclusive create (`open(..., "wx")`), so two
- *   contenders can never both create the same lock. Contenders poll until a
- *   timeout and the refusal names the holder (pid, host, acquisition time).
- * - Release reads the lock and unlinks it only while it still carries this
- *   holder's token, so a stale release never deletes a newer owner's lock.
- * - A holder refreshes `heartbeatAt` (and the file mtime) while it works, so a
- *   long critical section never ages into staleness.
+ * - Every mutation of the lock path (acquire, stale reclaim, release, heartbeat)
+ *   runs under a guard directory `<lockPath>.guard` created with atomic `mkdir`
+ *   (`owner-lock-guard.ts`), so read-judge-change is one step from every guarded
+ *   caller's point of view.
+ * - Creation writes the complete record to a temp file and hard-links it into
+ *   place, so `lockPath` never exists as an empty half-written record.
+ * - Release removes the lock only while it still carries this holder's token.
  * - A lock is stale only when its last activity is older than `staleMs` AND
  *   (the holder is on this host and its pid is gone, or its age passed the
  *   hard `ceilingMs`). A record the process cannot read is reclaimable once
  *   its mtime is past `staleMs`. A record from another host is never judged by
  *   pid, only by the ceiling.
- * - Stale recovery moves the lock aside with an atomic rename to a unique
- *   sibling before deleting it, and restores it untouched if the token changed
- *   after the staleness read. Only one contender can win the rename.
  */
 
 import { randomBytes } from "node:crypto";
 import {
-  closeSync,
   linkSync,
   mkdirSync,
-  openSync,
   readFileSync,
   renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { open } from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname } from "node:path";
 import { createLogger } from "../core/logger.js";
+import {
+  dropGuard,
+  GUARD_WAIT_MS,
+  sleep,
+  sleepSync,
+  takeGuardAsync,
+  takeGuardSync,
+} from "./owner-lock-guard.js";
 
 const log = createLogger("owner-lock");
 
@@ -194,15 +196,12 @@ interface StaleInspection {
   reason: string;
 }
 
-function inspectStale(lockPath: string, now: number, options: NormalizedOptions): StaleInspection {
-  let raw: string;
-  let mtimeMs: number;
-  try {
-    raw = readFileSync(lockPath, "utf-8");
-    mtimeMs = statSync(lockPath).mtimeMs;
-  } catch {
-    return { stale: false, record: null, reason: "" };
-  }
+function judgeRecord(
+  raw: string,
+  mtimeMs: number,
+  now: number,
+  options: NormalizedOptions,
+): StaleInspection {
   const record = parseLockRecord(raw);
   if (!record) {
     return now - mtimeMs > options.staleMs
@@ -233,101 +232,98 @@ function inspectStale(lockPath: string, now: number, options: NormalizedOptions)
   return { stale: false, record, reason: "" };
 }
 
-/**
- * Atomically remove the lock at `lockPath` only when it still carries
- * `expectedToken` (null matches an unreadable record). The lock is moved aside
- * with one rename, so only one contender can win; a record whose token changed
- * after the staleness read is restored if the path is still free, and left for
- * its live holder.
- */
-export function reclaimStaleLock(lockPath: string, expectedToken: string | null): boolean {
-  const movedPath = `${lockPath}.steal-${process.pid}-${randomBytes(4).toString("hex")}`;
+function readCurrentRecord(lockPath: string): OwnerLockRecord | null {
   try {
-    renameSync(lockPath, movedPath);
+    return parseLockRecord(readFileSync(lockPath, "utf-8"));
   } catch {
-    return false;
+    return null;
   }
-  let movedRecord: OwnerLockRecord | null;
-  try {
-    movedRecord = parseLockRecord(readFileSync(movedPath, "utf-8"));
-  } catch {
-    movedRecord = null;
-  }
-  const matches =
-    expectedToken === null
-      ? movedRecord === null
-      : movedRecord !== null && movedRecord.token === expectedToken;
-  if (!matches) {
-    try {
-      linkSync(movedPath, lockPath);
-    } catch {
-      // A new holder took the path while this contender held the stale snapshot.
-    }
-    try {
-      unlinkSync(movedPath);
-    } catch {
-      // Already gone.
-    }
-    return false;
-  }
-  try {
-    unlinkSync(movedPath);
-  } catch {
-    // Already gone.
-  }
-  return true;
 }
 
-/** Unlink `lockPath` only while it still carries `token`. */
-export function releaseOwnerLock(lockPath: string, token: string): boolean {
-  let raw: string;
+/** Write the whole record to a temp file, then `link` it into place (`EEXIST` if taken). */
+function tryCreateLinked(lockPath: string, record: OwnerLockRecord): boolean {
+  const temp = `${lockPath}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
   try {
-    raw = readFileSync(lockPath, "utf-8");
-  } catch {
-    return false;
+    writeFileSync(temp, JSON.stringify(record), { encoding: "utf-8", mode: 0o600 });
+    linkSync(temp, lockPath);
+    return true;
+  } catch (err) {
+    if ((err as { code?: string }).code === "EEXIST") return false;
+    throw err;
+  } finally {
+    try {
+      unlinkSync(temp);
+    } catch {
+      // Temp already gone or never created; the lock inode stays linked.
+    }
   }
-  const current = parseLockRecord(raw);
-  if (!current || current.token !== token) return false;
+}
+
+/**
+ * Remove `lockPath` iff its current record token matches `expectedToken` (`null`
+ * matches an unreadable record), serialized by the guard directory.
+ */
+export function reclaimStaleLock(lockPath: string, expectedToken: string | null): boolean {
+  const guard = takeGuardSync(lockPath, Date.now() + GUARD_WAIT_MS);
+  if (!guard) return false;
   try {
+    const raw = readFileSync(lockPath, "utf-8");
+    const current = parseLockRecord(raw);
+    const matches =
+      expectedToken === null
+        ? current === null
+        : current !== null && current.token === expectedToken;
+    if (!matches) return false;
     unlinkSync(lockPath);
     return true;
   } catch {
     return false;
+  } finally {
+    dropGuard(guard);
   }
 }
 
-/** Refresh `heartbeatAt` (and the file mtime) while `record.token` still owns the lock. */
-export function refreshOwnerLock(lockPath: string, record: OwnerLockRecord): boolean {
+/** Unlink `lockPath` only while it still carries `token`, serialized by the guard. */
+export function releaseOwnerLock(lockPath: string, token: string): boolean {
+  const guard = takeGuardSync(lockPath, Date.now() + GUARD_WAIT_MS);
+  if (!guard) return false;
   try {
-    const current = parseLockRecord(readFileSync(lockPath, "utf-8"));
-    if (!current || current.token !== record.token) return false;
+    const current = readCurrentRecord(lockPath);
+    if (!current || current.token !== token) return false;
+    unlinkSync(lockPath);
+    return true;
   } catch {
     return false;
+  } finally {
+    dropGuard(guard);
   }
-  const next: OwnerLockRecord = { ...record, heartbeatAt: new Date().toISOString() };
-  const tmpPath = `${lockPath}.hb-${process.pid}-${randomBytes(4).toString("hex")}`;
+}
+
+/** Refresh `heartbeatAt` (and mtime) while `record.token` still owns the lock. */
+export function refreshOwnerLock(lockPath: string, record: OwnerLockRecord): boolean {
+  const guard = takeGuardSync(lockPath, Date.now() + GUARD_WAIT_MS);
+  if (!guard) return false;
   try {
-    writeFileSync(tmpPath, JSON.stringify(next), { encoding: "utf-8", mode: 0o600 });
-    // Re-read immediately before the atomic replace so a lock taken over is left alone.
-    const recheck = parseLockRecord(readFileSync(lockPath, "utf-8"));
-    if (!recheck || recheck.token !== record.token) {
+    const current = readCurrentRecord(lockPath);
+    if (!current || current.token !== record.token) return false;
+    const next: OwnerLockRecord = { ...record, heartbeatAt: new Date().toISOString() };
+    const tmpPath = `${lockPath}.hb-${process.pid}-${randomBytes(4).toString("hex")}`;
+    try {
+      writeFileSync(tmpPath, JSON.stringify(next), { encoding: "utf-8", mode: 0o600 });
+      renameSync(tmpPath, lockPath);
+    } finally {
       try {
         unlinkSync(tmpPath);
       } catch {
-        // Nothing to clean up.
+        // Rename already consumed the temp file.
       }
-      return false;
     }
-    renameSync(tmpPath, lockPath);
     record.heartbeatAt = next.heartbeatAt;
     return true;
   } catch {
-    try {
-      unlinkSync(tmpPath);
-    } catch {
-      // Nothing to clean up.
-    }
     return false;
+  } finally {
+    dropGuard(guard);
   }
 }
 
@@ -348,20 +344,42 @@ function newRecord(): OwnerLockRecord {
 
 function timeoutError(
   lockPath: string,
-  holder: OwnerLockRecord | null,
   options: NormalizedOptions,
+  holder: OwnerLockRecord | null,
 ): OwnerLockTimeoutError {
   const error = new OwnerLockTimeoutError(lockPath, options.timeoutMs, holder, options.label);
   log.warn(error.message);
   return error;
 }
 
-function sleepSync(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, ms));
-}
+type StepOutcome =
+  | { kind: "acquired"; record: OwnerLockRecord }
+  | { kind: "wait"; holder: OwnerLockRecord | null };
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/** One atomic read-judge-create step under the guard directory. */
+function stepAcquireLocked(
+  lockPath: string,
+  record: OwnerLockRecord,
+  opts: NormalizedOptions,
+): StepOutcome {
+  let raw: string | null;
+  let mtimeMs: number;
+  try {
+    raw = readFileSync(lockPath, "utf-8");
+    mtimeMs = statSync(lockPath).mtimeMs;
+  } catch {
+    raw = null;
+    mtimeMs = 0;
+  }
+  const holder = raw !== null ? parseLockRecord(raw) : null;
+  if (raw !== null) {
+    const inspection = judgeRecord(raw, mtimeMs, Date.now(), opts);
+    if (!inspection.stale) return { kind: "wait", holder };
+    unlinkSync(lockPath);
+    log.warn(`${opts.label}: reclaimed stale lock ${lockPath} (${inspection.reason})`);
+  }
+  if (!tryCreateLinked(lockPath, record)) return { kind: "wait", holder };
+  return { kind: "acquired", record };
 }
 
 /** Acquire the lock synchronously, polling until `timeoutMs`. */
@@ -370,25 +388,21 @@ export function acquireOwnerLockSync(lockPath: string, options: OwnerLockOptions
   mkdirSync(dirname(lockPath), { recursive: true });
   const deadline = Date.now() + opts.timeoutMs;
   for (;;) {
-    try {
-      const record = newRecord();
-      const fd = openSync(lockPath, "wx", 0o600);
+    const record = newRecord();
+    const guardDeadline = Math.min(deadline, Date.now() + GUARD_WAIT_MS);
+    const guard = takeGuardSync(lockPath, guardDeadline);
+    if (guard) {
       try {
-        writeFileSync(fd, JSON.stringify(record));
+        const step = stepAcquireLocked(lockPath, record, opts);
+        if (step.kind === "acquired") return makeHandle(lockPath, step.record);
+        if (Date.now() >= deadline) throw timeoutError(lockPath, opts, step.holder);
       } finally {
-        closeSync(fd);
+        dropGuard(guard);
       }
-      return makeHandle(lockPath, record);
-    } catch (err) {
-      if ((err as { code?: string }).code !== "EEXIST") throw err;
-      const inspection = inspectStale(lockPath, Date.now(), opts);
-      if (inspection.stale && reclaimStaleLock(lockPath, inspection.record?.token ?? null)) {
-        log.warn(`${opts.label}: reclaimed stale lock ${lockPath} (${inspection.reason})`);
-        continue;
-      }
-      if (Date.now() >= deadline) throw timeoutError(lockPath, inspection.record, opts);
-      sleepSync(opts.pollMs);
+    } else if (Date.now() >= deadline) {
+      throw timeoutError(lockPath, opts, readCurrentRecord(lockPath));
     }
+    sleepSync(opts.pollMs);
   }
 }
 
@@ -401,25 +415,21 @@ export async function acquireOwnerLock(
   mkdirSync(dirname(lockPath), { recursive: true });
   const deadline = Date.now() + opts.timeoutMs;
   for (;;) {
-    try {
-      const record = newRecord();
-      const handle = await open(lockPath, "wx", 0o600);
+    const record = newRecord();
+    const guardDeadline = Math.min(deadline, Date.now() + GUARD_WAIT_MS);
+    const guard = await takeGuardAsync(lockPath, guardDeadline);
+    if (guard) {
       try {
-        await handle.writeFile(JSON.stringify(record), "utf-8");
+        const step = stepAcquireLocked(lockPath, record, opts);
+        if (step.kind === "acquired") return makeHandle(lockPath, step.record);
+        if (Date.now() >= deadline) throw timeoutError(lockPath, opts, step.holder);
       } finally {
-        await handle.close().catch(() => {});
+        dropGuard(guard);
       }
-      return makeHandle(lockPath, record);
-    } catch (err) {
-      if ((err as { code?: string }).code !== "EEXIST") throw err;
-      const inspection = inspectStale(lockPath, Date.now(), opts);
-      if (inspection.stale && reclaimStaleLock(lockPath, inspection.record?.token ?? null)) {
-        log.warn(`${opts.label}: reclaimed stale lock ${lockPath} (${inspection.reason})`);
-        continue;
-      }
-      if (Date.now() >= deadline) throw timeoutError(lockPath, inspection.record, opts);
-      await sleep(opts.pollMs);
+    } else if (Date.now() >= deadline) {
+      throw timeoutError(lockPath, opts, readCurrentRecord(lockPath));
     }
+    await sleep(opts.pollMs);
   }
 }
 

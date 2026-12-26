@@ -330,6 +330,68 @@ try {
   );
 });
 
+test("eight contenders racing one dead lock produce exactly one winner and no sidecar leaks", async () => {
+  const lockPath = join(root, "eight-dead.lock");
+  const old = new Date(Date.now() - 5_000).toISOString();
+  writeFileSync(
+    lockPath,
+    JSON.stringify({
+      token: "eight-dead-token",
+      pid: deadPid(),
+      hostname: THIS_HOST,
+      at: old,
+      heartbeatAt: old,
+    }),
+  );
+  const goPath = join(root, "eight-dead.go");
+  const contenders = ["c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8"];
+  const running = contenders.map((id) => {
+    const script = writeChildScript(
+      `eight-contender-${id}`,
+      `
+import { existsSync, writeFileSync } from "node:fs";
+const [distUrl, lockPath, optionsJson, id, goPath] = process.argv.slice(2);
+const { acquireOwnerLockSync, acquireOwnerLock } = await import(distUrl + "/lib/utils/owner-lock.js");
+writeFileSync(goPath + "." + id + ".ready", "ready");
+while (!existsSync(goPath)) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+}
+try {
+  const options = JSON.parse(optionsJson);
+  const lock = id === "c4" || id === "c8" ? await acquireOwnerLock(lockPath, options) : acquireOwnerLockSync(lockPath, options);
+  process.stdout.write(JSON.stringify({ token: lock.token }));
+  process.exit(0);
+} catch (err) {
+  process.stderr.write(String(err && err.message ? err.message : err));
+  process.exit(2);
+}
+`,
+    );
+    return runChild(script, [
+      DIST_URL,
+      lockPath,
+      JSON.stringify({ timeoutMs: 120, pollMs: 5, staleMs: 200, ceilingMs: 60_000 }),
+      id,
+      goPath,
+    ]);
+  });
+  await waitForBarrier(contenders.map((id) => `${goPath}.${id}.ready`));
+  writeFileSync(goPath, "go\n");
+  const results = await Promise.all(running);
+
+  const winners = results.filter((result) => result.code === 0);
+  const losers = results.filter((result) => result.code === 2);
+  assert.equal(winners.length, 1, `expected one winner: ${JSON.stringify(results)}`);
+  assert.equal(losers.length, 7);
+  const winnerToken = JSON.parse(winners[0].stdout).token;
+  assert.equal(JSON.parse(readFileSync(lockPath, "utf-8")).token, winnerToken);
+  assert.deepEqual(
+    readdirSync(root).filter((name) => name.startsWith("eight-dead.lock.")),
+    [],
+    "no lock temp files or guard directories are left behind",
+  );
+});
+
 test("a fresh foreign lock is not stolen before the ceiling and is recovered past it", () => {
   const lockPath = join(root, "foreign.lock");
   const old = new Date(Date.now() - 1_000).toISOString();
