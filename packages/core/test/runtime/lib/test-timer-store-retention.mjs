@@ -51,7 +51,11 @@ import { join, dirname } from "node:path";
 const BRAID_HOME = mkdtempSync(join(tmpdir(), "braid-timer-retention-home-"));
 process.env.BRAID_HOME = BRAID_HOME;
 
-const { getTimerFilePath, braidDir } = await import("../../../dist/lib/config/braid-paths.js");
+const { getTimerFilePath, braidDir, projectKeyForCwd } = await import(
+  "../../../dist/lib/config/braid-paths.js"
+);
+const { scheduleTimer, cancelTimer } =
+  await import("../../../dist/extensions/scheduling/timer/index.js");
 const { sweepProjectStoresRetention, _setSessionsDirForTests } =
   await import("../../../dist/extensions/scheduling/timer/recovery.js");
 const {
@@ -152,6 +156,40 @@ describe("timer store isolation (getTimerFilePath honors BRAID_HOME)", () => {
     assert.ok(
       !file.startsWith(join(homedir(), ".pi", "agent")),
       "sanity: must not resolve into the live tree",
+    );
+  });
+
+  it("REGRESSION: a run under a pinned BRAID_HOME adds nothing to the live projects dir", () => {
+    const liveProjects = join(homedir(), ".pi", "agent", "braid", "projects");
+    const fixtureCwd = mkdtempSync(join(tmpdir(), "braid-timer-retention-cwd-"));
+    const previousCwd = process.cwd();
+    process.chdir(fixtureCwd);
+    let key;
+    let store;
+    try {
+      key = projectKeyForCwd(process.cwd());
+      store = getTimerFilePath(process.cwd());
+      // The real store-writing surface a timer test drives: schedule persists
+      // the record, cancel removes it again.
+      const id = scheduleTimer(CURRENT, 60_000, "hold the build", undefined, true);
+      cancelTimer(CURRENT, id);
+    } finally {
+      process.chdir(previousCwd);
+      rmSync(fixtureCwd, { recursive: true, force: true });
+    }
+    assert.ok(
+      store.startsWith(BRAID_HOME),
+      `sanity: the run wrote under the pinned BRAID_HOME, got ${store}`,
+    );
+    assert.equal(
+      existsSync(join(liveProjects, key)),
+      false,
+      "no project directory for the run's cwd exists in the live projects dir",
+    );
+    assert.equal(
+      existsSync(join(liveProjects, key, "pending-timers.jsonl")),
+      false,
+      "and no timer store for that cwd landed in the live tree either",
     );
   });
 });

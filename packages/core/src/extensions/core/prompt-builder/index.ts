@@ -138,8 +138,10 @@ export default function promptBuilderExtension(pi: ExtensionAPI) {
   // agent_settled handler is the primary flush point; this listener keeps the
   // deferral correct even if the timer extension is disabled. Both are safe
   // to run twice: takeRecoveredFires() drains (second call sees an empty
-  // queue) and onAgentSettled() is idempotent.
-  pi.on(AGENT_SETTLED, () => flushRecoveredFires(pi));
+  // queue) and onAgentSettled() is idempotent. The current session id scopes
+  // the flush, so a parked fire owned by another session sharing this project
+  // store is left parked rather than delivered here.
+  pi.on(AGENT_SETTLED, (_event, ctx) => flushRecoveredFires(pi, ctx, getSessionIdSafe(ctx)));
   // Third-party tool-description trim: the
   // provider payload tools channel — the only official interception point
   // for registered descriptions (mechanism note in tool-description-trim.ts).

@@ -316,7 +316,7 @@ export default function timerExtension(pi: ExtensionAPI): void {
     sweepProjectStoresRetention(sessionState.id);
     if (!sessionIsIdle(ctx)) return;
     if (wakeRetryQueue.deferredRecoveredCount() === 0) return;
-    setTimeout(() => flushRecoveredFires(pi, lastSeenCtx), 0);
+    setTimeout(() => flushRecoveredFires(pi, lastSeenCtx, sessionState.id), 0);
   });
 
   // Busy guard: set true on tool_call, false on tool_execution_end.
@@ -416,7 +416,7 @@ export default function timerExtension(pi: ExtensionAPI): void {
   pi.on(AGENT_SETTLED, (_event: unknown, ctx: unknown) => {
     captureCtx(ctx);
     wakeRetryQueue.onAgentSettled();
-    flushRecoveredFires(pi, lastSeenCtx);
+    flushRecoveredFires(pi, lastSeenCtx, sessionState.id);
     // The session just went idle: a busy-held fire parked during the run gets
     // its one late delivery now, at the settle — not at the next ladder rung.
     flushParkedBusyFires();
