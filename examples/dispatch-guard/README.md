@@ -12,7 +12,7 @@ On herdr 0.9.3 the `agent prompt` hardening protects only prompts with `wait` tr
 
 ## Why the guard never sends Enter
 
-Earlier versions sent one `herdr agent send-keys <target> enter` automatically on a still-`idle` probe. That device was removed for three measured reasons (2026-12-26):
+Earlier versions sent one `herdr agent send-keys <target> enter` automatically on a still-`idle` probe. That device was removed for three measured reasons:
 
 1. Agent-level `herdr agent send-keys` (`herdr_agent` `action: "send_keys"`) does not submit pi's TUI composer: it inserts a newline or is swallowed, so the agent stays idle and no session `.jsonl` is written. Only pane-level `herdr_pane` `send_keys` with `keys: ["enter"]` reaches pi's submit key on that build.
 2. Sending Enter without reading the editor first is blind: a dialog, a stale line, or a turn that already started by other means can receive a stray newline or submit foreign text.
@@ -53,7 +53,7 @@ The escape hatch exists for the rare caller that really means to block: a string
 
 ### Verified prompt submission on pi TUI (herdr 0.9.3)
 
-The sequence the guard's warning points to, verified interactively on 2026-12-26:
+The sequence the guard's warning points to, verified interactively on herdr 0.9.3:
 
 1. Wait for the TUI to finish loading extensions before prompting: `herdr_agent` `action: "wait"`, `target: "<paneId>"`, `until: ["idle"]`, `timeout: 90000`. Target by pane ID when the agent name is not registered yet.
 2. Send a short pointer prompt (at most about 900 characters; write the full brief to disk and pass its path, because long TUI prompt pastes can truncate) with `herdr_agent` `action: "prompt"`, `wait: false`.
