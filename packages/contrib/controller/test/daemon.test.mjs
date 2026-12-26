@@ -756,3 +756,110 @@ test("status writer preserves the controller snapshot keys and sets 0600 atomica
     helpers: {},
   });
 });
+
+test("daemon snapshot carries chat and daemon.chat records messages, goals and confirmations", async (t) => {
+  const root = tempDir(t);
+  const stateDir = join(root, "state");
+  const env = baseEnv(root);
+  const runner = makeFakeRunner();
+  const chatRequests = [];
+  const daemon = createControllerDaemon({
+    config: testConfig(stateDir),
+    env,
+    stateDir,
+    sessionRunner: runner,
+    chatAnswer: async (request) => {
+      chatRequests.push(request);
+      return { ok: true, text: `reply: ${request.text}` };
+    },
+  });
+  await daemon.start();
+  t.after(async () => {
+    await daemon.stop();
+  });
+
+  const empty = daemon.snapshot();
+  assert.deepEqual(empty.chat, {
+    messages: [],
+    activeSession: { activeRun: null, queue: [] },
+  });
+
+  const reply = await daemon.chat({ text: "привет", mode: "chat" });
+  assert.equal(reply.ok, true);
+  assert.equal(reply.kind, "reply");
+  assert.equal(reply.text, "reply: привет");
+  assert.equal(chatRequests.length, 1);
+  assert.deepEqual(chatRequests[0].history, []);
+  assert.deepEqual(chatRequests[0].goalStatus, {
+    activeRun: null,
+    queue: [],
+  });
+
+  const goal = await daemon.chat({ text: "открой калькулятор", mode: "auto" });
+  assert.equal(goal.ok, true);
+  assert.equal(goal.kind, "goal");
+  assert.match(goal.text, /Запускаю: открой калькулятор/);
+  assert.equal(runner.starts.length, 1);
+  assert.equal(runner.starts[0].goal, "открой калькулятор");
+  assert.equal(runner.starts[0].ctx.source, "chat");
+
+  const withRun = daemon.snapshot();
+  assert.equal(withRun.chat.messages.length, 4);
+  assert.equal(
+    withRun.chat.activeSession.activeRun.runId,
+    runner.handles[0].runId,
+  );
+  assert.equal(withRun.chat.activeSession.activeRun.goal, "открой калькулятор");
+
+  const chatEvents = daemon.events.ring.filter(
+    (event) => event.type === "chat.message",
+  );
+  assert.equal(chatEvents.length, 4);
+  assert.deepEqual(
+    chatEvents.map((event) => event.payload.role),
+    ["user", "assistant", "user", "assistant"],
+  );
+  assert.equal(chatEvents[0].payload.id, "m1");
+  assert.equal(chatEvents[0].payload.text, "привет");
+
+  const pending = writePendingQuestion(stateDir);
+  daemon.checkConfirmMailbox();
+  assert.ok(eventTypes(daemon).includes("confirm.requested"));
+  const confirmed = await daemon.chat({ text: "да", mode: "auto" });
+  assert.equal(confirmed.ok, true);
+  assert.equal(confirmed.kind, "confirm");
+  assert.equal(confirmed.confirmId, pending.confirmId);
+  assert.ok(eventTypes(daemon).includes("confirm.resolved"));
+  assert.equal(daemon.snapshot().pendingConfirm, null);
+});
+
+test("daemon.chat reports a goal refusal honestly and emits no run.started", async (t) => {
+  const root = tempDir(t);
+  const stateDir = join(root, "state");
+  const env = baseEnv(root);
+  const runner = makeFakeRunner();
+  const refusal = new Error("live desktop control is disabled");
+  refusal.reason = "live_disabled";
+  runner.setNextError(refusal);
+  const daemon = createControllerDaemon({
+    config: testConfig(stateDir),
+    env,
+    stateDir,
+    sessionRunner: runner,
+    chatAnswer: async () => ({ ok: true, text: "unused" }),
+  });
+  await daemon.start();
+  t.after(async () => {
+    await daemon.stop();
+  });
+
+  const result = await daemon.chat({ text: "open settings", mode: "new" });
+  assert.equal(result.ok, false);
+  assert.equal(result.kind, "goal");
+  assert.match(result.text, /Live desktop control is disabled/);
+  assert.equal(eventTypes(daemon).includes("run.started"), false);
+  assert.equal(daemon.snapshot().activeRun, null);
+  const chat = daemon.snapshot().chat;
+  assert.equal(chat.messages.length, 2);
+  assert.equal(chat.messages[1].role, "assistant");
+});

@@ -20,6 +20,7 @@ import { connect } from "node:net";
 import { join, resolve } from "node:path";
 
 import { createApiHandler, loadOrCreateDaemonToken } from "./api.mjs";
+import { createConversation } from "./conversation.mjs";
 import {
   answerConfirm,
   clearPending,
@@ -277,6 +278,9 @@ export function createControllerDaemon({
   tokenFile = null,
   sessionRunner = null,
   sessionDeps = null,
+  chatAnswer = null,
+  conversation = null,
+  conversationOptions = null,
   deskDir = undefined,
   log = () => {},
   now = null,
@@ -353,6 +357,49 @@ export function createControllerDaemon({
     config: effectiveConfig,
     env,
   });
+
+  let conversationInstance = conversation;
+
+  /** One conversation per daemon lifetime: the transcript and its serialized
+   *  turn chain are shared by every HTTP client, the Desk and the CLI. */
+  function getConversation() {
+    if (!conversationInstance) {
+      conversationInstance = createConversation({
+        supervisor,
+        chatAnswer,
+        stateDir: effectiveStateDir,
+        now: clock,
+        ...(isObject(conversationOptions) ? conversationOptions : {}),
+        onMessage: (message) => {
+          emit("chat.message", { ...message });
+        },
+      });
+    }
+    return conversationInstance;
+  }
+
+  async function chatRequest(body) {
+    const conv = getConversation();
+    let result;
+    try {
+      result = await conv.handle(isObject(body) ? body : {});
+    } catch (err) {
+      log("chat_handle_error", { error: String(err?.message ?? err) });
+      result = {
+        ok: false,
+        kind: "reply",
+        text: "The controller could not process that message.",
+      };
+    }
+    if (result && result.kind === "confirm" && result.ok === true) {
+      try {
+        checkConfirmMailbox();
+      } catch {
+        // The mailbox watcher retries on its next tick.
+      }
+    }
+    return result;
+  }
 
   function statusSnapshot() {
     const base = buildControllerStatus({
@@ -508,6 +555,7 @@ export function createControllerDaemon({
       queue: supervisor.queueSnapshot(),
       pendingConfirm: checkConfirmMailbox(),
       voice: voiceSnapshot(),
+      chat: getConversation().snapshot(),
       eventsCursor: {
         lastSeq: events ? events.lastSeq : 0,
         oldestSeq: events ? events.oldestAvailableSeq() : 1,
@@ -589,6 +637,7 @@ export function createControllerDaemon({
     statusSnapshot,
     submitGoal,
     answerConfirm: answerConfirmRequest,
+    chat: chatRequest,
   };
 
   async function acquireLock() {
@@ -691,6 +740,10 @@ export function createControllerDaemon({
       recoverOnStartup();
       apiHandle = createApiHandler({
         daemon: surface,
+        conversation: {
+          handle: (body) => chatRequest(body),
+          snapshot: () => getConversation().snapshot(),
+        },
         token: tokenInfo.token,
         getPort: () => portValue,
         heartbeatMs: effectiveConfig.events?.heartbeatMs,
@@ -877,6 +930,10 @@ export function createControllerDaemon({
     statusSnapshot,
     submitGoal: (body) => submitGoal(body),
     answerConfirm: (body) => answerConfirmRequest(body),
+    chat: (body) => chatRequest(body),
+    get conversation() {
+      return getConversation();
+    },
     checkConfirmMailbox,
   };
 }

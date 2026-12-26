@@ -41,6 +41,39 @@
         <p id="login-error" class="error-text" role="alert"></p>
       </section>
 
+      <section
+        id="chat-panel"
+        class="panel chat-panel"
+        aria-labelledby="chat-heading"
+      >
+        <h2 id="chat-heading">Conversation</h2>
+        <p class="muted">
+          Ask a question or describe a desktop task. Replies yes and no also
+          answer a pending confirmation.
+        </p>
+        <ol id="chat-messages" class="chat-messages" aria-live="polite"></ol>
+        <form id="chat-form" class="chat-composer">
+          <label class="visually-hidden" for="chat-input">Message</label>
+          <input
+            id="chat-input"
+            name="message"
+            type="text"
+            autocomplete="off"
+            maxlength="4000"
+            placeholder="Ask a question or describe a desktop task"
+          />
+          <label class="visually-hidden" for="chat-mode">Chat mode</label>
+          <select id="chat-mode" name="chat-mode">
+            <option value="auto">auto</option>
+            <option value="chat">Ask / Chat</option>
+            <option value="new">New goal</option>
+            <option value="steer">Steer</option>
+          </select>
+          <button id="chat-send" type="submit">Send</button>
+        </form>
+        <p id="chat-error" class="error-text" role="alert"></p>
+      </section>
+
       <section class="panel composer-panel">
         <form id="goal-form" class="composer">
           <label for="goal-input">Goal or steering note</label>
@@ -71,6 +104,9 @@
         <p id="confirm-summary" class="confirm-summary"></p>
         <dl id="confirm-details" class="confirm-details"></dl>
         <p id="confirm-expiry" class="muted"></p>
+        <p class="muted confirm-hint">
+          You can also reply yes or no in the conversation.
+        </p>
         <div class="confirm-actions">
           <button id="confirm-allow" type="button" class="primary">
             Allow

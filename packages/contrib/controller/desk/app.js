@@ -10,6 +10,8 @@ let eventSource = null;
 let snapshotInFlight = false;
 let snapshotQueued = false;
 let countdownTimer = null;
+let chatSending = false;
+let pendingChatCounter = 0;
 
 function byId(id) {
   return document.getElementById(id);
@@ -195,6 +197,46 @@ function renderConfirm() {
   setText(byId("confirm-expiry"), expiry);
 }
 
+function renderChat() {
+  const list = byId("chat-messages");
+  if (!list) return;
+  const nearBottom =
+    list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+  list.replaceChildren();
+  if (state.chat.length === 0) {
+    const li = document.createElement("li");
+    li.className = "chat-empty muted";
+    li.textContent =
+      "No messages yet. Ask a question or describe a desktop task.";
+    list.appendChild(li);
+  }
+  for (const message of state.chat) {
+    const li = document.createElement("li");
+    li.className = `chat-row chat-role-${message.role}${
+      message.pending ? " chat-pending" : ""
+    }`;
+    if (message.id) li.dataset.messageId = message.id;
+    const bubble = document.createElement("div");
+    bubble.className = "chat-bubble";
+    bubble.textContent = message.text;
+    const meta = document.createElement("div");
+    meta.className = "chat-meta";
+    const who =
+      message.role === "user"
+        ? "you"
+        : message.role === "assistant"
+          ? "assistant"
+          : "system";
+    meta.textContent = message.pending
+      ? `${who} · sending...`
+      : `${who} · ${formatClock(message.at)}`;
+    li.appendChild(bubble);
+    li.appendChild(meta);
+    list.appendChild(li);
+  }
+  if (nearBottom) list.scrollTop = list.scrollHeight;
+}
+
 function renderEvents() {
   const list = byId("event-list");
   if (!list) return;
@@ -220,6 +262,7 @@ function renderEvents() {
 
 function render() {
   renderHeader();
+  renderChat();
   renderLive();
   renderConfirm();
   renderEvents();
@@ -341,6 +384,75 @@ async function handleGoalSubmit(event) {
   void fetchSnapshot();
 }
 
+async function handleChatSubmit(event) {
+  event.preventDefault();
+  if (chatSending) return;
+  setText(byId("chat-error"), "");
+  const input = byId("chat-input");
+  const modeSelect = byId("chat-mode");
+  const text = input ? input.value.trim() : "";
+  const mode = modeSelect ? modeSelect.value : "auto";
+  if (!text) {
+    setText(byId("chat-error"), "type a message first");
+    return;
+  }
+  if (text.length > 4000) {
+    setText(byId("chat-error"), "message is too long (max 4000 characters)");
+    return;
+  }
+  chatSending = true;
+  const sendButton = byId("chat-send");
+  if (sendButton) sendButton.disabled = true;
+  pendingChatCounter += 1;
+  dispatch({
+    type: "chat.pending",
+    message: {
+      id: `pending-${pendingChatCounter}`,
+      role: "user",
+      kind: "pending",
+      text,
+      at: Date.now(),
+      mode,
+    },
+  });
+  if (input) input.value = "";
+  try {
+    const response = await postJson("/v1/chat", { text, mode });
+    if (response.status === 401) {
+      dispatch({ type: "chat.clear-pending" });
+      renderLogin(true);
+      return;
+    }
+    let payload = {};
+    try {
+      payload = await response.json();
+    } catch {
+      payload = {};
+    }
+    if (!response.ok) {
+      dispatch({ type: "chat.clear-pending" });
+      setText(
+        byId("chat-error"),
+        payload.reason
+          ? String(payload.reason)
+          : `refused (${response.status})`,
+      );
+      return;
+    }
+    if (Array.isArray(payload.messages)) {
+      dispatch({ type: "chat.snapshot", messages: payload.messages });
+    } else {
+      dispatch({ type: "chat.clear-pending" });
+    }
+  } catch {
+    dispatch({ type: "chat.clear-pending" });
+    setText(byId("chat-error"), "daemon unreachable");
+  } finally {
+    chatSending = false;
+    if (sendButton) sendButton.disabled = false;
+  }
+}
+
 async function handleConfirm(decision) {
   const pending = state.pendingConfirm;
   if (!pending || !pending.confirmId) return;
@@ -405,10 +517,12 @@ function startCountdown() {
 
 function init() {
   const goalForm = el("goal-form");
+  const chatForm = el("chat-form");
   const confirmAllow = el("confirm-allow");
   const confirmDeny = el("confirm-deny");
   const loginForm = el("login-form");
   goalForm?.addEventListener("submit", handleGoalSubmit);
+  chatForm?.addEventListener("submit", handleChatSubmit);
   confirmAllow?.addEventListener("click", () => void handleConfirm("allow"));
   confirmDeny?.addEventListener("click", () => void handleConfirm("deny"));
   loginForm?.addEventListener("submit", handleLoginSubmit);
