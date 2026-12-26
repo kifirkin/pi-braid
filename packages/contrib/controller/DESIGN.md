@@ -1120,6 +1120,13 @@ The child factory and the controller session runner are injectable, so tests
 drive a fake voice child and fake controller boundaries without audio, a
 network or a desktop.
 
+The child always receives `FISH_VOICE_CONTROLLER_MODE=1`: the child is the
+transport only, never a second persona brain. The child env keeps the credit
+floor and daily spend guards on, defaults `FISH_VOICE_IDLE_DISCONNECT_MS` to
+45000, and defaults `FISH_VOICE_MAX_SESSION_SEC` to `0` (the 180 s session cap
+and its 20 s cooldown are disabled in controller mode because they cut off an
+open reply; an explicit `FISH_VOICE_MAX_SESSION_SEC` value still wins).
+
 Child stdout `ask` lines are read without blocking on session work: control
 commands answer immediately, session transitions are serialized, and a slow
 controller step never stops reading the next ask. The driver answers each ask
@@ -1128,6 +1135,57 @@ questions, expiry, natural session finishes, errors) with `{type:"say", text}`.
 The driver's own events are appended to `<voice dir>/voice-driver.log` (ids and
 char counts, never keys or long spoken text).
 
+### Chat brain (`chat-brain.mjs`)
+
+The shared conversational brain is one OpenAI-compatible chat completion reusing
+`chatCompletion` and `resolveApiKey` from `vision-transport.mjs`. The exported
+contract is:
+
+```js
+export const DEFAULT_CHAT_PRESET = {
+  baseUrl: "https://llm.agent-zero.ai/v1",
+  model: "qwen3-vl-235b-a22b",
+  keyEnvs: ["AGENT_ZERO_API_KEY_P0"],
+};
+export function createChatBrain({
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+  baseUrl,
+  model,
+  keyEnvs,
+  maxTokens = 320,
+  timeoutMs = 20000,
+  temperature = 0.3,
+  systemPrompt,
+  callChat,
+} = {}) {} // returns async answerChat({ text, history, goalStatus }) -> { ok, text, reason? }
+```
+
+The default system prompt makes it the realtime controller's conversational
+assistant (Braid's desktop/voice brain): reply in the caller's language, plain
+text only (no markdown, bullets or code blocks; the output is spoken aloud),
+concise 1-4 sentences, no filler preamble, never claim a desktop action unless
+`goalStatus` explicitly reports it done, answer status questions from the
+`goalStatus` line (`running`, `goal`, `status`, `steps`, `lastAction`,
+`pendingConfirm`) instead of guessing, and never invent worker names, prices or
+unknown facts. `messages` is the system prompt (plus a one-line status summary
+when `goalStatus` is non-null), the last 10 user/assistant history turns, and
+the user text truncated to 4000 characters. Oversized history entries truncate
+to 4000 characters and unknown roles are dropped. The key resolves from
+`keyEnvs` against `env` then `$HOME/.zshenv` and is passed only to the transport;
+nothing logs or returns it. Failures never throw and return
+`{ ok:false, reason, text }` with a stable `reason` (`missing_key`, `timeout`,
+`http_error`, `bad_response`, `empty_response`, `empty_text`, `request_failed`)
+and a short honest sentence in the caller's language (RU `Сейчас не могу
+ответить, нет связи с моделью.`, EN `I cannot reach the language model right
+now.`); success returns `{ ok:true, text }` with the trimmed non-empty content.
+
+`createVoiceDriver` accepts a `chatAnswer` option (defaulting lazily to
+`createChatBrain({ env })`; tests inject a fake so no network is touched). Chat
+turns append `{role:"user"}` and `{role:"assistant"}` to an in-memory history
+bounded to the last 10 messages and log `voice_chat_answer` with `id`, `ok`,
+`reason`, `chars` and `latency_ms` (never the reply text or a key).
+
 ### Router grammar
 
 `routeUtterance(text)` is deterministic: it strips an optional wake address
@@ -1135,18 +1193,125 @@ char counts, never keys or long spoken text).
 leading or trailing polite word, and matches whole phrases so lookalikes
 (`stopwatch`, `не останавливайся`) stay free speech.
 
-| intent        | English                                            | Russian                                      | action                                                                                   |
-| ------------- | -------------------------------------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `stop`        | stop, stop it, quit, halt, abort                   | стоп, хватит, остановись, прекрати           | abort the active loop, reply "Stopped."                                                  |
-| `pause`       | pause, hold on, wait                               | пауза, подожди, приостанови                  | pause the loop between decisions                                                         |
-| `resume`      | resume, continue, go on                            | продолжай, дальше                            | resume the paused loop                                                                   |
-| `confirm` yes | yes, yeah, confirm, ok, okay, do it, go ahead      | да, подтверждаю, ок, окей, конечно, ага      | write `ok: true` to the pending confirmation mailbox                                     |
-| `confirm` no  | no, nope, no thanks, decline, cancel               | нет, отмена, отмени, отказ, не надо          | write `ok: false` to the pending confirmation mailbox                                    |
-| `status`      | status, what are you doing, where are you          | статус, что делаешь, где ты                  | speak goal, status, steps, last action and any pending question                          |
-| `help`        | help, what can you do, commands                    | помощь, что умеешь, справка                  | speak the capability list                                                                |
-| `new_goal`    | new goal, change goal, set goal, play, change game | другая цель, смени цель, поиграй, смени игру | stop the active session cleanly and start a new one (`play X` becomes goal `Play X`)     |
-| `free`        | anything else                                      | anything else                                | steer the active session when one runs; otherwise start a session with the text verbatim |
-| `none`        | empty or punctuation-only input                    | same                                         | reply that the request was not caught                                                    |
+| intent        | English                                            | Russian                                      | action                                                                                |
+| ------------- | -------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `stop`        | stop, stop it, quit, halt, abort                   | стоп, хватит, остановись, прекрати           | abort the active loop, reply "Stopped."                                               |
+| `pause`       | pause, hold on, wait                               | пауза, подожди, приостанови                  | pause the loop between decisions                                                      |
+| `resume`      | resume, continue, go on                            | продолжай, дальше                            | resume the paused loop                                                                |
+| `confirm` yes | yes, yeah, confirm, ok, okay, do it, go ahead      | да, подтверждаю, ок, окей, конечно, ага      | write `ok: true` to the pending confirmation mailbox                                  |
+| `confirm` no  | no, nope, no thanks, decline, cancel               | нет, отмена, отмени, отказ, не надо          | write `ok: false` to the pending confirmation mailbox                                 |
+| `status`      | status, what are you doing, where are you          | статус, что делаешь, где ты                  | speak goal, status, steps, last action and any pending question                       |
+| `help`        | help, what can you do, commands                    | помощь, что умеешь, справка                  | speak the capability list                                                             |
+| `new_goal`    | new goal, change goal, set goal, play, change game | другая цель, смени цель, поиграй, смени игру | stop the active session cleanly and start a new one (`play X` becomes goal `Play X`)  |
+| `chat`        | questions, small talk, clock questions             | вопросы, болтовня, который час               | answered by the chat brain (or local clock), never steers or starts a desktop session |
+| `goal`        | desktop directives (action verb or steering)       | команды компьютеру                           | steer a compatible active session or replace it with a new goal                       |
+| `free`        | anything else (`routeUtterance` compatibility)     | anything else                                | handled as `goal` by the driver                                                       |
+| `none`        | empty or punctuation-only input                    | same                                         | reply that the request was not caught                                                 |
+
+`classifyVoiceRequest(text, { active = null, now = Date.now } = {})` wraps
+`routeUtterance` (control phrases, `new_goal`/play forms and `none` pass through
+unchanged) and splits the old `free` lane into `chat` and `goal`:
+
+1. Clock questions (`which time`, `what time is it`, `what's the time`,
+   `tell me the time`, `который час`, `сколько времени`, `какое время`) return
+   `{intent:"chat", chatKind:"time", answer}` where `answer` is `Сейчас
+HH:MM.` or `It is HH:MM.` from the local clock, with no model call.
+2. Explicit desktop action verbs (`открой`, `закрой`, `нажми`, `запусти`,
+   `введи`, `выбери`, `посмотри`, `покажи`, `найди файл`, `open`, `click`,
+   `type`, `launch`, `run`, `press`, `play`, `look at`, `show me`, `find file`,
+   `switch to`, `focus on`, `go to`, `take a screenshot`, ...) anywhere in the
+   utterance route to `goal` with the exact cleaned text as `goal` and
+   `classifyGoal` kind, even when the utterance is a question or starts with a
+   conversational stem (the Dustbox utterance and `что на экране? открой Safari`
+   both route to `goal`).
+3. A question mark or a conversational stem (`расскажи`, `скажи`, `привет`,
+   `hello`, `hi`, `how are you`, `how is it going`, `tell me`, `why`, `who is`,
+   `почему`, `зачем`, `кто такой`, `как дела`, `спасибо`, ...) routes to
+   `chat`.
+4. Any other non-empty text routes to `goal` with the exact text as `goal`; a
+   short follow-up directive (<= `STEERING_MAX_CHARS` = 60 chars, no question
+   mark, starting with a steering verb such as `теперь`, `нажми`, `потом`,
+   `дальше`, `сделай`, `go`, `now`, `then`, `press`, `click`, `type`, `use`,
+   `jump`, `move`, ...) is marked `steering: true` by `isSteeringDirective`.
+
+### Dispatch contract
+
+`chat` answers via the chat brain with `{ text, history, goalStatus }` and
+replies `answer` text; it never starts a `kind:"computer"` session and never
+steers the active session. `goal` (and the legacy `free` lane) prefers steering
+the active session when `isSteeringDirective(text)` holds: `active.steer(text)`
+returns `{ok:false, reason:"loop_finished"}` -> clear the session and start a
+fresh goal via `requestSessionStart`; otherwise reply the localized steering ack
+(`Steering: <text>.` / `Уточняю цель: <text>.`). Any other directive, or a
+directive with no active session, replaces the session through
+`requestSessionStart` (abort + settle + start) and replies the localized start
+ack (`Starting: <goal>.` / `Запускаю: <goal>.`). `new_goal` always replaces and
+uses the same localized start ack.
+
+When the confirmation mailbox holds an unexpired pending question, a `goal`
+directive never steers or starts a session: it replies the localized reminder
+(`Waiting for confirmation: <action> [label]. Say yes or no.` / `Жду
+подтверждения: <action> [label]. Скажите да или нет.`). `confirm`, `stop`,
+`pause`, `resume`, `status`, `help`, `new_goal` and pure `chat` questions still
+work while a confirmation waits (chat answers without clearing the mailbox).
+
+`sessionSettledSpeech(goal, result, lang = "en")` keeps the exact English
+strings when `lang` is `"en"` and returns Russian equivalents for `"ru"`
+(`Готово: ...`, `Завершено: ...`, `Остановлено: ...`, `Остановлено по лимиту
+шагов: ...`, `Нужно ваше подтверждение: ...`, `Контроллер остановился с
+ошибкой: ...`). The driver passes `"ru"` when the last caller utterance or the
+session goal contains Cyrillic (`/\u0400-\u04FF/`).
+
+### Child controller mode (`FISH_VOICE_CONTROLLER_MODE=1`)
+
+Non-controller callers (Pi voice bridge, `pi-voice`) leave the variable unset
+and keep the persona instructions, the `ask_braid`/`get_time`/`stop_voice`
+tools, auto `create_response` and the original relay phrasing byte-for-byte.
+
+In controller mode the child is a transport only:
+
+- `session.update` sends `tools: []` and a relay system instruction; in auto
+  turn mode `semantic_vad.create_response` is `false`, so Fish never generates
+  a persona response to caller speech.
+- A committed caller turn sends no `response.create` (manual turn mode logs
+  `turn_response_suppressed`); the transcription of an addressee-addressed turn
+  emits exactly one `{type:"ask", id: "controller_<itemId>", request, context,
+speaker}` IPC line, deduped per turn item, and no `assistant_transcript` is
+  produced before the parent answers. `emitFallbackAsk`, System One asks and the
+  promise-without-call check are disabled; a stray `ask_braid` function call is
+  logged as `function_call_ignored` and answered with `Tools are disabled in
+controller mode.`, never a new ask IPC. `stop_voice` stays handled if it ever
+  arrives, though no tools are offered, so stopping is driven by the parent
+  `{type:"stop"}` IPC.
+- Parent `{type:"answer"}` and `{type:"say"}` are spoken verbatim: the system
+  item carries the exact quoted text (`«...»`) and the `response.create`
+  instruction says to speak the quoted text word for word and nothing else, in
+  its original language, with no translate/summarize/rephrase instruction and
+  none of the non-controller `one to three short spoken
+sentences` or `Braid's answer to the caller's request:` wording.
+- Addressing keeps the existing `FISH_VOICE_ADDRESSEE` config: the default
+  stays `off`, and operators who want the gate set `on` (with `rule` or `jev`
+  arm). Forcing `on` by default would drop un-cued owner commands (the Dustbox
+  utterance carries no name cue) or add a per-turn network decision, so the
+  explicit gate is respected rather than overridden; an `on` gate still
+  suppresses non-addressed turns before any ask is emitted.
+
+### Followup durability (`fish-realtime-voice.mjs`)
+
+Items handed out of `followups` into `pendingSystemItems`/`pendingFollowup`
+are tracked as `{id, kind, text}` in `inflightFollowupItems` and in
+`pendingFollowup.items`. A follow-up response finishing with
+`response.status === "completed"` and not suppressed confirms its items as
+spoken and clears the in-flight list; a cancelled/failed/suppressed follow-up
+response requeues them into `followups` (deduped by id, ahead of newer items),
+logging `followup_requeued` with `reason`, count and ids. Socket close
+(`ws_close`) and reconnect reset (`connect`) call the same requeue before
+clearing the per-connection relay state, so an answer or `say` that was in a
+pending system item or an unsent/unfinished follow-up response is spoken after
+`session_updated` instead of being dropped. Items pushed while blocked
+(`blockedReason`) or idle (`idleDisconnected`) stay in `followups` and flush
+on `session_updated` after resume/wake. A reconnect after a completed follow-up
+requeues nothing, so nothing is spoken twice.
 
 ### Steering contract (`loop.mjs`, `controller.mjs`)
 

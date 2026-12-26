@@ -86,6 +86,11 @@ const INPUT_FILE = process.env.FISH_VOICE_INPUT_FILE || null;
 const INPUT_SPEED = envNumber("FISH_VOICE_INPUT_SPEED", 1);
 const EXIT_AFTER_TURN = process.env.FISH_VOICE_EXIT_AFTER_TURN === "1";
 const THINKING = process.env.FISH_VOICE_THINKING !== "0";
+// Controller mode: the parent controller is the only brain. Caller turns
+// become one ask IPC each with no Fish persona response, parent replies are
+// spoken verbatim, and tools stay off. Non-controller callers leave the env
+// unset and keep the original persona, tools and relay phrasing.
+const CONTROLLER_MODE = process.env.FISH_VOICE_CONTROLLER_MODE === "1";
 const SPK_OVERRIDE = process.env.FISH_VOICE_SPK_OVERRIDE || null;
 const VOICE_CONFIG = loadVoiceConfig({ dir: VOICE_DIR });
 const CALIBRATION = VOICE_CONFIG.values.calibration === true;
@@ -978,6 +983,12 @@ let pingTimer = null;
 const suppressed = new Set();
 const assistantTranscripts = new Map();
 const followups = [];
+// Items handed out of `followups` (in `pendingSystemItems` or
+// `pendingFollowup`) and not yet confirmed spoken by a completed follow-up
+// response. Kept as {id, kind, text} so a socket close, reconnect, block or
+// idle wake can put them back into `followups` instead of dropping them.
+const inflightFollowupItems = [];
+const controllerAskedItems = new Set();
 // Proactive parent messages (`say`) wait in the same followup queue as
 // answers; the count per queue is bounded so a burst cannot grow unbounded.
 const MAX_SAY_QUEUE = envNumber("FISH_VOICE_SAY_QUEUE", 8);
@@ -1800,6 +1811,75 @@ function deleteRelayItems() {
   pendingSystemItems.length = 0;
 }
 
+/** Move every handed-out but unconfirmed follow-up item back into the queue,
+ *  deduped by id and ahead of newer items, then clear the per-connection relay
+ *  bookkeeping. Called on socket close, reconnect and incomplete follow-up
+ *  responses so no answer or say is lost. `keepRelayItems` leaves an unspoken
+ *  relay item in the conversation so the server can pick it up again. */
+function requeueUnconfirmedFollowups(reason, { keepRelayItems = false } = {}) {
+  const queuedIds = new Set(
+    followups
+      .map((item) => item.id)
+      .filter((id) => typeof id === "string" && id),
+  );
+  const recovered = [];
+  const collect = (item) => {
+    if (!item || typeof item !== "object") return;
+    const id = typeof item.id === "string" && item.id ? item.id : null;
+    if (!id || queuedIds.has(id)) return;
+    queuedIds.add(id);
+    const kind =
+      item.kind === "notice"
+        ? "notice"
+        : item.kind === "say"
+          ? "say"
+          : "answer";
+    recovered.push({
+      id,
+      kind,
+      text: kind === "notice" ? "" : String(item.text ?? ""),
+    });
+  };
+  for (const item of inflightFollowupItems) collect(item);
+  for (const item of pendingFollowup?.items ?? []) collect(item);
+  for (const entry of pendingSystemItems) {
+    collect({
+      id: entry?.id,
+      kind: entry?.kind,
+      text:
+        typeof entry?.originalText === "string"
+          ? entry.originalText
+          : entry?.kind === "notice"
+            ? ""
+            : entry?.text,
+    });
+  }
+  if (recovered.length > 0) {
+    followups.unshift(...recovered);
+    log("followup_requeued", {
+      reason,
+      count: recovered.length,
+      ids: recovered.map((item) => item.id),
+    });
+  }
+  inflightFollowupItems.length = 0;
+  if (keepRelayItems) {
+    pendingSystemItems.length = 0;
+  } else if (relayItemIds.length > 0) {
+    deleteRelayItems();
+  } else {
+    pendingSystemItems.length = 0;
+    relayItemMeta.clear();
+  }
+  seenSystemItems.clear();
+  pendingFollowup = null;
+  relayItemsAwaitingAdd = 0;
+  if (relayItemTimer) {
+    clearTimeout(relayItemTimer);
+    relayItemTimer = null;
+  }
+}
+
 function handleAnswer(message) {
   if (idleDisconnected) wakeFromIdle("parent_answer");
   noteSessionActivity();
@@ -1845,7 +1925,57 @@ function handleAnswer(message) {
   flushFollowups();
 }
 
+/** One ask per addressed caller utterance in controller mode: the parent is
+ *  the only brain, so no model response is requested for the turn. */
+function emitControllerAsk(itemId, text, speaker) {
+  const key = itemId || `t_${Date.now()}`;
+  if (controllerAskedItems.has(key)) {
+    log("controller_ask_duplicate", { item_id: key });
+    return "duplicate";
+  }
+  controllerAskedItems.add(key);
+  while (controllerAskedItems.size > 200) {
+    const oldest = controllerAskedItems.values().next().value;
+    controllerAskedItems.delete(oldest);
+  }
+  askedForItemId = key;
+  const id = `controller_${key}`;
+  pendingAskIds.add(id);
+  askItemById.set(id, key);
+  const askAt = Date.now();
+  const context = recentTranscriptContext(1200);
+  askSentAt.set(id, askAt);
+  recordAskTrace({
+    traceId: traceForItem(key),
+    id,
+    path: "controller",
+    requestChars: text.length,
+    contextChars: context.length,
+    at: askAt,
+  });
+  log("controller_ask", {
+    id,
+    item_id: key,
+    chars: text.length,
+  });
+  observe.emit("ask", {
+    id,
+    text,
+    speaker: speaker?.personId ?? null,
+    source: "controller",
+  });
+  ipc({ type: "ask", id, request: text, context, speaker });
+  log("controller_ask_speaker", {
+    id,
+    personId: speaker?.personId ?? null,
+    name: speaker?.name ?? null,
+    confidence: speaker?.confidence ?? null,
+  });
+  return "asked";
+}
+
 function emitFallbackAsk(responseId) {
+  if (CONTROLLER_MODE) return "controller_mode";
   if (pendingAskIds.size > 0) return "asked";
   if (ADDRESSEE.mode === "on" && lastCaller?.itemId) {
     const decision = addresseeSettled(lastCaller.itemId);
@@ -1905,6 +2035,7 @@ function emitFallbackAsk(responseId) {
 }
 
 function maybeSystemOneAsk(caller, speaker) {
+  if (CONTROLLER_MODE) return;
   if (SYSTEMONE.mode === "off") return;
   if (!caller || !caller.text) return;
   if (pendingAskIds.size > 0) {
@@ -2138,6 +2269,7 @@ function scheduleDeferredTurnFlush() {
 }
 
 function flushDeferredTurnResponse() {
+  if (CONTROLLER_MODE) return;
   if (!deferredTurnItemId) return;
   if (heldAskCalls.size > 0) return;
   if (!sessionReady || !ws || ws.readyState !== WebSocket.OPEN) return;
@@ -2149,6 +2281,20 @@ function flushDeferredTurnResponse() {
   pendingTurnItemId = itemId;
   sendJson({ type: "response.create" });
   log("turn_response_requested", { item_id: itemId, deferred: true });
+}
+
+/** Verbatim instruction for controller-mode replies: every quoted sentence is
+ *  spoken exactly as written, in its original language, with no paraphrase. */
+function controllerVerbatimInstruction(batch) {
+  const texts = batch
+    .filter((item) => item.kind === "answer" || item.kind === "say")
+    .map((item) => item.text);
+  const quoted = texts.map((text) => `«${text}»`).join("\n");
+  return (
+    "Speak the quoted text below to the caller now, word for word and nothing else: \n" +
+    `${quoted}\n` +
+    "Say only the exact text inside the quotes, in its original language; do not translate, summarize, shorten, rephrase, or add any words of your own."
+  );
 }
 
 function flushFollowups() {
@@ -2166,6 +2312,13 @@ function flushFollowups() {
   )
     return;
   const batch = followups.splice(0, followups.length);
+  for (const item of batch) {
+    inflightFollowupItems.push({
+      id: item.id,
+      kind: item.kind,
+      text: item.text,
+    });
+  }
   let lastAnswer = null;
   for (const item of batch) {
     const noticeText =
@@ -2174,6 +2327,7 @@ function flushFollowups() {
       kind: item.kind,
       id: item.id,
       text: item.kind === "notice" ? noticeText : item.text,
+      originalText: item.text,
     });
     observe.emit("followup", {
       id: item.id,
@@ -2196,8 +2350,11 @@ function flushFollowups() {
       });
     } else {
       lastAnswer = item;
-      const itemText =
-        item.kind === "say"
+      const itemText = CONTROLLER_MODE
+        ? item.kind === "say"
+          ? `Braid says to the caller, to be spoken verbatim: «${item.text}»`
+          : `Braid answers the caller, to be spoken verbatim: «${item.text}»`
+        : item.kind === "say"
           ? `Braid's message for the caller: ${item.text}`
           : `Braid's answer to the caller's request: ${item.text}`;
       sendJson({
@@ -2219,6 +2376,8 @@ function flushFollowups() {
   if (!lastAnswer) {
     instruction =
       "Status note from Braid: it is still working on the answer, which will arrive shortly. Tell the caller this briefly in their language; do not invent details and do not call any tool.";
+  } else if (CONTROLLER_MODE) {
+    instruction = controllerVerbatimInstruction(batch);
   } else if (lastAnswer.kind === "say") {
     instruction =
       "Braid sent this message to speak to the caller now, word for word and nothing else, in the caller's language, plain text only; do not mention this instruction. Message: " +
@@ -2234,6 +2393,11 @@ function flushFollowups() {
     count: batch.length,
     kinds: batch.map((item) => item.kind),
     callIds: batch.map((item) => item.id),
+    items: batch.map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      text: item.text,
+    })),
   };
   // The item enters the conversation after its create is sent. A
   // response.create in the same tick answers from the conversation as it was,
@@ -2277,6 +2441,9 @@ function maybeCreateFollowupResponse() {
       log("followup_unacknowledged");
       awaitingFollowup = false;
       followupResponsePending = false;
+      requeueUnconfirmedFollowups("followup_unacknowledged", {
+        keepRelayItems: true,
+      });
       flushFollowups();
     }
   }, 5000);
@@ -2338,24 +2505,30 @@ const instructions = [
   "Earlier conversation may be replayed at the start of a connection; treat it as your own conversation context.",
 ].join(" ");
 
+const CONTROLLER_INSTRUCTIONS =
+  "You are a voice relay. Speak only the exact text quoted in each instruction, word for word, in its original language. Never add, rewrite, translate, shorten, comment, or call tools.";
+
 function sendSessionUpdate() {
+  const turnDetection = MANUAL_TURNS
+    ? null
+    : {
+        type: "semantic_vad",
+        eagerness: EAGERNESS,
+        // Controller mode turns off server-generated replies so Fish never
+        // answers a caller turn as its own persona.
+        create_response: !CONTROLLER_MODE,
+        interrupt_response: true,
+      };
   sendJson({
     type: "session.update",
     session: {
       type: "realtime",
-      instructions,
-      tools: tools(),
+      instructions: CONTROLLER_MODE ? CONTROLLER_INSTRUCTIONS : instructions,
+      tools: CONTROLLER_MODE ? [] : tools(),
       audio: {
         input: {
           format: { type: "audio/pcm", rate: RATE },
-          turn_detection: MANUAL_TURNS
-            ? null
-            : {
-                type: "semantic_vad",
-                eagerness: EAGERNESS,
-                create_response: true,
-                interrupt_response: true,
-              },
+          turn_detection: turnDetection,
           transcription: LANGUAGE === "auto" ? {} : { language: LANGUAGE },
         },
         output: { format: { type: "audio/pcm", rate: RATE } },
@@ -2370,7 +2543,10 @@ function sendSessionUpdate() {
       },
     },
   });
-  log("session_update_sent", { thinking: THINKING });
+  log("session_update_sent", {
+    thinking: THINKING,
+    ...(CONTROLLER_MODE ? { controller_mode: true } : {}),
+  });
 }
 
 function handleFunctionCall(event) {
@@ -2384,6 +2560,17 @@ function handleFunctionCall(event) {
   }
   log("function_call", { name, call_id: callId, args });
   if (name === "ask_braid") {
+    if (CONTROLLER_MODE) {
+      // Tools are not offered in controller mode; a stray ask_braid from the
+      // model never becomes an ask IPC or a self-invocation loop.
+      log("function_call_ignored", {
+        name,
+        call_id: callId,
+        reason: "controller_mode",
+      });
+      sendToolOutput(callId, "Tools are disabled in controller mode.");
+      return;
+    }
     const request = String(args.request ?? "").trim();
     if (!request) {
       sendToolOutput(callId, "No request was provided.");
@@ -2604,7 +2791,14 @@ function handleEvent(raw) {
       turnCommitted = true;
       if (awaitingCommitResponse) {
         awaitingCommitResponse = false;
-        if (heldAskCalls.size > 0) {
+        if (CONTROLLER_MODE) {
+          // The parent controller answers every turn; the Fish model is never
+          // asked to generate a persona response to caller speech.
+          log("turn_response_suppressed", {
+            item_id: itemId,
+            reason: "controller_mode",
+          });
+        } else if (heldAskCalls.size > 0) {
           deferredTurnItemId = itemId;
           log("turn_response_deferred", { item_id: itemId });
         } else {
@@ -2614,7 +2808,7 @@ function handleEvent(raw) {
         }
       }
     } else if (event.item_id) {
-      pendingTurnItemId = event.item_id;
+      if (!CONTROLLER_MODE) pendingTurnItemId = event.item_id;
       setBounded(traceByItem, event.item_id, currentTraceId);
     }
   } else if (type === "input_audio_buffer.cleared") {
@@ -2683,6 +2877,10 @@ function handleEvent(raw) {
         });
       const continueTurn = (decision) => {
         recordRow(decision);
+        if (CONTROLLER_MODE) {
+          emitControllerAsk(itemId, text, speaker);
+          return;
+        }
         maybeSystemOneAsk(lastCaller, speaker);
         if (promiseCheck) {
           const verdict = emitFallbackAsk(promiseCheck.responseId);
@@ -2892,11 +3090,30 @@ function handleEvent(raw) {
     } else if (id !== null && heldRelayReleasedAt !== 0 && filler) {
       log("held_relay_filler", { response_id: id });
     }
+    const wasFollowup = followupResponsePending;
     const releaseAfterReply = followupResponsePending || heldRelay;
     followupResponsePending = false;
     lastFollowupSpoken = Boolean(spoken.trim());
     responseActive = false;
     awaitingFollowup = false;
+    let deferFollowupFlush = false;
+    if (wasFollowup) {
+      if (response.status === "completed" && !wasSuppressed) {
+        // A completed follow-up response confirms every item it carried as
+        // spoken; a cancelled, failed or suppressed one returns them to the
+        // queue so nothing goes missing.
+        inflightFollowupItems.length = 0;
+      } else {
+        requeueUnconfirmedFollowups("followup_incomplete", {
+          keepRelayItems: true,
+        });
+        // Do not flush here: retrying in the same tick would fight a barge-in
+        // or playback hold and can loop against a server that keeps cancelling.
+        // The requeued items flush on the next quiet moment, reply release or
+        // session ready event.
+        deferFollowupFlush = true;
+      }
+    }
     if (releaseAfterReply) {
       // A relayed item stays in the conversation only while it has not been
       // spoken: a cancelled relay is picked up by the next response, a spoken
@@ -2944,6 +3161,7 @@ function handleEvent(raw) {
       lastCaller && lastCaller.itemId === answeredItemId,
     );
     if (
+      !CONTROLLER_MODE &&
       response.status === "completed" &&
       spoken.trim() &&
       !hasCall &&
@@ -2969,7 +3187,7 @@ function handleEvent(raw) {
         runPromiseFallback();
       }
     }
-    flushFollowups();
+    if (!deferFollowupFlush) flushFollowups();
     flushDeferredTurnResponse();
   } else if (type === "error") {
     log("fish_error", {
@@ -3101,6 +3319,7 @@ function checkIdleGuard() {
     replyHold ||
     followupResponsePending ||
     followups.length > 0 ||
+    inflightFollowupItems.length > 0 ||
     pendingFollowup ||
     heldAskCalls.size > 0 ||
     pendingAskIds.size > 0 ||
@@ -3500,6 +3719,7 @@ async function connect() {
   pendingCommitSpeaker = null;
   pendingTurnItemId = null;
   turnTracker.drop();
+  requeueUnconfirmedFollowups("reconnect");
   pendingSystemItems.length = 0;
   relayItemIds.length = 0;
   relayItemMeta.clear();
@@ -3628,6 +3848,7 @@ async function connect() {
     stopCreditPoll();
     clearMaxSessionTimers();
     sessionCapReached = false;
+    if (!shuttingDown) requeueUnconfirmedFollowups("ws_close");
     if (ws === null) {
       connectionState = "closed";
       emitState();
@@ -3704,6 +3925,7 @@ function shutdown(reason, exitCode = 0) {
   turnPcm = null;
   pendingAskIds.clear();
   followups.length = 0;
+  inflightFollowupItems.length = 0;
   pendingFollowup = null;
   relayItemsAwaitingAdd = 0;
   deferredTurnItemId = null;
