@@ -53,6 +53,8 @@ export const VOICE_STATUS_FILE = "voice-status.json";
 export const VOICE_DRIVER_LOG = "voice-driver.log";
 export const DEFAULT_POLL_MS = 250;
 export const STATUS_HEARTBEAT_MS = 2000;
+export const VOICE_IDLE_DISCONNECT_DEFAULT_MS = 45000;
+export const CHILD_LISTENING_STALE_MS = 10000;
 export const STATUS_TEXT_MAX = 200;
 export const DEFAULT_SETTLE_TIMEOUT_MS = 15000;
 export const DEFAULT_CHILD_STOP_TIMEOUT_MS = 1500;
@@ -1058,6 +1060,7 @@ export function createVoiceDriver({
   now = Date.now,
   pollMs = DEFAULT_POLL_MS,
   statusHeartbeatMs = STATUS_HEARTBEAT_MS,
+  childListeningStaleMs = CHILD_LISTENING_STALE_MS,
   maxSteps = null,
   keep = true,
   pid = process.pid,
@@ -1120,7 +1123,20 @@ export function createVoiceDriver({
             ...(sessionDeps ?? {}),
           });
 
-  const childEnv = { ...env, FISH_VOICE_DIR: voiceDir };
+  const idleEnv = env.FISH_VOICE_IDLE_DISCONNECT_MS;
+  const idleValue =
+    idleEnv !== undefined && String(idleEnv).trim() !== ""
+      ? Number(idleEnv)
+      : VOICE_IDLE_DISCONNECT_DEFAULT_MS;
+  const childEnv = {
+    ...env,
+    FISH_VOICE_DIR: voiceDir,
+    FISH_VOICE_IDLE_DISCONNECT_MS: String(
+      Number.isFinite(idleValue) && idleValue >= 0
+        ? idleValue
+        : VOICE_IDLE_DISCONNECT_DEFAULT_MS,
+    ),
+  };
   if (!childEnv.FISH_API_KEY) childEnv.FISH_API_KEY = resolvedKey.key;
   const clientPath = voiceClientPath || defaultVoiceClientPath({ env });
   const child = childFactory({
@@ -1133,7 +1149,7 @@ export function createVoiceDriver({
   const startedAtIso = new Date(now()).toISOString();
   const status = {
     running: true,
-    listening: true,
+    listening: false,
     pid: Number.isInteger(pid) ? pid : null,
     startedAt: startedAtIso,
     updatedAt: startedAtIso,
@@ -1152,10 +1168,16 @@ export function createVoiceDriver({
   });
   let tickTimer = null;
   let lastStatusWriteAt = Date.now();
+  let lastChildListeningAt = null;
+  const childListeningLimitMs =
+    Number.isFinite(childListeningStaleMs) && childListeningStaleMs > 0
+      ? childListeningStaleMs
+      : CHILD_LISTENING_STALE_MS;
   let lines = null;
   let stderrLines = null;
   let parentLines = null;
   let shutdownPromise = null;
+  let fatalSeen = false;
   let stopEpoch = 0;
   let lifecycle = Promise.resolve();
   let announcedConfirmId = null;
@@ -1351,6 +1373,19 @@ export function createVoiceDriver({
       ? statusHeartbeatMs
       : STATUS_HEARTBEAT_MS;
   function tick() {
+    if (
+      !shuttingDown &&
+      status.listening === true &&
+      (lastChildListeningAt === null ||
+        Date.now() - lastChildListeningAt > childListeningLimitMs)
+    ) {
+      status.listening = false;
+      emitLog("listening", {
+        listening: false,
+        reason: "child_liveness_stale",
+      });
+      writeStatus();
+    }
     refreshSteps();
     checkMailbox();
     if (!shuttingDown && Date.now() - lastStatusWriteAt >= statusHeartbeat) {
@@ -1692,10 +1727,32 @@ export function createVoiceDriver({
       void handleAsk(msg);
       return;
     }
+    if (msg.type === "listening") {
+      lastChildListeningAt = Date.now();
+      const nextListening = msg.listening === true && !shuttingDown;
+      if (status.listening !== nextListening) {
+        status.listening = nextListening;
+        emitLog("listening", {
+          listening: nextListening,
+          reason: msg.reason ? clipText(String(msg.reason), 80) : null,
+          connection: msg.connection
+            ? clipText(String(msg.connection), 40)
+            : null,
+        });
+        writeStatus();
+      }
+      return;
+    }
     if (msg.type === "fatal") {
-      emitLog("voice_child_fatal", {
-        message: clipText(String(msg.message ?? "")),
-      });
+      fatalSeen = true;
+      const message = clipText(String(msg.message ?? ""), STATUS_TEXT_MAX);
+      status.listening = false;
+      status.lastReply = {
+        text: clipText(`Voice error: ${message}`),
+        at: new Date(now()).toISOString(),
+      };
+      writeStatus();
+      emitLog("voice_error", { message });
       return;
     }
     if (msg.type === "closed" || msg.type === "state") {
@@ -1733,6 +1790,20 @@ export function createVoiceDriver({
       shuttingDown,
     });
     if (shuttingDown) return;
+    if (status.listening) {
+      status.listening = false;
+      emitLog("listening", { listening: false, reason: "child_exit" });
+    }
+    if (!fatalSeen) {
+      const message = clipText(
+        `voice child exited (${code ?? signal ?? "unknown"})`,
+      );
+      status.lastReply = {
+        text: `Voice error: ${message}`,
+        at: new Date(now()).toISOString(),
+      };
+      emitLog("voice_error", { message });
+    }
     shuttingDown = true;
     void (async () => {
       const session = active;

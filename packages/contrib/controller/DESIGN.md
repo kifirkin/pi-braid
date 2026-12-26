@@ -1194,6 +1194,20 @@ Text fields are clipped to 200 characters; the key is never present. The file is
 refreshed on every ask, reply, session start or stop and step change, and
 `activeSession` and `pendingConfirmId` are cleared on stop.
 
+`listening` starts `false` and becomes `true` only when the voice child reports
+`listening: true` over its `listening` IPC message, which the child derives from
+actual microphone PCM flow. The driver clears `listening` on child
+`listening: false`, on child `fatal`, on child exit and when no `listening`
+message arrives within `CHILD_LISTENING_STALE_MS` (10000 ms by default,
+overridable per driver via `childListeningStaleMs`). Because Fish Realtime WebSocket
+sessions bill by open session duration including silence, the driver passes
+`FISH_VOICE_IDLE_DISCONNECT_MS` defaulting to `VOICE_IDLE_DISCONNECT_DEFAULT_MS`
+(45000 ms, env override accepted, `0` disables): the child closes an idle paid
+session, keeps listening locally and reconnects on speech or parent IPC. On child
+`fatal` the driver sets `listening` to `false`, writes `Voice error: ...` to
+`lastReply` for the Desk voice card and logs `voice_error`, which the CLI voice
+command prints to the pane.
+
 ## Latency budget
 
 "Ultra fast" for this controller means the human-perceived gap between the screen

@@ -23,6 +23,7 @@ import {
 } from "./addressee.mjs";
 import { loadVoiceConfig } from "./config.mjs";
 import { claimSingleInstance } from "./instance-guard.mjs";
+import { ensureMicCaptureBinary, micCaptureArgs } from "./mic-capture.mjs";
 import { createObserver } from "./observe.mjs";
 import { createSpeakerId, pcm24kTo16k } from "./speaker-id.mjs";
 import { createToolOutputQueue } from "./tool-output-queue.mjs";
@@ -48,6 +49,22 @@ const NO_AUDIO = process.env.FISH_VOICE_NO_AUDIO === "1";
 const RATE = 24000;
 const CHUNK_BYTES = 960; // 20 ms of 24 kHz mono s16le
 const MIC_DEVICE = process.env.FISH_VOICE_INPUT || ":0";
+const MIC_BACKEND_ENV = String(process.env.FISH_VOICE_MIC_BACKEND ?? "")
+  .trim()
+  .toLowerCase();
+const MIC_BINARY_OVERRIDE = process.env.FISH_VOICE_MIC_BINARY || null;
+const MIC_STALL_MS = Math.max(500, envNumber("FISH_VOICE_MIC_STALL_MS", 5000));
+const MIC_MAX_RESTARTS = Math.max(
+  0,
+  Math.round(envNumber("FISH_VOICE_MIC_MAX_RESTARTS", 3)),
+);
+const IDLE_DISCONNECT_MS = Math.max(
+  0,
+  envNumber("FISH_VOICE_IDLE_DISCONNECT_MS", 0),
+);
+const WAKE_CONNECT_TIMEOUT_MS = 60_000;
+const WAKE_PREROLL_MAX_BYTES = Math.round(RATE * 2 * 0.6);
+const WAKE_AUDIO_MAX_BYTES = RATE * 2 * 3;
 const TRANSCRIPT_REPLAY_MS = 6 * 60 * 60 * 1000;
 const PID_FILE = join(VOICE_DIR, "fish-realtime-voice.pid");
 const PLAYER_BIN = fileURLToPath(new URL("./pcmplay", import.meta.url));
@@ -890,6 +907,24 @@ function scheduleReplyRelease() {
 
 let ws = null;
 let mic = null;
+let micBackend = null;
+let micStartedAt = null;
+let lastMicChunkAt = null;
+let micBytesTotal = 0;
+let heartbeatMicBytes = 0;
+let micFailurePending = false;
+let micRestartCount = 0;
+let micWatchdogTimer = null;
+let idleGuardTimer = null;
+let listeningReportTimer = null;
+let lastListeningReportKey = null;
+let lastListeningReportAt = 0;
+let idleDisconnected = false;
+let wakeConnecting = false;
+let wakeStartedAt = null;
+let wakeAudioChunks = [];
+let wakeAudioBytes = 0;
+let lastSessionActivityAt = Date.now();
 let player = null;
 let sessionReady = false;
 let shuttingDown = false;
@@ -1102,9 +1137,83 @@ function sessionAcceptsInput() {
   );
 }
 
+function noteSessionActivity() {
+  lastSessionActivityAt = Date.now();
+}
+
+function currentMicListening() {
+  if (shuttingDown || NO_AUDIO || lastMicChunkAt === null) return false;
+  return Date.now() - lastMicChunkAt <= Math.max(1500, MIC_STALL_MS + 500);
+}
+
+function emitListeningState({ force = false, reason = null } = {}) {
+  const listening = currentMicListening();
+  const connection = idleDisconnected ? "idle" : connectionState;
+  const effectiveReason = listening
+    ? null
+    : (reason ??
+      (micFailurePending
+        ? "mic_restart"
+        : idleDisconnected
+          ? "idle_sleep"
+          : lastMicChunkAt === null
+            ? "mic_starting"
+            : "mic_stale"));
+  const nowMs = Date.now();
+  const key = `${listening}|${connection}|${effectiveReason ?? ""}`;
+  if (
+    !force &&
+    key === lastListeningReportKey &&
+    nowMs - lastListeningReportAt < 5000
+  ) {
+    return;
+  }
+  lastListeningReportKey = key;
+  lastListeningReportAt = nowMs;
+  ipc({
+    type: "listening",
+    listening,
+    connection,
+    reason: effectiveReason,
+    micBackend: micBackend ?? null,
+    micAgeMs: lastMicChunkAt === null ? null : nowMs - lastMicChunkAt,
+    at: new Date(nowMs).toISOString(),
+  });
+}
+
 function onMicChunk(chunk) {
+  lastMicChunkAt = Date.now();
+  micBytesTotal += chunk.length;
   trackMic(chunk);
   emitAudio(chunk);
+  emitListeningState();
+
+  if (idleDisconnected || (wakeConnecting && !sessionReady)) {
+    bufferWakeAudio(chunk);
+    if (idleDisconnected) {
+      for (const event of wakeTracker.push(chunk)) {
+        if (event.type === "turn_start") {
+          wakeFromIdle("local_speech");
+          break;
+        }
+      }
+    }
+    return;
+  }
+  feedSessionAudio(chunk);
+}
+
+function bufferWakeAudio(chunk) {
+  const cap = idleDisconnected ? WAKE_PREROLL_MAX_BYTES : WAKE_AUDIO_MAX_BYTES;
+  wakeAudioChunks.push(Buffer.from(chunk));
+  wakeAudioBytes += chunk.length;
+  while (wakeAudioBytes > cap && wakeAudioChunks.length > 0) {
+    const dropped = wakeAudioChunks.shift();
+    wakeAudioBytes -= dropped.length;
+  }
+}
+
+function feedSessionAudio(chunk) {
   const ready = sessionAcceptsInput();
   const gated = (ECHO_GATE && Date.now() < playbackMuteUntil) || replyHold;
   if (MANUAL_TURNS) {
@@ -1164,54 +1273,155 @@ function startInputFile() {
   log("input_file_started", { bytes: pcm.length, speed: INPUT_SPEED });
 }
 
+let cachedMicPlan = null;
+function micCapturePlan() {
+  if (cachedMicPlan) return cachedMicPlan;
+  if (MIC_BINARY_OVERRIDE) {
+    cachedMicPlan = { backend: "custom", binary: MIC_BINARY_OVERRIDE };
+    return cachedMicPlan;
+  }
+  if (
+    MIC_BACKEND_ENV !== "ffmpeg" &&
+    process.platform === "darwin" &&
+    (MIC_BACKEND_ENV === "" || MIC_BACKEND_ENV === "coreaudio")
+  ) {
+    try {
+      const { binary } = ensureMicCaptureBinary({
+        cacheDir: join(VOICE_DIR, "cache"),
+      });
+      cachedMicPlan = { backend: "coreaudio", binary };
+      return cachedMicPlan;
+    } catch (err) {
+      log("mic_backend_fallback", {
+        from: "coreaudio",
+        to: "ffmpeg",
+        error: String(err?.message ?? err).slice(0, 200),
+      });
+    }
+  }
+  cachedMicPlan = { backend: "ffmpeg", binary: null };
+  return cachedMicPlan;
+}
+
+function handleMicFailure(kind, detail = null) {
+  if (shuttingDown || micFailurePending) return;
+  micFailurePending = true;
+  const attempt = micRestartCount + 1;
+  micRestartCount = attempt;
+  log("mic_failure", {
+    kind,
+    detail,
+    attempt,
+    maxRestarts: MIC_MAX_RESTARTS,
+  });
+  emitListeningState({ force: true, reason: kind });
+  if (attempt > MIC_MAX_RESTARTS) {
+    const message = `microphone capture failed repeatedly (${kind}); restart budget exhausted`;
+    ipc({ type: "fatal", message: message.slice(0, 200) });
+    shutdown("mic_stalled", 4);
+    return;
+  }
+  try {
+    const old = mic;
+    mic = null;
+    if (old && old.exitCode === null && old.signalCode === null) {
+      old.kill("SIGKILL");
+    }
+  } catch {}
+  startMic();
+}
+
+function checkMicWatchdog() {
+  if (shuttingDown || NO_AUDIO || INPUT_FILE || micFailurePending) return;
+  if (!mic || mic.exitCode !== null || mic.signalCode !== null) return;
+  if (
+    micRestartCount > 0 &&
+    micStartedAt !== null &&
+    Date.now() - micStartedAt > 30_000 &&
+    currentMicListening()
+  ) {
+    micRestartCount = 0;
+  }
+  const base = lastMicChunkAt ?? micStartedAt ?? Date.now();
+  const silentMs = Date.now() - base;
+  if (silentMs > MIC_STALL_MS) {
+    handleMicFailure("mic_stall", `no pcm bytes for ${silentMs}ms`);
+  }
+}
+
 function startMic() {
-  if (NO_AUDIO || INPUT_FILE) return;
-  if (mic && mic.exitCode === null) return;
-  const args = [
-    "-hide_banner",
-    "-nostdin",
-    "-loglevel",
-    "error",
-    "-f",
-    "avfoundation",
-    "-i",
-    MIC_DEVICE,
-    "-ar",
-    String(RATE),
-    "-ac",
-    "1",
-    "-f",
-    "s16le",
-    "-acodec",
-    "pcm_s16le",
-    "pipe:1",
-  ];
-  mic = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
-  mic.stderr.on("data", (d) => {
+  if (NO_AUDIO || INPUT_FILE || shuttingDown) return;
+  if (mic && mic.exitCode === null && mic.signalCode === null) return;
+  const plan = micCapturePlan();
+  const backend = plan.backend;
+  const args =
+    backend === "custom"
+      ? []
+      : backend === "coreaudio"
+        ? micCaptureArgs({ device: MIC_DEVICE })
+        : [
+            "-hide_banner",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "avfoundation",
+            "-i",
+            MIC_DEVICE,
+            "-ar",
+            String(RATE),
+            "-ac",
+            "1",
+            "-f",
+            "s16le",
+            "-acodec",
+            "pcm_s16le",
+            "pipe:1",
+          ];
+  const spawnTarget =
+    backend === "custom"
+      ? process.execPath
+      : backend === "ffmpeg"
+        ? "ffmpeg"
+        : plan.binary;
+  const spawnArgs = backend === "custom" ? [plan.binary] : args;
+  const proc = spawn(spawnTarget, spawnArgs, {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  mic = proc;
+  micBackend = backend;
+  micStartedAt = Date.now();
+  lastMicChunkAt = null;
+  micFailurePending = false;
+  log("mic_started", {
+    backend,
+    pid: proc.pid ?? null,
+    device: backend === "custom" ? "custom" : MIC_DEVICE,
+  });
+  emitListeningState({ force: true });
+  proc.stderr.on("data", (d) => {
     const text = d.toString().trim();
     if (text && !/AVCaptureDeviceType|NSCamera/.test(text))
       log("mic stderr", text.slice(0, 300));
   });
-  mic.stdout.on("data", onMicChunk);
-  mic.on("error", (err) => {
+  proc.stdout.on("data", onMicChunk);
+  proc.on("error", (err) => {
     log("mic error", { message: String(err) });
-    ipc({
-      type: "fatal",
-      message: `microphone capture failed: ${err.message}`,
-    });
-    shutdown("mic_error");
+    if (mic !== null && mic !== proc) return;
+    handleMicFailure(
+      "mic_spawn_error",
+      String(err?.message ?? err).slice(0, 160),
+    );
   });
-  mic.on("exit", (code, signal) => {
+  proc.on("exit", (code, signal) => {
     log("mic exit", { code, signal, shuttingDown });
+    if (mic !== null && mic !== proc) return;
+    if (mic === proc) mic = null;
     if (shuttingDown) {
       maybeExitAfterShutdown();
       return;
     }
-    ipc({
-      type: "fatal",
-      message: `microphone capture exited (${code ?? signal})`,
-    });
-    shutdown("mic_exit");
+    handleMicFailure("mic_exit", `${code ?? signal ?? "unknown"}`);
   });
 }
 
@@ -1378,6 +1588,10 @@ const turnTracker = createTurnTracker({
       : personId === "owner",
 });
 
+const wakeTracker = createTurnTracker({
+  vad: { ...VAD, startFrames: 5 },
+});
+
 function handleTurnEvent(event) {
   if (event.type === "turn_start") {
     callerSpeaking = true;
@@ -1451,6 +1665,7 @@ function handleTurnEvent(event) {
       });
       return;
     }
+    noteSessionActivity();
     log("turn_commit", {
       speech_ms: event.speechMs,
       reason: event.reason,
@@ -1535,6 +1750,8 @@ function deleteRelayItems() {
 }
 
 function handleAnswer(message) {
+  if (idleDisconnected) wakeFromIdle("parent_answer");
+  noteSessionActivity();
   pendingAskIds.delete(message.id);
   const askedItemId = askItemById.get(message.id) ?? null;
   askItemById.delete(message.id);
@@ -1751,6 +1968,8 @@ async function runSystemOneDecision(itemId, text, speaker) {
 }
 
 function handleSay(message) {
+  if (idleDisconnected) wakeFromIdle("parent_say");
+  noteSessionActivity();
   const text =
     typeof message?.text === "string"
       ? message.text.trim().slice(0, 12000)
@@ -1783,6 +2002,8 @@ function handleSay(message) {
 }
 
 function handleNotice(message) {
+  if (idleDisconnected) wakeFromIdle("parent_notice");
+  noteSessionActivity();
   const at = Date.now();
   const askEntry = askSpanById.get(message.id) ?? null;
   const traceId = askEntry?.traceId ?? currentTraceId;
@@ -2252,6 +2473,18 @@ function handleEvent(raw) {
     }
     toolOutputs.flush();
     flushFollowups();
+    lastSessionActivityAt = Date.now();
+    if (wakeAudioChunks.length > 0 || wakeConnecting) {
+      const pendingAudio = wakeAudioChunks;
+      wakeAudioChunks = [];
+      wakeAudioBytes = 0;
+      wakeTracker.drop();
+      wakeConnecting = false;
+      wakeStartedAt = null;
+      turnTracker.drop();
+      for (const piece of pendingAudio) feedSessionAudio(piece);
+    }
+    emitListeningState({ force: true });
   } else if (type === "input_audio_buffer.speech_started") {
     if (MANUAL_TURNS) {
       log("server_speech_event_ignored", { type });
@@ -2463,6 +2696,7 @@ function handleEvent(raw) {
   } else if (type === "conversation.item.input_audio_transcription.failed") {
     log("caller_transcript_failed", { error: event.error ?? null });
   } else if (type === "response.created") {
+    noteSessionActivity();
     const rid = event.response?.id ?? null;
     const createdAt = Date.now();
     const wasAwaitingFollowup = awaitingFollowup;
@@ -2530,6 +2764,7 @@ function handleEvent(raw) {
     markFirstTokenTrace(event.response_id);
     handleFunctionCall(event);
   } else if (type === "response.done") {
+    noteSessionActivity();
     const response = event.response ?? {};
     const doneAt = Date.now();
     const id = response.id ?? event.response_id ?? null;
@@ -2694,7 +2929,7 @@ function handleEvent(raw) {
 }
 
 function scheduleReconnect(reason) {
-  if (shuttingDown || reconnectTimer) return;
+  if (shuttingDown || idleDisconnected || reconnectTimer) return;
   reconnectAttempt += 1;
   const delay =
     Math.min(15000, 500 * 2 ** Math.min(6, reconnectAttempt - 1)) +
@@ -2708,6 +2943,123 @@ function scheduleReconnect(reason) {
     reconnectTimer = null;
     connect();
   }, delay);
+}
+
+function enterIdleDisconnect() {
+  if (shuttingDown || idleDisconnected || IDLE_DISCONNECT_MS <= 0) return;
+  if (!sessionReady || !ws || ws.readyState !== WebSocket.OPEN) return;
+  idleDisconnected = true;
+  sessionReady = false;
+  wakeConnecting = false;
+  wakeStartedAt = null;
+  wakeAudioChunks = [];
+  wakeAudioBytes = 0;
+  wakeTracker.drop();
+  turnTracker.drop();
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  const openSocket = ws;
+  ws = null;
+  const idleMs = Date.now() - lastSessionActivityAt;
+  connectionState = "closed";
+  try {
+    if (openSocket) openSocket.close(1000, "idle_timeout");
+  } catch {}
+  log("idle_disconnect", {
+    idle_ms: Math.round(idleMs),
+    limit_ms: IDLE_DISCONNECT_MS,
+  });
+  emitState();
+  emitListeningState({ force: true, reason: "idle_sleep" });
+}
+
+function wakeFromIdle(reason) {
+  if (shuttingDown) return false;
+  noteSessionActivity();
+  if (
+    !idleDisconnected &&
+    sessionReady &&
+    ws &&
+    ws.readyState === WebSocket.OPEN
+  ) {
+    return true;
+  }
+  if (!idleDisconnected && ws && ws.readyState === WebSocket.CONNECTING) {
+    return true;
+  }
+  idleDisconnected = false;
+  wakeConnecting = true;
+  wakeStartedAt = Date.now();
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  log("idle_wake", { reason });
+  emitListeningState({ force: true });
+  connect();
+  return true;
+}
+
+function checkIdleGuard() {
+  if (shuttingDown || IDLE_DISCONNECT_MS <= 0) return;
+  if (
+    wakeConnecting &&
+    wakeStartedAt !== null &&
+    Date.now() - wakeStartedAt > WAKE_CONNECT_TIMEOUT_MS
+  ) {
+    idleDisconnected = true;
+    wakeConnecting = false;
+    wakeStartedAt = null;
+    wakeAudioChunks = [];
+    wakeAudioBytes = 0;
+    wakeTracker.drop();
+    turnTracker.drop();
+    connectionState = "closed";
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    try {
+      if (ws) ws.close(1000, "wake_timeout");
+    } catch {}
+    ws = null;
+    sessionReady = false;
+    log("wake_connect_timeout", { timeout_ms: WAKE_CONNECT_TIMEOUT_MS });
+    emitState();
+    emitListeningState({ force: true });
+    return;
+  }
+  if (
+    idleDisconnected ||
+    !sessionReady ||
+    !ws ||
+    ws.readyState !== WebSocket.OPEN
+  ) {
+    return;
+  }
+  if (
+    responseActive ||
+    callerSpeaking ||
+    replyHold ||
+    followupResponsePending ||
+    followups.length > 0 ||
+    pendingFollowup ||
+    heldAskCalls.size > 0 ||
+    pendingAskIds.size > 0 ||
+    awaitingCommitResponse ||
+    pendingTurnItemId !== null ||
+    deferredTurnItemId !== null ||
+    activeAudioRid !== null ||
+    Date.now() < playbackMuteUntil ||
+    turnTracker.state().speaking
+  ) {
+    return;
+  }
+  if (Date.now() - lastSessionActivityAt >= IDLE_DISCONNECT_MS) {
+    enterIdleDisconnect();
+  }
 }
 
 function connect() {
@@ -2802,22 +3154,49 @@ function connect() {
     log("ws_error", { message: String(err) });
   });
   sock.on("unexpected-response", (_req, res) => {
-    log("ws_unexpected_response", { status: res.statusCode });
-    if (
-      res.statusCode === 401 ||
-      res.statusCode === 402 ||
-      res.statusCode === 403
-    ) {
-      ipc({
-        type: "fatal",
-        message: `Fish Realtime refused the key (HTTP ${res.statusCode}).`,
+    const status = res.statusCode ?? 0;
+    const errCode = String(res.headers?.["x-fish-error-code"] ?? "").slice(
+      0,
+      80,
+    );
+    let body = "";
+    let finished = false;
+    const finishResponse = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(responseFallbackTimer);
+      try {
+        res.destroy();
+      } catch {}
+      log("ws_unexpected_response", {
+        status,
+        errorCode: errCode || null,
       });
-      shutdown("handshake_refused");
-      return;
-    }
-    try {
-      res.destroy();
-    } catch {}
+      if (status === 401 || status === 402 || status === 403) {
+        let message;
+        if (status === 402 && errCode === "api_key_spend_limit_exceeded") {
+          message =
+            "Fish Realtime stopped at API key spend limit (HTTP 402 api_key_spend_limit_exceeded).";
+        } else if (status === 402) {
+          message =
+            "Fish Realtime API credit exhausted (HTTP 402 insufficient_balance); top up API credit or check billing before restarting voice.";
+        } else if (status === 401) {
+          message =
+            "Fish Realtime rejected the API key (HTTP 401 invalid key).";
+        } else {
+          message = `Fish Realtime refused connection (HTTP ${status}${errCode ? ` ${errCode}` : ""}).`;
+        }
+        ipc({ type: "fatal", message });
+        shutdown("handshake_refused", 3);
+      }
+    };
+    const responseFallbackTimer = setTimeout(finishResponse, 800);
+    responseFallbackTimer.unref?.();
+    res.on("data", (chunk) => {
+      if (body.length < 2048) body += chunk.toString("utf8");
+    });
+    res.on("end", finishResponse);
+    res.on("error", finishResponse);
   });
   sock.on("close", (code, reasonBuf) => {
     const reason = reasonBuf?.toString?.() ?? "";
@@ -2834,12 +3213,19 @@ function connect() {
       emitState();
     }
     if (shuttingDown) return;
+    if (idleDisconnected) {
+      connectionState = "closed";
+      emitState();
+      return;
+    }
     if (code === 4002) {
       ipc({
         type: "fatal",
-        message: "Fish Realtime key reached its spend limit (4002).",
+        message:
+          "Fish Realtime stopped at API key spend limit (close 4002 spend_limit).",
       });
-      shutdown("spend_limit");
+      log("spend_limit_stop", { code });
+      shutdown("spend_limit", 0);
       return;
     }
     if (code === 4008) {
@@ -2848,7 +3234,7 @@ function connect() {
         message:
           "Fish Realtime ephemeral token reached its duration limit (4008).",
       });
-      shutdown("ephemeral_expired");
+      shutdown("ephemeral_expired", 3);
       return;
     }
     scheduleReconnect(String(code ?? "close"));
@@ -2860,21 +3246,27 @@ function audioAlive(proc) {
 }
 
 let shutdownExitTimer = null;
+let shutdownExitCode = 0;
 
 function maybeExitAfterShutdown() {
   if (!shuttingDown || shutdownExitTimer) return;
   if (audioAlive(mic) || audioAlive(player)) return;
-  shutdownExitTimer = setTimeout(() => process.exit(0), 20);
+  shutdownExitTimer = setTimeout(() => process.exit(shutdownExitCode), 20);
   shutdownExitTimer.unref?.();
 }
 
-function shutdown(reason) {
+function shutdown(reason, exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
-  log("shutdown", { reason });
+  shutdownExitCode = exitCode;
+  log("shutdown", { reason, exitCode });
   connectionState = "closed";
   emitState();
+  emitListeningState({ force: true, reason: "shutdown" });
   observe.close();
+  if (micWatchdogTimer) clearInterval(micWatchdogTimer);
+  if (idleGuardTimer) clearInterval(idleGuardTimer);
+  if (listeningReportTimer) clearInterval(listeningReportTimer);
   if (reconnectTimer) clearTimeout(reconnectTimer);
   if (followupRetryTimer) clearTimeout(followupRetryTimer);
   if (replyHoldTimer) clearTimeout(replyHoldTimer);
@@ -2911,7 +3303,7 @@ function shutdown(reason) {
       if (audioAlive(player)) player.kill("SIGKILL");
     } catch {}
   }, 700).unref?.();
-  setTimeout(() => process.exit(0), 1600).unref?.();
+  setTimeout(() => process.exit(shutdownExitCode), 1600).unref?.();
   maybeExitAfterShutdown();
 }
 
@@ -3130,6 +3522,17 @@ if (existingCandidates.length > 0) {
   ipc({ type: "speaker_candidates", candidates: existingCandidates });
 }
 connect();
+micWatchdogTimer = setInterval(checkMicWatchdog, 1000);
+micWatchdogTimer.unref?.();
+listeningReportTimer = setInterval(() => emitListeningState(), 5000);
+listeningReportTimer.unref?.();
+if (IDLE_DISCONNECT_MS > 0) {
+  idleGuardTimer = setInterval(
+    checkIdleGuard,
+    Math.min(5000, Math.max(500, Math.floor(IDLE_DISCONNECT_MS / 4))),
+  );
+  idleGuardTimer.unref?.();
+}
 setInterval(() => {
   currentAddresseeConfig();
   log("heartbeat", {
@@ -3140,11 +3543,16 @@ setInterval(() => {
     reply_hold: replyHold,
     speaker_available: speakerStatus.available,
     turn_mode: TURN_MODE,
+    listening: currentMicListening(),
+    idle_sleeping: idleDisconnected,
+    mic_backend: micBackend,
+    mic_bytes: micBytesTotal - heartbeatMicBytes,
     appended_bytes: appendedBytes - heartbeatAppendedBytes,
     uncommitted_bytes: uncommittedBytes,
     since_turn_event_ms: Date.now() - lastTurnEventAt,
   });
   heartbeatAppendedBytes = appendedBytes;
+  heartbeatMicBytes = micBytesTotal;
 }, 15000).unref?.();
 
 // A half-open socket keeps readyState OPEN while nothing reaches the server:

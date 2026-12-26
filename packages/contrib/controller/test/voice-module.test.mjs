@@ -1546,7 +1546,7 @@ test("driver: voice-status.json stays fresh, clipped and key-free across ask, re
   const h = startDriver(t);
   const initial = h.readStatus();
   assert.equal(initial.running, true);
-  assert.equal(initial.listening, true);
+  assert.equal(initial.listening, false);
   assert.equal(initial.pid, process.pid);
   assert.equal(Number.isInteger(initial.pid), true);
   assert.equal(typeof initial.startedAt, "string");
@@ -2211,4 +2211,112 @@ test("driver: drains child stderr lines without blocking the child pipe", async 
     "stderr buffer is drained, not left to fill",
   );
   child.stderr.end();
+});
+
+test("driver: listening starts false, follows child listening IPC and expires when liveness goes stale", async (t) => {
+  const h = startDriver(t, {
+    driver: { childListeningStaleMs: 180, pollMs: 20 },
+  });
+  assert.equal(h.readStatus().listening, false);
+
+  for (let i = 0; i < 3; i++) {
+    h.child.emitRaw(
+      `${JSON.stringify({ type: "listening", listening: true, connection: "open" })}\n`,
+    );
+    await sleep(40);
+  }
+  await waitFor(() => h.readStatus().listening === true, "listening true");
+
+  await sleep(260);
+  assert.equal(
+    h.readStatus().listening,
+    false,
+    "stale child liveness must not leave listening true",
+  );
+  assert.ok(
+    h.logs.some(
+      (entry) =>
+        entry.kind === "listening" &&
+        entry.data?.reason === "child_liveness_stale",
+    ),
+  );
+
+  h.child.emitRaw(
+    `${JSON.stringify({ type: "listening", listening: true, connection: "idle" })}\n`,
+  );
+  await waitFor(
+    () => h.readStatus().listening === true,
+    "listening true again",
+  );
+
+  h.child.emitRaw(
+    `${JSON.stringify({ type: "listening", listening: false, reason: "mic_stall" })}\n`,
+  );
+  await waitFor(() => h.readStatus().listening === false, "mic_stall false");
+});
+
+test("driver: fatal IPC marks not listening, surfaces error on Desk lastReply and keeps it on exit", async (t) => {
+  const h = startDriver(t);
+  h.child.emitRaw(
+    `${JSON.stringify({ type: "listening", listening: true, connection: "open" })}\n`,
+  );
+  await waitFor(() => h.readStatus().listening === true, "listening true");
+
+  h.child.emitRaw(
+    `${JSON.stringify({ type: "fatal", message: "Fish Realtime API credit exhausted (HTTP 402 insufficient_balance)" })}\n`,
+  );
+  await waitFor(
+    () => h.readStatus().lastReply?.text?.includes("402"),
+    "fatal surfaced in lastReply",
+  );
+  const afterFatal = h.readStatus();
+  assert.equal(afterFatal.listening, false);
+  assert.equal(afterFatal.lastReply.text.startsWith("Voice error:"), true);
+  assert.equal(afterFatal.running, true);
+  assert.equal(h.events("voice_error").length, 1);
+  assert.equal(JSON.stringify(afterFatal).includes("test-key"), false);
+
+  h.child.exit(3, null);
+  await waitFor(
+    () => h.readStatus().running === false,
+    "driver stopped after child exit",
+  );
+  const afterExit = h.readStatus();
+  assert.equal(afterExit.listening, false);
+  assert.equal(afterExit.lastReply.text.includes("402"), true);
+  assert.equal(h.events("voice_error").length, 1);
+});
+
+test("driver: child env defaults FISH_VOICE_IDLE_DISCONNECT_MS to 45000 and respects override", async (t) => {
+  const child1 = new FakeVoiceChild();
+  let seenEnv1 = null;
+  startDriver(t, {
+    child: child1,
+    driver: {
+      childFactory: (opts) => {
+        seenEnv1 = opts.env;
+        return child1;
+      },
+    },
+  });
+  assert.equal(seenEnv1.FISH_VOICE_IDLE_DISCONNECT_MS, "45000");
+  assert.equal(seenEnv1.FISH_API_KEY, "test-key");
+
+  const child2 = new FakeVoiceChild();
+  let seenEnv2 = null;
+  const root2 = tempDir(t, "jev-voice-env2-");
+  startDriver(t, {
+    child: child2,
+    driver: {
+      env: minimalEnv(root2, {
+        FISH_API_KEY: "test-key",
+        FISH_VOICE_IDLE_DISCONNECT_MS: "0",
+      }),
+      childFactory: (opts) => {
+        seenEnv2 = opts.env;
+        return child2;
+      },
+    },
+  });
+  assert.equal(seenEnv2.FISH_VOICE_IDLE_DISCONNECT_MS, "0");
 });
