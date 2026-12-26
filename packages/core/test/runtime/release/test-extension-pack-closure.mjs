@@ -16,8 +16,11 @@
  *
  * The scanner reads TypeScript ASTs from the real workspace manifests, so a
  * new extension entry, a new relative import or a new bare specifier is
- * covered without a hand-maintained file list. The planted controls at the
- * end prove each arm can redden: an omitted subdirectory, an undeclared bare
+ * covered without a hand-maintained file list. Entries that name compiled
+ * output (core and telegram declare `./dist/index.js`) walk their `.js`
+ * import closure the same way a source entry walks `.ts`. The planted
+ * controls at the end prove each arm can redden: an omitted subdirectory, an
+ * omitted subdirectory reached from compiled output, an undeclared bare
  * import, and a clean package that must pass.
  */
 import { test } from "node:test";
@@ -59,7 +62,7 @@ function escapeRegex(text) {
   return text.replace(/[.+^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Compile one npm `files` pattern; `*` stops at `/`, a trailing `/` covers the subtree. */
+/** Compile one npm `files` pattern: `**` spans zero or more path segments, `*` stops at `/`. */
 function patternMatches(pattern, relativePath) {
   if (pattern.endsWith("/")) {
     const dir = pattern.slice(0, -1);
@@ -68,10 +71,25 @@ function patternMatches(pattern, relativePath) {
   if (!pattern.includes("*")) {
     return relativePath === pattern;
   }
-  const source = pattern
-    .split("**")
-    .map((part) => escapeRegex(part).replace(/\\\*/g, "[^/]*").replace(/\*/g, "[^/]*"))
-    .join(".*");
+  let source = "";
+  for (let i = 0; i < pattern.length; ) {
+    if (pattern.startsWith("**/", i)) {
+      source += "(?:.*/)?";
+      i += 3;
+    } else if (pattern.startsWith("/**", i) && i + 3 === pattern.length) {
+      source += "(?:/.*)?";
+      i += 3;
+    } else if (pattern.startsWith("**", i)) {
+      source += ".*";
+      i += 2;
+    } else if (pattern[i] === "*") {
+      source += "[^/]*";
+      i += 1;
+    } else {
+      source += escapeRegex(pattern[i]);
+      i += 1;
+    }
+  }
   return new RegExp(`^${source}$`).test(relativePath);
 }
 
@@ -227,7 +245,7 @@ export function scanPackage(packageDir) {
           });
           continue;
         }
-        if (/\.(ts|tsx)$/.test(target) && !seen.has(target)) enqueue(target);
+        if (/\.[cm]?[jt]sx?$/.test(target) && !seen.has(target)) enqueue(target);
       } else if (!BUILTINS.has(specifier)) {
         const aliased = LOADER_ALIASES.some((pattern) => pattern.test(specifier));
         const declaredDependency = Object.keys(dependencies).some(
@@ -291,6 +309,19 @@ function makePackage(files, sources, extra = {}) {
   return root;
 }
 
+test("compiled-entry packages declare the built entry as their extension entry", () => {
+  for (const pkg of ["core", "telegram"]) {
+    const packageDir = path.join(PACKAGES_DIR, pkg);
+    const manifest = JSON.parse(fs.readFileSync(path.join(packageDir, "package.json"), "utf8"));
+    const entries = manifest.pi?.extensions ?? [];
+    assert.deepEqual(entries, ["./dist/index.js"], `${pkg} must load its compiled entry, not TypeScript source`);
+    assert.ok(
+      fs.existsSync(path.join(packageDir, entries[0])),
+      `${pkg}: ${entries[0]} is missing; run npm run build before this test`,
+    );
+  }
+});
+
 test("control: an omitted subdirectory import is reported by name", () => {
   const root = makePackage(
     ["*.ts"],
@@ -303,6 +334,32 @@ test("control: an omitted subdirectory import is reported by name", () => {
     const { missingRelative } = scanPackage(root);
     assert.equal(missingRelative.length, 1);
     assert.match(missingRelative[0].detail, /nested\/helper\.ts is not matched by `files`/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("control: a ** segment matches zero directories in a files pattern", () => {
+  const files = ["dist/**/*.js", "dist/**/*.d.ts"];
+  assert.equal(includedInFiles("dist/index.js", files), true);
+  assert.equal(includedInFiles("dist/lib/core/logger.js", files), true);
+  assert.equal(includedInFiles("dist/index.d.ts", files), true);
+  assert.equal(includedInFiles("dist/index.js.map", files), false);
+});
+
+test("control: a compiled JS entry walks its own JS import closure", () => {
+  const root = makePackage(
+    ["index.js"],
+    {
+      "index.js": 'export * from "./lib/helper.js";\n',
+      "lib/helper.js": "export const answer = 42;\n",
+    },
+    { pi: { extensions: ["./index.js"] } },
+  );
+  try {
+    const { missingRelative } = scanPackage(root);
+    assert.equal(missingRelative.length, 1);
+    assert.match(missingRelative[0].detail, /lib\/helper\.js is not matched by `files`/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
