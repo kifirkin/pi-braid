@@ -71,6 +71,38 @@ registered. Settings are read at extension load: restart the agent after changin
 - No skills. The skill catalog ships with `pi-braid`; the on-demand set is the `pi-braid-skills`
   package.
 
+## Release 0.12.0 notes
+
+Controller Desk and chat routing update:
+
+- Desk (`controller/desk/`) is rebuilt around one conversation thread and one
+  composer with four explicit mode buttons (`Auto`, `Chat`, `Task`, `Steer`),
+  one-click Pause/Resume/Stop buttons on a compact run card in the bottom dock,
+  and a pinned approval card above the composer with 44px Allow and Deny
+  buttons and a live expiry countdown. Replayed `run.started` events no longer
+  reset live step or last-action facts, and the page polls snapshots while a
+  run is active and the tab is visible. Queue items render their position once,
+  activity rows show plain sentences without chat echoes, failed chat sends
+  restore the unsent draft, and unauthenticated sessions show only the sign-in
+  panel. Styling follows the bundled token contract `controller/desk/DESIGN.md`
+  in light and dark colour schemes.
+- Text routing (`controller/conversation.mjs`): `classifyTextInput` keeps how-to
+  and capability questions and bare app mentions in the chat lane instead of
+  starting desktop goals, while clause-opening imperatives still start desktop
+  goals. `needsScreenContext` detects read-only screen questions and routes
+  them to chat with a `screenContext` observation from a timeout-bounded
+  `perceiveScreen` source. `createConversation` accepts `perceiveScreen`,
+  `perceiveScreenTimeoutMs`, `config` and `configPath` options; when
+  `live.enabled` is not `true` the default screen source returns
+  `live_disabled` without importing desktop adapters.
+- Chat brain (`controller/chat-brain.mjs`): `describeGoalStatus` now accepts
+  both the voice flat shape and the conversation `{ activeRun, queue }` shape
+  (previously text chat reported `running=false` during an active run), and
+  pending confirmation state reaches the prompt. `describeScreenContext`
+  renders bounded, control-character-stripped screen summaries inside
+  delimited untrusted-data markers with a read-only instruction appended only
+  when screen context is present.
+
 ## License
 
 [MIT](LICENSE)
