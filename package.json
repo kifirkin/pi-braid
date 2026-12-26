@@ -19,7 +19,7 @@
   },
   "homepage": "https://github.com/kifirkin/pi-braid#readme",
   "scripts": {
-    "build": "npm run build -w packages/core",
+    "build": "npm run build -w packages/core && npm run build -w packages/telegram",
     "typecheck": "npm run typecheck -w packages/core -w packages/providers -w pi-braid-contrib -w pi-braid-telegram",
     "test": "npm run test -w packages/core",
     "clean": "npm run clean -w packages/core",

@@ -4,6 +4,7 @@
   "description": "Talk to your pi coding agent from Telegram: send text or voice, get the answer back, and tap a button to decide.",
   "type": "module",
   "files": [
+    "dist/",
     "src/",
     "docs/",
     "README.md",
@@ -24,7 +25,7 @@
   ],
   "pi": {
     "extensions": [
-      "./src/index.ts"
+      "./dist/index.js"
     ]
   },
   "scripts": {
