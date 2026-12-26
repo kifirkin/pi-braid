@@ -135,21 +135,238 @@ const STATUS_PHRASES = new Set([
   "what is happening",
 ]);
 
-// Imperative desktop verbs, Latin and Cyrillic, matched as whole words. A text
-// carrying one of these is a desktop directive even when it is phrased as a
-// question ("как открыть..."), because the owner is asking the controller to
-// do it. Pure conversation is everything that does not carry one.
-const DESKTOP_VERB_RE =
-  /(?<![\p{L}\p{N}_])(?:открой|открыть|открывай|запусти|запустить|запускай|нажми|нажать|нажмите|кликни|кликнуть|введи|ввести|вводи|напиши\s+в|выбери|выбрать|выбирай|создай(?:\s+файл)?|создать|удали|удалить|перейди|перейти|покажи|показать|включи|включить|выключи|выключить|поставь|поставить|переключись|переключиться|переключи|сфокусируйся|прокрути|прокрутить|закрой|закрыть|сохрани|сохранить|скопируй|вставь|вырежь|перетащи|заполни|отправь|купи|оплати|установи|скачай|загрузи|выполни|open|launch|start|click|double-click|type|press|run|play|turn\s+on|turn\s+off|switch\s+on|switch\s+off|enable|disable|close|quit|save|copy|paste|cut|select|scroll|drag|drop|fill|submit|send|install|uninstall|download|upload|delete|remove|buy|pay|set\s+up|change|switch\s+to|bring\s+up|focus|activate|maximize|minimize|toggle)(?![\p{L}\p{N}_])/iu;
+// Imperative desktop verbs, Latin and Cyrillic, matched as whole words.
+const DESKTOP_VERB_PATTERN =
+  "открой|открыть|открывай|запусти|запустить|запускай|нажми|нажать|нажмите|кликни|кликнуть|введи|ввести|вводи|напиши\\s+в|выбери|выбрать|выбирай|создай(?:\\s+файл)?|создать|удали|удалить|перейди|перейти|покажи|показать|включи|включить|выключи|выключить|поставь|поставить|переключись|переключиться|переключи|сфокусируйся|прокрути|прокрутить|закрой|закрыть|сохрани|сохранить|скопируй|вставь|вырежь|перетащи|заполни|отправь|купи|оплати|установи|скачай|загрузи|выполни|open|launch|start|click|double-click|type|press|run|play|turn\\s+on|turn\\s+off|switch\\s+on|switch\\s+off|enable|disable|close|quit|save|copy|paste|cut|select|scroll|drag|drop|fill|submit|send|install|uninstall|download|upload|delete|remove|buy|pay|set\\s+up|change|switch\\s+to|bring\\s+up|focus|activate|maximize|minimize|toggle";
+
+const DESKTOP_VERB_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}_])(?:${DESKTOP_VERB_PATTERN})(?![\\p{L}\\p{N}_])`,
+  "iu",
+);
+
+// A desktop verb turns a message into a directive only when it opens a clause
+// (start of text or after punctuation), optionally behind one polite filler.
+// A verb inside a question ("How do I open Terminal?") is advice, not a task.
+const CLAUSE_START_VERB_RE = new RegExp(
+  `(?:^|[,;:.!?\\n]\\s*)(?:(?:пожалуйста|please|then|now|next|also|а|и|and|потом|затем|дальше|сначала|теперь|сейчас|давай|давайте)\\s*,?\\s*)*${DESKTOP_VERB_RE.source}`,
+  "iu",
+);
+
+const LEADING_INTERROGATIVE_RE =
+  /^\s*(?:как|какой|какая|какие|какое|какую|зачем|почему|что|кто|где|когда|куда|откуда|сколько|чем|можно\s+ли|how|what|why|who|where|when|which|can\s+you|could\s+you|would\s+you|will\s+you|do\s+you|does|is\s+it|are\s+there)(?![\p{L}\p{N}_])/iu;
 
 const CONVERSATIONAL_RE =
   /(?<![\p{L}\p{N}_])(?:расскажи|расскажите|привет|здравствуй|здравствуйте|добрый\s+день|доброе\s+утро|как\s+дела|как\s+ты|что\s+такое|кто\s+такой|кто\s+такая|почему|зачем|объясни|объясните|что\s+думаешь|как\s+считаешь|помоги\s+понять|what|how|why|who|when|where|which|tell\s+me|explain|hello|hi|hey|how\s+are\s+you|what's|whats|can\s+you|do\s+you|thoughts|opinion)(?![\p{L}\p{N}_])/iu;
 
-const SCREEN_APP_RE =
-  /(?<![\p{L}\p{N}_])(?:safari|finder|calculator|калькулятор|terminal|терминал|settings|настройки|telegram|телеграм|chrome|firefox|vs\s*code|vscode|dustbox|steam|spotify|notes|заметки|mail|почта|calendar|календарь|slack|discord|word|excel|на\s+этом\s+компьютере|на\s+экране|on\s+this\s+computer|on\s+screen|on\s+the\s+screen|in\s+the\s+window|в\s+окне)(?![\p{L}\p{N}_])/iu;
+// Machine/screen context names a computer surface; a bare app-name mention
+// ("I use Telegram every day") is conversation and never launches a goal.
+const MACHINE_CONTEXT_RE =
+  /(?<![\p{L}\p{N}_])(?:на\s+этом\s+компьютере|на\s+экране|on\s+this\s+computer|on\s+screen|on\s+the\s+screen|in\s+the\s+window|в\s+окне)(?![\p{L}\p{N}_])/iu;
+
+const APP_NAME_RE =
+  /(?<![\p{L}\p{N}_])(?:safari|finder|calculator|калькулятор|terminal|терминал|settings|настройки|telegram|телеграм|chrome|firefox|vs\s*code|vscode|dustbox|steam|spotify|notes|заметки|mail|почта|calendar|календарь|slack|discord|word|excel)(?![\p{L}\p{N}_])/iu;
+
+// Screen questions ask about the visible screen or window and stay in the chat
+// lane; the phrases anchor on screen/window words so "what's on TV tonight"
+// never matches.
+const SCREEN_QUESTION_RE = new RegExp(
+  [
+    "(?<![\\p{L}\\p{N}_])что(?:\\s+(?:сейчас|там|у\\s+тебя|ты\\s+видишь|видишь))*\\s+(?:на\\s+экране|в\\s+окне|на\\s+мониторе)(?![\\p{L}\\p{N}_])",
+    "(?<![\\p{L}\\p{N}_])что(?:\\s+(?:сейчас|там))*\\s+(?:открыто|видно)\\s+(?:на\\s+экране|в\\s+окне|на\\s+мониторе)(?![\\p{L}\\p{N}_])",
+    "(?<![\\p{L}\\p{N}_])(?:какое|какая|какие|какой)\\s+(?:окно|окна|окон|программа|программы|приложение|приложения|приложений)\\s+(?:открыт[аоы]?|запущен[аоы]?)(?![\\p{L}\\p{N}_])",
+    "(?<![\\p{L}\\p{N}_])что\\s+за\\s+окно(?![\\p{L}\\p{N}_])",
+    "(?<![\\p{L}\\p{N}_])(?:прочитай|прочти|посмотри|глянь)\\s*,?\\s*(?:что\\s+)?(?:на\\s+экране|в\\s+окне|экран)(?![\\p{L}\\p{N}_])",
+    "(?<![\\p{L}\\p{N}_])(?:what's|whats|what)(?:\\s+is)?\\s+(?:currently\\s+)?on\\s+(?:my\\s+|the\\s+)?screen(?![\\p{L}\\p{N}_])",
+    "(?<![\\p{L}\\p{N}_])what\\s+do\\s+you\\s+see\\s+on\\s+(?:my\\s+|the\\s+)?screen(?![\\p{L}\\p{N}_])",
+    "(?<![\\p{L}\\p{N}_])what\\s+(?:window|app|application|program)\\s+is\\s+open(?![\\p{L}\\p{N}_])",
+    "(?<![\\p{L}\\p{N}_])which\\s+(?:windows|apps|app|applications|programs)\\s+are\\s+open(?![\\p{L}\\p{N}_])",
+    "(?<![\\p{L}\\p{N}_])what\\s+is\\s+open\\s+on\\s+(?:my\\s+|the\\s+)?screen(?![\\p{L}\\p{N}_])",
+    "(?<![\\p{L}\\p{N}_])(?:read|look\\s+at)\\s+(?:my\\s+|the\\s+)?screen(?![\\p{L}\\p{N}_])",
+    `(?<![\\p{L}\\p{N}_])what(?:'s|\\s+is)\\s+(?:in|on)\\s+(?:the\\s+|my\\s+)?(?:${APP_NAME_RE.source}\\s+)?(?:window|screen)(?![\\p{L}\\p{N}_])`,
+  ].join("|"),
+  "iu",
+);
 
 const SHORT_FOLLOWUP_RE =
   /^\s*(?:(?:теперь|потом|затем|дальше|нажми|кликни|введи|выбери|переключи|прокрути|now|then|next|also|and|click|press|type|select)(?![\p{L}\p{N}_]))/iu;
+
+const DEFAULT_PERCEIVE_SCREEN_TIMEOUT_MS = 4500;
+const SCREEN_SUMMARY_MAX_CHARS = 1200;
+const CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+const SAFE_SCREEN_REASON_RE = /^[a-z][a-z0-9_]{0,63}$/;
+
+function cleanScreenText(value, maxChars = SCREEN_SUMMARY_MAX_CHARS) {
+  return String(value ?? "")
+    .replace(CONTROL_CHARS_RE, " ")
+    .replace(/\r\n?/g, "\n")
+    .replace(/Screen observation (?:BEGIN|END)/gi, "Screen observation")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{2,}/g, "\n")
+    .trim()
+    .slice(0, maxChars);
+}
+
+function screenField(value, maxChars = 200) {
+  return cleanScreenText(value, maxChars).replace(/\s+/g, " ").trim();
+}
+
+function safeScreenReason(reason) {
+  const value = typeof reason === "string" ? reason.trim().toLowerCase() : "";
+  return SAFE_SCREEN_REASON_RE.test(value) ? value : "perceive_unavailable";
+}
+
+function normalizeCapturedAt(value) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return new Date(value).toISOString();
+  }
+  const text = screenField(value, 40);
+  return text || null;
+}
+
+function mapPerceiveError(err) {
+  const code =
+    typeof err?.code === "string" ? err.code.trim().toLowerCase() : "";
+  const message = String(err?.message ?? "").toLowerCase();
+  if (
+    code.includes("not_granted") ||
+    code.includes("permission") ||
+    message.includes("not granted") ||
+    message.includes("permission")
+  ) {
+    return "permission_missing";
+  }
+  if (
+    code === "app_not_allowed" ||
+    code === "no_frontmost_app" ||
+    message.includes("loginwindow") ||
+    message.includes("screensaver") ||
+    message.includes("screen is locked") ||
+    message.includes("locked screen")
+  ) {
+    return "screen_locked";
+  }
+  return "perceive_unavailable";
+}
+
+/**
+ * Pure projection of a perception result into the compact screen context the
+ * chat brain consumes. Accepts a raw { state, frame } from perceiveLive, a
+ * bare buildState state, or an already-compact { ok, app, windowTitle,
+ * capturedAt, summary } object. Never throws and never carries a raw error
+ * message: only short safe reason codes leave this function.
+ */
+export function summarizeScreenState(raw) {
+  if (!isObject(raw)) return { ok: false, reason: "perceive_unavailable" };
+  if (raw.ok === false || raw.available === false) {
+    return { ok: false, reason: safeScreenReason(raw.reason) };
+  }
+  const state = isObject(raw.state)
+    ? raw.state
+    : Array.isArray(raw.elements) || typeof raw.window_title === "string"
+      ? raw
+      : null;
+  if (state) {
+    const app = screenField(state.app, 200);
+    const windowTitle = screenField(
+      state.window_title ?? state.windowTitle,
+      200,
+    );
+    const capturedAt = normalizeCapturedAt(
+      raw.capturedAt ?? raw.frame?.capturedAt ?? state.capturedAt,
+    );
+    const lines = [
+      `App: ${app || "unknown"}; Window: ${windowTitle || "unknown"}.`,
+    ];
+    const focused = isObject(state.focused) ? state.focused : null;
+    if (focused) {
+      const role = screenField(focused.role, 40);
+      const label = screenField(focused.label, 160);
+      const value =
+        typeof focused.value === "string" && focused.value.trim()
+          ? screenField(focused.value, 160)
+          : "";
+      lines.push(
+        `Focused: ${role || "element"} "${label}"${value ? ` value="${value}"` : ""}.`,
+      );
+    }
+    if (typeof state.status === "string" && state.status.trim()) {
+      lines.push(`Status: ${screenField(state.status, 200)}.`);
+    }
+    const elements = Array.isArray(state.elements) ? state.elements : [];
+    const totalNumber = Number(state.elements_total);
+    const total = Number.isFinite(totalNumber)
+      ? Math.trunc(totalNumber)
+      : elements.length;
+    lines.push(
+      `Elements: ${total}${state.truncated === true ? " (truncated)" : ""}; showing ${elements.length}.`,
+    );
+    for (const el of elements) {
+      if (!isObject(el)) continue;
+      const id = screenField(el.id, 16) || "?";
+      const role = screenField(el.role, 40) || "text";
+      const label = screenField(el.label, 160);
+      const flags = [];
+      if (typeof el.value === "string" && el.value.trim()) {
+        flags.push(`value="${screenField(el.value, 160)}"`);
+      }
+      if (el.checked === true) flags.push("checked");
+      else if (el.checked === false) flags.push("unchecked");
+      if (el.dangerous === true) flags.push("dangerous");
+      lines.push(
+        `- ${id}: ${role} "${label}"${flags.length ? ` ${flags.join(" ")}` : ""}`,
+      );
+    }
+    return {
+      ok: true,
+      app,
+      windowTitle,
+      capturedAt,
+      summary: cleanScreenText(lines.join("\n"), SCREEN_SUMMARY_MAX_CHARS),
+    };
+  }
+  if (typeof raw.summary === "string") {
+    return {
+      ok: true,
+      app: screenField(raw.app, 200),
+      windowTitle: screenField(raw.windowTitle ?? raw.window, 200),
+      capturedAt: normalizeCapturedAt(raw.capturedAt),
+      summary: cleanScreenText(raw.summary, SCREEN_SUMMARY_MAX_CHARS),
+    };
+  }
+  return { ok: false, reason: "perceive_unavailable" };
+}
+
+/**
+ * True when the text asks what is currently visible on the screen or in a
+ * window. Imperative desktop tasks ("Open Safari and read the screen") are
+ * not screen questions: the task itself runs perception.
+ */
+export function needsScreenContext(text) {
+  const body = String(text ?? "").trim();
+  if (!body) return false;
+  if (CLAUSE_START_VERB_RE.test(body)) return false;
+  return SCREEN_QUESTION_RE.test(body);
+}
+
+function isQuestionForm(body) {
+  return /\?\s*$/u.test(body) || LEADING_INTERROGATIVE_RE.test(body);
+}
+
+/**
+ * Pure text classifier. Precedence: empty; screen questions (chat); a desktop
+ * verb opening a clause (desktop); questions and conversation (chat); machine
+ * context fragments (desktop); everything else, including bare app-name
+ * mentions, is chat.
+ */
+export function classifyTextInput(text) {
+  const body = String(text ?? "").trim();
+  if (!body) return "empty";
+  if (needsScreenContext(body)) return "chat";
+  if (CLAUSE_START_VERB_RE.test(body)) return "desktop";
+  if (isQuestionForm(body) || CONVERSATIONAL_RE.test(body)) return "chat";
+  if (MACHINE_CONTEXT_RE.test(body)) return "desktop";
+  return "chat";
+}
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -173,20 +390,6 @@ function resolveLocale(locale, text) {
 
 function talk(locale, en, ru) {
   return locale === "ru" ? ru : en;
-}
-
-/**
- * Pure text classifier: "empty" for a blank input, "desktop" for an imperative
- * desktop directive or a screen/app task, "chat" for conversation and pure
- * questions.
- */
-export function classifyTextInput(text) {
-  const body = String(text ?? "").trim();
-  if (!body) return "empty";
-  if (DESKTOP_VERB_RE.test(body)) return "desktop";
-  if (/\?\s*$/u.test(body) || CONVERSATIONAL_RE.test(body)) return "chat";
-  if (SCREEN_APP_RE.test(body)) return "desktop";
-  return "chat";
 }
 
 function refusalText(reason, locale) {
@@ -466,12 +669,36 @@ function statusText(supervisor, locale) {
   return `${bits.join(", ")}.`;
 }
 
-function buildChatMessages({ systemPrompt, goalStatus, history, text }) {
+function fallbackScreenNote(screenContext) {
+  if (!isObject(screenContext)) return "";
+  if (screenContext.ok === false || screenContext.available === false) {
+    return `Screen observation: unavailable (reason: ${safeScreenReason(screenContext.reason)}).`;
+  }
+  const summary = cleanScreenText(
+    screenContext.summary,
+    SCREEN_SUMMARY_MAX_CHARS,
+  );
+  if (!summary) return "";
+  return `Screen observation (read-only snapshot):\n${summary}`;
+}
+
+function buildChatMessages({
+  systemPrompt,
+  goalStatus,
+  history,
+  text,
+  pendingConfirm = false,
+  screenContext = null,
+}) {
   const messages = [{ role: "system", content: systemPrompt }];
   const statusLine = describeGoalStatus(goalStatus);
+  const statusParts = [`Controller goal status: ${statusLine}`];
+  if (pendingConfirm === true) statusParts.push("Pending confirmation: true.");
+  const screenNote = fallbackScreenNote(screenContext);
+  if (screenNote) statusParts.push(screenNote);
   messages.push({
     role: "system",
-    content: `Controller goal status: ${statusLine}`,
+    content: statusParts.join("\n"),
   });
   const turns = Array.isArray(history) ? history.slice(-16) : [];
   for (const turn of turns) {
@@ -507,7 +734,13 @@ function createFallbackChatAnswerer({
     temperature: temperature ?? DEFAULT_CHAT_OPTIONS.temperature,
   };
   const prompt = systemPrompt ?? DEFAULT_SYSTEM_PROMPT;
-  return async ({ text, history = [], goalStatus = null } = {}) => {
+  return async ({
+    text,
+    history = [],
+    goalStatus = null,
+    pendingConfirm = false,
+    screenContext = null,
+  } = {}) => {
     const locale = resolveLocale("auto", text);
     try {
       const resolved = resolveApiKey({
@@ -532,6 +765,8 @@ function createFallbackChatAnswerer({
         goalStatus,
         history,
         text,
+        pendingConfirm,
+        screenContext,
       });
       const params = {
         model: options.model,
@@ -630,6 +865,10 @@ export function createConversation({
   systemPrompt,
   zshenvText,
   chatOptions = null,
+  perceiveScreen = null,
+  perceiveScreenTimeoutMs = null,
+  config = null,
+  configPath = null,
 } = {}) {
   const clock = typeof now === "function" ? () => now() : () => Date.now();
   const historyLimit =
@@ -660,6 +899,119 @@ export function createConversation({
     ...(zshenvText !== undefined ? { zshenvText } : {}),
     ...(isObject(chatOptions) ? chatOptions : {}),
   };
+
+  const screenTimeoutMs =
+    Number.isFinite(Number(perceiveScreenTimeoutMs)) &&
+    Number(perceiveScreenTimeoutMs) > 0
+      ? Math.trunc(Number(perceiveScreenTimeoutMs))
+      : DEFAULT_PERCEIVE_SCREEN_TIMEOUT_MS;
+  const SCREEN_TIMEOUT = Symbol("perceive-screen-timeout");
+  const injectedScreenSource =
+    typeof perceiveScreen === "function"
+      ? perceiveScreen
+      : isObject(perceiveScreen)
+        ? () => perceiveScreen
+        : null;
+
+  function resolveScreenConfig() {
+    if (isObject(config)) return config;
+    try {
+      const loaded = loadConfig({
+        env,
+        ...(typeof configPath === "string" && configPath.trim()
+          ? { configPath }
+          : {}),
+      });
+      return isObject(loaded?.config) ? loaded.config : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Read-only screen observation: the default path checks the live config
+  // before importing adapters, so a non-live config spawns no helper process.
+  async function defaultPerceiveScreen() {
+    const resolvedConfig = resolveScreenConfig();
+    if (!isObject(resolvedConfig) || resolvedConfig.live?.enabled !== true) {
+      return { ok: false, reason: "live_disabled" };
+    }
+    try {
+      const adapters = await import("./adapters.mjs");
+      if (typeof adapters?.perceiveLive !== "function") {
+        return { ok: false, reason: "perceive_unavailable" };
+      }
+      const live = resolvedConfig.live ?? {};
+      const capture = adapters.createCaptureAdapter({
+        maxEdge: live.captureMaxEdge,
+        jpegQuality: live.jpegQuality,
+      });
+      const captureStatus = capture.status();
+      if (!captureStatus?.screenRecording) {
+        return { ok: false, reason: "permission_missing" };
+      }
+      const ax = adapters.createAxAdapter({
+        maxDepth: live.axMaxDepth,
+        maxNodes: live.axMaxNodes,
+      });
+      const axStatus = ax.status();
+      if (!axStatus?.accessibilityTrusted) {
+        return { ok: false, reason: "permission_missing" };
+      }
+      const capturedAt = clock();
+      const raw = await Promise.resolve(
+        adapters.perceiveLive({
+          capture,
+          ax,
+          ocrFallbackBelow: live.ocrFallbackBelow,
+          caps: resolvedConfig.caps,
+          languages: resolvedConfig.ocr?.languages,
+          fast: true,
+          seq: 0,
+        }),
+      );
+      return summarizeScreenState({
+        ...(isObject(raw) ? raw : {}),
+        capturedAt,
+      });
+    } catch (err) {
+      return { ok: false, reason: mapPerceiveError(err) };
+    }
+  }
+
+  async function runScreenPerceive() {
+    const producer = injectedScreenSource ?? defaultPerceiveScreen;
+    let timer = null;
+    try {
+      const work = Promise.resolve().then(() => producer());
+      const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(SCREEN_TIMEOUT), screenTimeoutMs);
+      });
+      const value = await Promise.race([work, timeout]);
+      if (value === SCREEN_TIMEOUT) {
+        return { ok: false, reason: "perceive_timeout" };
+      }
+      if (!isObject(value)) {
+        return { ok: false, reason: "perceive_unavailable" };
+      }
+      if (value.ok === false) {
+        return { ok: false, reason: safeScreenReason(value.reason) };
+      }
+      if (value.available === false) {
+        return { ok: false, reason: "perceive_unavailable" };
+      }
+      return summarizeScreenState(value);
+    } catch {
+      return {
+        ok: false,
+        reason:
+          producer === defaultPerceiveScreen
+            ? "perceive_unavailable"
+            : "perceive_failed",
+      };
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
 
   function appendMessage({ role, kind, text, mode }) {
     const record = {
@@ -871,6 +1223,11 @@ export function createConversation({
       )
       .slice(-20)
       .map((message) => ({ role: message.role, content: message.text }));
+    // Screen context is read-only perception for screen questions only; the
+    // key is omitted when unused so chat answers keep their original shape.
+    const screenContext = needsScreenContext(text)
+      ? await runScreenPerceive()
+      : null;
     let answer = null;
     try {
       const answerer = await resolveAnswerer();
@@ -879,6 +1236,8 @@ export function createConversation({
         history: prior,
         goalStatus: goalStatus(),
         locale: activeLocale,
+        pendingConfirm: Boolean(pendingConfirmation()),
+        ...(screenContext !== null ? { screenContext } : {}),
       });
     } catch (err) {
       if (String(env?.JEV_CONTROLLER_DEBUG_CHAT ?? "") === "1") {
