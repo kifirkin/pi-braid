@@ -519,6 +519,13 @@ test("presenter helpers turn statuses, reasons, events and approvals into readab
     }),
     "Click on e1 (Save)",
   );
+  assert.equal(
+    formatConfirmSummary({
+      proposed: { action: "click_element", target: "Calculator Equals button" },
+      label: "Click Equals",
+    }),
+    "Click on Calculator Equals button",
+  );
   assert.doesNotMatch(
     formatConfirmSummary({
       proposed: { action: "type_text", target: "e1", text: "hello" },
@@ -550,6 +557,14 @@ test("Desk markup keeps one composer, CSP-safe script and required element IDs",
   assert.doesNotMatch(appJs, /\.outerHTML\s*=/);
   assert.doesNotMatch(html, /visually-hidden/);
   assert.doesNotMatch(css, /visually-hidden/);
+  const denyTag = html.match(/<button\b[^>]*\bid="confirm-deny"[^>]*>/);
+  assert.ok(denyTag);
+  assert.match(denyTag[0], /button-secondary/);
+  assert.doesNotMatch(denyTag[0], /button-danger/);
+  assert.match(
+    css,
+    /\.mode-button\[aria-pressed="true"\]\s*\{[^}]*background:\s*var\(--primary\);[^}]*color:\s*var\(--on-primary\);/,
+  );
 
   const scripts = [...html.matchAll(/<script\b[^>]*>/g)].map(
     (match) => match[0],

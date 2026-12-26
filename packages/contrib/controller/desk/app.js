@@ -544,11 +544,11 @@ function refusalText(payload, fallback) {
   const reason =
     payload && typeof payload.reason === "string" ? payload.reason.trim() : "";
   if (!reason) return fallback;
-  const readable = humanizeReason(reason);
-  if (!readable || readable.toLowerCase() === reason.toLowerCase()) {
-    return `${fallback} (${reason})`;
+  if (/^[a-z][a-z0-9_]*$/.test(reason)) {
+    const readable = humanizeReason(reason);
+    return readable && readable.trim() ? readable : fallback;
   }
-  return `${readable} (${reason})`;
+  return reason;
 }
 
 async function postJson(path, body, options = {}) {

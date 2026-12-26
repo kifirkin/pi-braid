@@ -12,10 +12,10 @@ export const CHAT_MODE_HINTS = {
 };
 
 export const CHAT_MODE_PLACEHOLDERS = {
-  auto: "Ask a question or describe a task...",
-  chat: "Ask anything - conversation only...",
-  new: "Describe what to do on the Mac...",
-  steer: "Tell the running task what to change...",
+  auto: "Ask or run a task...",
+  chat: "Ask anything...",
+  new: "Describe what to do",
+  steer: "Steer the run...",
 };
 
 const REASON_LABELS = {
@@ -265,10 +265,19 @@ export function formatConfirmSummary(pending) {
     typeof pending.label === "string" && pending.label ? pending.label : "";
   let text = action;
   if (target) text += ` on ${target}`;
+  const baseWords = text.toLowerCase();
+  const labelWords = label
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+  const labelAddsDetail =
+    labelWords.length > 0 &&
+    labelWords.some((word) => !baseWords.includes(word));
   if (
     label &&
     label.toLowerCase() !== action.toLowerCase() &&
-    label !== target
+    label !== target &&
+    labelAddsDetail
   ) {
     text += ` (${label})`;
   }
