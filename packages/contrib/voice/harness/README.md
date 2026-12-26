@@ -50,7 +50,9 @@ them.
   passes the permission check.
 - `config.vad`: overrides for `DEFAULT_VAD` in `turn-gate.mjs`.
 - `config.speaker`: `cosineThreshold` (default `0.6`) and `marginThreshold`
-  (default `0.08`), passed straight to `createSpeakerId`.
+  (default `0.08`), passed straight to `createSpeakerId`. The harness also sets
+  `minDurationSec: 0.8`, matching the controller bridge's
+  `VOICE_SPEAKER_MIN_DURATION_DEFAULT_SEC`.
 - `config.addressee`: `mode` in `off` / `shadow` / `on` (default `off`) and
   `arm` in `rule` / `jev` (default `rule`). `shadow` records the decision and
   changes nothing; `on` suppresses a turn whose decision is `suppress`.
@@ -77,7 +79,10 @@ seeded noise orthogonal to it. For enrolled people the noise size is drawn in
 enrolled centroid between about 0.615 and 0.876; unknown and noise speakers get
 `UNKNOWN_NOISE` (0.05). PCM is a seeded sine at the declared `speechMs` and
 `rmsDb` followed by 900 ms of silence; speech is quantized to 20 ms frames so
-the real VAD in `turn-gate.mjs` opens and closes each turn on its own.
+the real VAD in `turn-gate.mjs` opens and closes each turn on its own. The fake
+sherpa addon looks up each turn's embedding by the tone frequency of the
+non-silent span, so the trimmed `speakerPcm` slice and the silence-padded
+buffer resolve to the same turn regardless of speaking level.
 
 ## Commands
 

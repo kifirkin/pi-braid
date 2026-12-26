@@ -134,14 +134,49 @@ export function turnPcm({
   return buffer;
 }
 
-/** Fingerprint of the 16 kHz sample stream the fake extractor receives. */
+const SAMPLE_RATE = 16000;
+
+/**
+ * Fingerprint of the 16 kHz sample stream the fake extractor receives. Each
+ * turn is a single seeded sine, so the turn's identity is the tone frequency
+ * measured over its non-silent span. Ignoring silence and amplitude keeps the
+ * key stable when the turn gate passes only the trimmed speech slice
+ * (`speakerPcm`) instead of the silence-padded buffer, and zero crossings do
+ * not move with the speaking level.
+ */
 export function embeddingKey(samples) {
-  const n = Math.min(samples.length, 16);
-  let key = String(samples.length);
-  for (let i = 0; i < n; i++) {
-    key += `:${Math.round(samples[i] * 100000)}`;
+  let peak = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const magnitude = Math.abs(samples[i]);
+    if (magnitude > peak) peak = magnitude;
   }
-  return key;
+  if (peak === 0) return "silence";
+  const threshold = peak * 0.1;
+  let start = -1;
+  let end = -1;
+  for (let i = 0; i < samples.length; i++) {
+    if (Math.abs(samples[i]) > threshold) {
+      if (start < 0) start = i;
+      end = i;
+    }
+  }
+  let crossings = 0;
+  let firstCross = -1;
+  let lastCross = -1;
+  let previousSign = samples[start] >= 0 ? 1 : -1;
+  for (let i = start + 1; i <= end; i++) {
+    const sign = samples[i] >= 0 ? 1 : -1;
+    if (sign !== previousSign) {
+      crossings += 1;
+      if (firstCross < 0) firstCross = i;
+      lastCross = i;
+      previousSign = sign;
+    }
+  }
+  if (crossings < 2 || lastCross <= firstCross) return "silence";
+  const periods = (crossings - 1) / 2;
+  const spanSec = (lastCross - firstCross) / SAMPLE_RATE;
+  return `tone:${Math.round(periods / spanSec)}`;
 }
 
 /**
