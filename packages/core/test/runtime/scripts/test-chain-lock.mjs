@@ -12,7 +12,10 @@
 // holder is never taken, a dead pid or an unreadable file is reclaimed with a
 // line naming the rule that fired, a pid the kernel reused is cleared by the
 // ceiling, a foreign host is never judged, release only removes what this tree
-// of processes holds, and eight simultaneous acquires leave exactly one winner.
+// of processes holds, eight simultaneous acquires leave exactly one winner
+// across repeated rounds, a dead holder's lock raced by eight acquirers has
+// exactly one reclaimer-winner, and a guard left by a dead helper does not
+// wedge the next acquire.
 //
 // Two cases exist for the wiring rather than the lock. One runs the exit-trap
 // shape the manifest uses and asserts a failing leg keeps its status and a
@@ -22,7 +25,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -73,6 +76,75 @@ function plant(file, value) {
 /** A pid the kernel no longer has: spawned to completion, then reaped. */
 function deadPid() {
   return spawnSync(process.execPath, ["-e", ""]).pid;
+}
+
+let roundCounter = 0;
+
+/** Poll `check` until it is true, or report that the budget ran out. */
+async function waitFor(check, budgetMs) {
+  const until = Date.now() + budgetMs;
+  while (!check()) {
+    if (Date.now() > until) return false;
+    await new Promise((settle) => setTimeout(settle, 10));
+  }
+  return true;
+}
+
+/**
+ * One simultaneous acquire race: `racers` children spin on a barrier, each
+ * spawns the real helper once from the same starting gun, writes what the
+ * helper said, and stays alive until every child has reported.
+ *
+ * Keeping the children alive is half the fixture. The record names the child
+ * (its parent), so a child that exits as soon as its helper returns makes the
+ * winner's lock genuinely stale for a racer whose own node process was still
+ * starting, and that racer is then right to reclaim it - two zero exits that
+ * say nothing about the lock. Waiting for the last result before letting any
+ * child go keeps every recorded pid alive for the whole race, so two winners
+ * can only come from a lock that let two helpers in.
+ */
+async function raceAcquire(file, { racers, reason }) {
+  const id = `${roundCounter++}`;
+  const go = join(root, `go-${id}`);
+  const hold = join(root, `hold-${id}`);
+  const ready = Array.from({ length: racers }, (_, index) => join(root, `ready-${id}-${index}`));
+  const results = Array.from({ length: racers }, (_, index) => join(root, `result-${id}-${index}`));
+  const child = (index) => `
+    const { existsSync, writeFileSync } = require("node:fs");
+    const { spawnSync } = require("node:child_process");
+    const slice = new Int32Array(new SharedArrayBuffer(4));
+    const pause = (ms) => Atomics.wait(slice, 0, 0, ms);
+    writeFileSync(${JSON.stringify(ready[index])}, "ready");
+    while (!existsSync(${JSON.stringify(go)})) pause(1);
+    const result = spawnSync(process.execPath, [process.argv[1], "acquire", "--reason", ${JSON.stringify(reason)}],
+      { encoding: "utf8", env: process.env });
+    writeFileSync(${JSON.stringify(results[index])},
+      JSON.stringify({ code: result.status, out: result.stdout ?? "", err: result.stderr ?? "" }));
+    while (!existsSync(${JSON.stringify(hold)})) pause(1);
+    process.exit(0);
+  `;
+  const children = ready.map((_, index) => {
+    const running = spawn(process.execPath, ["-e", child(index), SCRIPT], {
+      env: envFor(file),
+      stdio: ["ignore", "ignore", "inherit"],
+    });
+    return new Promise((settle) => running.on("close", settle));
+  });
+  assert.ok(
+    await waitFor(() => ready.every((path) => existsSync(path)), 15_000),
+    "a race child never reached the barrier",
+  );
+  writeFileSync(go, "go\n");
+  assert.ok(
+    await waitFor(() => results.every((path) => existsSync(path)), 15_000),
+    "a race helper never answered",
+  );
+  const answered = results.map((path) => JSON.parse(readFileSync(path, "utf8")));
+  writeFileSync(hold, "hold\n");
+  for (const code of await Promise.all(children)) {
+    assert.equal(code, 0, "a race child exited non-zero");
+  }
+  return answered;
 }
 
 test("acquire records the process that will run the chain, not the helper", () => {
@@ -246,55 +318,77 @@ test("status names a stale record as stale", () => {
 });
 
 test("eight simultaneous acquires leave exactly one winner", async () => {
-  const file = lockPath("race");
-  const go = join(root, "race-go");
-  // The children spin on a file until every one of them is running, then acquire
-  // together. Spawning them one after another would let the first finish before
-  // the last started, and the case would then pass on any create at all rather
-  // than on one that refuses a name already taken. Each child stays alive after
-  // its helper returns, because the record its helper writes names this process:
-  // a parent that exits first makes the winner look dead and the next racer is
-  // right to reclaim it.
-  const child = (index) => `
-    const { existsSync, writeFileSync } = require("node:fs");
-    const { spawnSync } = require("node:child_process");
-    writeFileSync(${JSON.stringify(join(root, `race-ready-${index}`))}, "ready");
-    while (!existsSync(${JSON.stringify(go)})) {}
-    const result = spawnSync(process.execPath, [process.argv[1], "acquire", "--reason", "the race"],
-      { encoding: "utf8", env: process.env });
-    process.stdout.write(result.stdout ?? "");
-    process.stderr.write(result.stderr ?? "");
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
-    process.exit(result.status ?? 1);
-  `;
-  const attempts = Array.from({ length: 8 }, (_, index) => {
-    return new Promise((settle) => {
-      const running = spawn(process.execPath, ["-e", child(index), SCRIPT], {
-        env: envFor(file),
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      let out = "";
-      let err = "";
-      running.stdout.on("data", (chunk) => (out += chunk));
-      running.stderr.on("data", (chunk) => (err += chunk));
-      running.on("close", (code) => settle({ code, out, err }));
-    });
-  });
-  const ready = Array.from({ length: 8 }, (_, index) => join(root, `race-ready-${index}`));
-  for (let waited = 0; !ready.every((path) => existsSync(path)); waited++) {
-    assert.ok(waited < 500, "a race child never reached the barrier");
-    await new Promise((settle) => setTimeout(settle, 10));
+  for (let round = 0; round < 6; round++) {
+    const file = lockPath(`race-${round}`);
+    // Each child stays alive until every helper has answered, because the
+    // record its helper writes names the child: a parent that exits first makes
+    // the winner look dead and the next racer is right to reclaim it.
+    const results = await raceAcquire(file, { racers: 8, reason: "the race" });
+    const winners = results.filter((result) => result.code === 0);
+    const losers = results.filter((result) => result.code === 1);
+    assert.equal(
+      winners.length,
+      1,
+      `round ${round}: expected one winner, got ${winners.length}: ${JSON.stringify(results)}`,
+    );
+    assert.equal(
+      losers.length,
+      7,
+      `round ${round}: expected seven losers, got ${losers.length}: ${JSON.stringify(results)}`,
+    );
+    // A loser that reclaimed is not a loser that ran: every refusal names a holder.
+    for (const loser of losers) assert.match(loser.err, /chain-lock: refused - /);
+    const held = JSON.parse(readFileSync(file, "utf8"));
+    assert.equal(held.reason, "the race");
+    assert.equal(run(file, "release").status, 0);
   }
-  writeFileSync(go, "go\n");
-  const results = await Promise.all(attempts);
-  const winners = results.filter((result) => result.code === 0);
-  const losers = results.filter((result) => result.code === 1);
-  assert.equal(winners.length, 1, `expected one winner, got ${winners.length}: ${JSON.stringify(results)}`);
-  assert.equal(losers.length, 7);
-  // A loser that reclaimed is not a loser that ran: every refusal names a holder.
-  for (const loser of losers) assert.match(loser.err, /chain-lock: refused - /);
-  const held = JSON.parse(readFileSync(file, "utf8"));
-  assert.equal(held.reason, "the race");
+});
+
+test("a dead holder's lock reclaimed by concurrent acquirers has one winner", async () => {
+  for (let round = 0; round < 4; round++) {
+    const file = lockPath(`reclaim-race-${round}`);
+    const gone = deadPid();
+    plant(file, record({ pid: gone, reason: "a chain that was killed", token: `dead-${round}` }));
+    const results = await raceAcquire(file, { racers: 8, reason: "the reclaim race" });
+    const winners = results.filter((result) => result.code === 0);
+    const losers = results.filter((result) => result.code === 1);
+    assert.equal(
+      winners.length,
+      1,
+      `round ${round}: expected one winner, got ${winners.length}: ${JSON.stringify(results)}`,
+    );
+    assert.equal(
+      losers.length,
+      7,
+      `round ${round}: expected seven losers, got ${losers.length}: ${JSON.stringify(results)}`,
+    );
+    assert.match(
+      winners[0].out,
+      new RegExp(`reclaimed .* - its pid ${gone} is gone on this host`),
+      `round ${round}: the winner did not report the reclaim it made: ${winners[0].out}`,
+    );
+    for (const loser of losers) {
+      assert.match(loser.err, /chain-lock: refused - /);
+      assert.match(loser.err, /is held by pid \d+ on /);
+    }
+    const held = JSON.parse(readFileSync(file, "utf8"));
+    assert.equal(held.reason, "the reclaim race");
+    assert.equal(run(file, "release").status, 0);
+  }
+});
+
+test("a guard left behind by a dead helper does not wedge acquire", () => {
+  const file = lockPath("dead-guard");
+  const guard = `${file}.guard`;
+  mkdirSync(guard);
+  writeFileSync(
+    join(guard, "owner.json"),
+    `${JSON.stringify({ pid: deadPid(), host: THIS_HOST, startedAtMs: Date.now(), token: "dead-guard" })}\n`,
+  );
+  const result = run(file, "acquire", "--reason", "after a dead guard");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).reason, "after a dead guard");
+  assert.equal(existsSync(guard), false);
   assert.equal(run(file, "release").status, 0);
 });
 

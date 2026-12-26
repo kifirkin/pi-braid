@@ -41,6 +41,17 @@
  * shell and releases in another is refused, because the second shell is not the
  * process holding the chain.
  *
+ * Serialisation. Deciding what is at the lock path and changing it cannot be
+ * one filesystem call, so every mutation runs under a guard directory beside
+ * the lock (`<file>.guard`) that is created with `mkdir`, the one operation
+ * that names a winner when several callers race. A helper holds the guard for
+ * the few milliseconds its decision takes and drops it before it exits; a
+ * guard whose owner is gone or that is far older than any helper's hold is
+ * stale and is moved aside by one caller before anyone creates again. Creation
+ * inside the guard still uses a linked temporary file, so a reader never sees
+ * half a record, and a stale record is moved aside and replaced only while the
+ * guard is held - no second caller can read the name as absent in the gap.
+ *
  * Exit codes. `acquire` is 0 taken, 1 refused, and the refusal line is on
  * stderr. `release` is 0 when the file is gone at the end, 1 when a live holder
  * that is not this caller kept it. `status` is 0 always. 64 is a usage error -
@@ -54,7 +65,16 @@
  *   node packages/core/scripts/chain-lock.mjs status
  */
 
-import { linkSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -72,6 +92,29 @@ const FILE_ENV = "BRAID_CHAIN_LOCK_FILE";
  * another value two callers can disagree about.
  */
 const CEILING_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * How long a helper waits for the guard before giving up.
+ *
+ * The guard is held for one read and at most two renames, so its ordinary
+ * hold is a few milliseconds. The budget sits orders of magnitude above that:
+ * it is a hang detector for eight racers serialised behind one guard, not a
+ * contention setting.
+ */
+const GUARD_WAIT_MS = 2_000;
+
+/** How often a waiting helper looks at the guard again. */
+const GUARD_POLL_MS = 5;
+
+/**
+ * How old a guard must be before age alone makes it stale.
+ *
+ * A helper's hold is milliseconds, so anything at this age is a guard whose
+ * owner was killed while holding it. The ceiling is wide enough that a live
+ * helper's guard can never be mistaken for one, which is what keeps a stale
+ * reclaim from taking a guard somebody is using.
+ */
+const GUARD_STALE_MS = 10_000;
 
 const THIS_HOST = hostname();
 
@@ -297,6 +340,204 @@ function sameJudgement(moved, judged) {
   return judgementOf(moved) === judgementOf(judged);
 }
 
+/** Wait without burning a core: the helper is synchronous, so this is the sleep. */
+function sleepMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** How long the guard directory has existed, for a guard with no usable record. */
+function guardAge(guard) {
+  try {
+    return Math.max(0, Date.now() - statSync(guard).mtimeMs);
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * What is behind the guard name: the helper holding it, or why it cannot be read.
+ *
+ * The owner record is written inside the directory the guard names, so a
+ * contender never has to create a second name to find out who holds it. The
+ * directory can exist before its record does - the creator writes it on the
+ * next line - and that state is `invalid` with the directory's own age, so a
+ * helper that has just created the directory is never judged stale.
+ */
+function readGuard(guard) {
+  let text;
+  try {
+    text = readFileSync(join(guard, "owner.json"), "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      let exists = true;
+      try {
+        statSync(guard);
+      } catch {
+        exists = false;
+      }
+      if (!exists) return { state: "gone" };
+      return { state: "invalid", ageMs: guardAge(guard), why: "no owner record" };
+    }
+    return { state: "invalid", ageMs: guardAge(guard), why: error.code ?? error.message };
+  }
+  let record = null;
+  try {
+    record = JSON.parse(text);
+  } catch {
+    // Not JSON: the shape test below refuses it, and its age is the directory's.
+  }
+  if (record === null || typeof record !== "object" || typeof record.pid !== "number") {
+    return { state: "invalid", ageMs: guardAge(guard), why: "not a guard record" };
+  }
+  const parsed = Number(record.startedAtMs);
+  return {
+    state: "held",
+    record,
+    ageMs: Number.isFinite(parsed) ? Math.max(0, Date.now() - parsed) : 0,
+  };
+}
+
+/** Why a guard may be evicted, or null when its holder is still entitled to it. */
+function guardStaleReason(held) {
+  if (held.state === "invalid") {
+    return held.ageMs > GUARD_STALE_MS ? `its record is unreadable and it is ${formatAge(held.ageMs)} old` : null;
+  }
+  if (held.record.host === THIS_HOST && !pidIsAlive(held.record.pid)) {
+    return `its pid ${held.record.pid} is gone on this host`;
+  }
+  if (held.ageMs > GUARD_STALE_MS) {
+    return `it is ${formatAge(held.ageMs)} old, past the ${formatAge(GUARD_STALE_MS)} ceiling`;
+  }
+  return null;
+}
+
+/**
+ * Move a stale guard out of the way so a contender can create its own.
+ *
+ * The rename is the claim: one caller moves a given directory name, the rest
+ * see ENOENT and retry the create. What was moved is read back before it is
+ * discarded, because a second evictor can move a freshly created guard if the
+ * first evictor already replaced the stale one; a live, young guard goes back
+ * and this caller waits instead of taking it. `false` means the guard was live
+ * and has been put back.
+ */
+function evictGuard(guard) {
+  const aside = `${guard}.stale-${process.pid}-${randomBytes(3).toString("hex")}`;
+  try {
+    renameSync(guard, aside);
+  } catch (error) {
+    if (error.code === "ENOENT") return true;
+    throw error;
+  }
+  const moved = readGuard(aside);
+  if (moved.state === "held" && guardStaleReason(moved) === null) {
+    try {
+      renameSync(aside, guard);
+      return false;
+    } catch {
+      // The name was taken in the gap; the moved guard is dropped below and
+      // the caller retries from the top.
+    }
+  }
+  rmSync(aside, { recursive: true, force: true });
+  return true;
+}
+
+/**
+ * Take the guard that serialises every mutation of the lock path.
+ *
+ * `mkdir` is the whole mutual exclusion: the kernel gives the name to exactly
+ * one caller and fails the rest with EEXIST. The holder writes its own record
+ * inside and removes the directory when its decision is done. A contender
+ * waits for a live holder and evicts a dead one; past the deadline it reports
+ * busy rather than borrowing the guard.
+ */
+function takeGuard(file, deadline) {
+  const guard = `${file}.guard`;
+  const owner = {
+    pid: process.pid,
+    host: THIS_HOST,
+    startedAtMs: Date.now(),
+    token: `${process.pid}-${randomBytes(4).toString("hex")}`,
+  };
+  for (;;) {
+    try {
+      mkdirSync(guard);
+      try {
+        writeFileSync(join(guard, "owner.json"), `${JSON.stringify(owner)}\n`);
+      } catch {
+        // A guard whose record cannot be written is still a guard: its
+        // directory age is the judgement, and the hold is milliseconds.
+      }
+      return { ok: true, guard, token: owner.token };
+    } catch (error) {
+      if (error.code !== "EEXIST") {
+        return { ok: false, unwritable: true, why: error.code ?? error.message };
+      }
+    }
+    const held = readGuard(guard);
+    if (held.state === "gone") continue;
+    if (guardStaleReason(held) !== null && evictGuard(guard)) continue;
+    if (Date.now() >= deadline) return { ok: false, busy: true, held, guard };
+    sleepMs(GUARD_POLL_MS);
+  }
+}
+
+/** Drop the guard this helper holds, never one that replaced it. */
+function dropGuard(guard) {
+  const held = readGuard(guard.guard);
+  if (held.state === "held" && held.record.token !== guard.token) return;
+  try {
+    rmSync(guard.guard, { recursive: true, force: true });
+  } catch {
+    // A guard left behind is judged stale by age on the next acquire.
+  }
+}
+
+/**
+ * One decision on the lock path, run while this helper holds the guard.
+ *
+ * Because the guard is the only way into this function, no other acquirer can
+ * create, reclaim or release the name while it runs: the read, the judgement
+ * and the change it justifies are one step from every other helper's point of
+ * view. Returns what the caller should do next.
+ */
+function stepAcquire(file, record) {
+  const lock = readLock(file);
+  if (lock.state !== "gone") {
+    const rule = reclaimRule(lock);
+    if (rule === null) return { kind: "refused", lock };
+    const claimed = moveAside(file);
+    if (claimed === null) return { kind: "retry" };
+    if (!sameJudgement(claimed.lock, lock)) {
+      // Nothing guarded can replace the record between the judgement and the
+      // move, so this is a caller that bypassed the guard; the record goes
+      // back and the next read judges whatever is there now.
+      putBack(claimed.aside, file);
+      return { kind: "retry" };
+    }
+    try {
+      unlinkSync(claimed.aside);
+    } catch {
+      // The reclaim already happened when the rename landed.
+    }
+    console.log(`chain-lock: reclaimed ${file} - ${rule}`);
+  }
+  let created;
+  try {
+    created = tryCreate(file, record);
+  } catch (error) {
+    return { kind: "unguarded", error };
+  }
+  if (created) {
+    console.log(
+      `chain-lock: acquired ${file} for pid ${record.pid} reason ${quoted(record.reason)}`,
+    );
+    return { kind: "acquired" };
+  }
+  return { kind: "retry" };
+}
+
 /**
  * Take the lock for the process that will run the chain.
  *
@@ -307,45 +548,36 @@ function sameJudgement(moved, judged) {
  */
 function acquire(file, reason) {
   const record = recordFor(reason);
+  const deadline = Date.now() + GUARD_WAIT_MS;
   for (let attempt = 0; attempt < 3; attempt++) {
-    const lock = readLock(file);
-    if (lock.state !== "gone") {
-      const rule = reclaimRule(lock);
-      if (rule === null) {
+    const guard = takeGuard(file, deadline);
+    if (!guard.ok) {
+      if (guard.unwritable) {
+        // A device that cannot write its own lock file must not wedge every
+        // chain on it. The run says what it lost and goes on.
         console.error(
-          `chain-lock: refused - ${file} is held by ${holderLine(lock)}; open it with: cat ${file}`,
+          `chain-lock: unguarded - ${file} cannot be written (${guard.why}); this chain runs without the lock`,
         );
-        return { ok: false, code: 1 };
+        return { ok: true, code: 0 };
       }
-      const claimed = moveAside(file);
-      if (claimed === null) continue;
-      if (!sameJudgement(claimed.lock, lock)) {
-        // The record changed between the judgement and the move: a live holder
-        // replaced it, so it goes back and the next read judges the new one.
-        putBack(claimed.aside, file);
-        continue;
-      }
-      try {
-        unlinkSync(claimed.aside);
-      } catch {
-        // The reclaim already happened when the rename landed.
-      }
-      console.log(`chain-lock: reclaimed ${file} - ${rule}`);
+      break;
     }
-    let created;
+    let step;
     try {
-      created = tryCreate(file, record);
-    } catch (error) {
-      // A device that cannot write its own lock file must not wedge every chain
-      // on it. The run says what it lost and goes on.
-      console.error(
-        `chain-lock: unguarded - ${file} cannot be written (${error.code ?? error.message}); this chain runs without the lock`,
-      );
-      return { ok: true, code: 0 };
+      step = stepAcquire(file, record);
+    } finally {
+      dropGuard(guard);
     }
-    if (created) {
-      console.log(
-        `chain-lock: acquired ${file} for pid ${record.pid} reason ${quoted(record.reason)}`,
+    if (step.kind === "acquired") return { ok: true, code: 0 };
+    if (step.kind === "refused") {
+      console.error(
+        `chain-lock: refused - ${file} is held by ${holderLine(step.lock)}; open it with: cat ${file}`,
+      );
+      return { ok: false, code: 1 };
+    }
+    if (step.kind === "unguarded") {
+      console.error(
+        `chain-lock: unguarded - ${file} cannot be written (${step.error.code ?? step.error.message}); this chain runs without the lock`,
       );
       return { ok: true, code: 0 };
     }
@@ -358,15 +590,16 @@ function acquire(file, reason) {
 }
 
 /**
- * Give the lock back.
+ * Give the lock back, under the same guard acquire uses.
  *
  * Only the holder removes it: the recorded pid is this caller's own or its
  * parent's, or the pid is gone. A live holder that is not this caller keeps it,
  * and so does a file that does not read as a record - a wrong delete is a
  * mutual-exclusion breach, while a wrong refusal costs one reclaim at the next
- * acquire, which reads the same file and can judge it.
+ * acquire, which reads the same file and can judge it. The guard keeps a
+ * release from landing between another caller's judgement and its change.
  */
-function release(file) {
+function releaseLocked(file) {
   const lock = readLock(file);
   if (lock.state === "gone") {
     console.log(`chain-lock: free - nothing was held at ${file}`);
@@ -413,6 +646,21 @@ function release(file) {
   const why = mine ? `held by this chain (pid ${owner})` : `its holder pid ${owner} is gone on this host`;
   console.log(`chain-lock: released ${file} - ${why}`);
   return 0;
+}
+
+function release(file) {
+  const guard = takeGuard(file, Date.now() + GUARD_WAIT_MS);
+  if (!guard.ok && guard.busy) {
+    console.error(
+      `chain-lock: refused - ${file} could not be released; the guard at ${guard.guard} was held for ${formatAge(GUARD_WAIT_MS)}`,
+    );
+    return 1;
+  }
+  try {
+    return releaseLocked(file);
+  } finally {
+    if (guard.ok) dropGuard(guard);
+  }
 }
 
 /** Report the holder without judging or moving anything. */
