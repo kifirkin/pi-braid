@@ -53,6 +53,33 @@ record; the tag scheme above applies unchanged.
 
 ---
 
+## Contrib 0.11.0: AX-scoped controller actions, text chat lane, and controller voice brain (2026-12-26)
+
+Controller perception can target one running application by `--pid` or `--app`
+without activating it, and `click_element` uses `AXPress` through a side-channel
+`elementRefs` map with no cursor movement and fail-closed stale-element handling.
+The controller daemon and standalone Desk gain a text conversation lane
+(`POST`/`GET /v1/chat`, `chat.message` SSE events, and `cli.mjs chat` / `node
+controller/conversation.mjs`) sharing the new `chat-brain.mjs` answerer with the
+voice driver. Controller voice runs its child in a single-brain controller mode:
+one ask per caller turn, verbatim parent replies, followup persistence across
+reconnects, no 180 s session-cap speech blackout by default (credit floor and
+daily budget guards remain on), and chat-versus-desktop intent routing instead of
+spawning desktop runs or blind steering for conversational questions.
+
+## Telegram 0.3.7: load the prebuilt dist extension entry (2026-12-26)
+
+`pi.extensions` now points to `./dist/index.js` and `dist/` ships in the package,
+so pi loads the prebuilt extension instead of transpiling TypeScript sources at
+startup.
+
+## Core 0.55.4: load braid's extension from prebuilt dist on startup (2026-12-26)
+
+`pi.extensions` now points to `./dist/index.js` instead of `./src/index.ts` so pi
+loads the prebuilt extension bundle rather than re-transpiling braid's TypeScript
+source tree through jiti on every start. Root build and test scripts build the
+telegram workspace alongside core so pack-closure checks hold on fresh checkouts.
+
 ## Contrib 0.10.0: controller daemon and Desk, loop recovery, and a local RU+EN voice child (2026-12-26)
 
 The controller gained a loopback daemon, an event bus and a standalone Desk console;
