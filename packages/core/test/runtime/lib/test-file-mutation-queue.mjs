@@ -100,8 +100,9 @@ test("flushAll resolves even when a queued write fails, and later writes work", 
 
   const badWrite = queue.write(failing, { id: 1 });
   const goodWrite = queue.write(good, { id: 2 });
+  const badRejected = assert.rejects(badWrite);
   await queue.flushAll();
-  await assert.rejects(badWrite);
+  await badRejected;
   await goodWrite;
   assert.deepEqual(JSON.parse(readFileSync(good, "utf-8")), { id: 2 });
   assert.deepEqual(tempLeftovers(dir), []);
