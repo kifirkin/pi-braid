@@ -333,9 +333,10 @@ func stringAttribute(_ element: AXUIElement, _ name: String) -> String? {
     return nil
 }
 
-let forbiddenAppNames: Set<String> = [
-    "loginwindow", "securityagent", "screensaverengine",
-]
+// Computed so prevalidation above its declaration line never reads uninitialised storage.
+var forbiddenAppNames: Set<String> {
+    ["loginwindow", "securityagent", "screensaverengine"]
+}
 
 func isForbiddenApp(_ app: NSRunningApplication) -> Bool {
     let name = (app.localizedName ?? "").lowercased()
@@ -445,15 +446,32 @@ func focusWindow(title: String?, appName: String?, allWindows: Bool) -> Outcome 
                     outcome.exitCode = 3
                     return outcome
                 }
-                if raiseError != .success {
-                    outcome.error = "raise_failed"
-                    outcome.exitCode = 1
+                // Some macOS windows (e.g. Calculator) return kAXErrorFailure (-25205) on
+                // AXRaise while honoring AXFocusedWindow / AXMain focus attributes.
+                let focusWinSet = AXUIElementSetAttributeValue(
+                    appElement, kAXFocusedWindowAttribute as CFString, window)
+                let mainSet = AXUIElementSetAttributeValue(
+                    window, kAXMainAttribute as CFString, kCFBooleanTrue)
+                _ = AXUIElementSetAttributeValue(
+                    window, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                if focusWinSet == .apiDisabled || mainSet == .apiDisabled {
+                    outcome.error = "accessibility_not_granted"
+                    outcome.exitCode = 3
                     return outcome
                 }
-                _ = AXUIElementSetAttributeValue(
-                    appElement, kAXFocusedWindowAttribute as CFString, window)
-                _ = AXUIElementSetAttributeValue(
-                    window, kAXMainAttribute as CFString, kCFBooleanTrue)
+                let attrOk = focusWinSet == .success || mainSet == .success
+                let method = raiseError == .success ? "ax_raise" : "ax_focus_attributes"
+                RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.08))
+                outcome.extra = [
+                    "method": method,
+                    "pid": Int(running.processIdentifier),
+                    "raiseOk": raiseError == .success,
+                ]
+                if !(running.isActive || attrOk) {
+                    outcome.error = raiseError != .success ? "raise_failed" : "activate_failed"
+                    outcome.exitCode = 1
+                }
+                return outcome
             }
         }
     }

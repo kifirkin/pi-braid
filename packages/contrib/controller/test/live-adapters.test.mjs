@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -565,6 +566,125 @@ test("live sender maps helper exit 3 and helper error codes", () => {
   const failedResult = failed({ kind: "key", params: { chord: "cmd+nope" } });
   assert.equal(failedResult.ok, false);
   assert.equal(failedResult.reason, "unknown_key_chord");
+});
+
+test("live sender surfaces helper crash signals and non-JSON stderr instead of hiding them", (t) => {
+  const safety = defaultConfig().safety;
+  const segv = createLiveSender({
+    run: () => ({ status: null, signal: "SIGSEGV", stdout: "", stderr: "" }),
+    enabled: true,
+    safety,
+  })({ kind: "click_point", params: { x: 1, y: 2 } });
+  assert.equal(segv.ok, false);
+  assert.equal(segv.refused, false);
+  assert.equal(segv.reason, "input_signal_SIGSEGV");
+  assert.equal(segv.signal, "SIGSEGV");
+
+  const abort = createLiveSender({
+    run: () => ({
+      status: -1,
+      signal: "SIGABRT",
+      stdout: "",
+      stderr: "Fatal error: precondition failed",
+    }),
+    enabled: true,
+    safety,
+  })({ kind: "click_point", params: { x: 1, y: 2 } });
+  assert.equal(abort.reason, "input_signal_SIGABRT");
+  assert.match(String(abort.error || ""), /Fatal error: precondition failed/);
+
+  const nonzero = createLiveSender({
+    run: () => ({ status: 1, stdout: "", stderr: "non-json stderr detail" }),
+    enabled: true,
+    safety,
+  })({ kind: "click_point", params: { x: 1, y: 2 } });
+  assert.equal(nonzero.reason, "input_failed_1");
+  assert.equal(nonzero.error, "non-json stderr detail");
+
+  // Default makeRunner path over a real child process that terminates itself by signal.
+  const dir = mkdtempSync(join(tmpdir(), "jev-signal-script-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = join(dir, "self-signal.sh");
+  writeFileSync(script, "#!/bin/sh\nkill -SEGV $$\n");
+  chmodSync(script, 0o755);
+  const realSpawn = createLiveSender({
+    binary: script,
+    enabled: true,
+    safety,
+  })({ kind: "click_point", params: { x: 1, y: 2 } });
+  assert.equal(realSpawn.ok, false);
+  assert.equal(realSpawn.signal, "SIGSEGV");
+  assert.equal(realSpawn.reason, "input_signal_SIGSEGV");
+});
+
+test("compiled input helper prevalidates click_element axTarget without crashing on its global deny list", (t) => {
+  if (!requireSwift(t)) return;
+  const dir = mkdtempSync(join(tmpdir(), "jev-input-prevalidate-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { binary } = ensureAdapterBinary({ tool: "input", cacheRoot: dir });
+  // Finder/Dock has a non-nil NSRunningApplication so isForbiddenApp runs.
+  // Out-of-range axPath (99999) guarantees resolution fails before any AXPress or event.
+  let targetPid = NaN;
+  for (const appName of ["Finder", "Dock"]) {
+    const pgrep = spawnSync("pgrep", ["-x", appName], { encoding: "utf8" });
+    const candidate = Number.parseInt(
+      String(pgrep.stdout).trim().split("\n")[0],
+      10,
+    );
+    if (Number.isInteger(candidate) && candidate > 1) {
+      targetPid = candidate;
+      break;
+    }
+  }
+  assert.ok(
+    Number.isInteger(targetPid) && targetPid > 1,
+    "Finder or Dock pid found",
+  );
+  const result = spawnSync(binary, [], {
+    input: JSON.stringify({
+      kind: "click_element",
+      x: 1,
+      y: 1,
+      axTarget: { pid: targetPid, axPath: "99999" },
+    }),
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.equal(
+    result.signal,
+    null,
+    `helper terminated by signal ${result.signal}: ${result.stderr}`,
+  );
+  assert.equal(
+    result.status !== 0,
+    true,
+    "must not click an out-of-range path",
+  );
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.ok, false);
+  assert.equal(typeof parsed.error, "string");
+});
+
+test("input.swift focusWindow tries focus attributes before failing on a failed AXRaise", () => {
+  const src = readFileSync(join(MODULE_DIR, "adapters", "input.swift"), "utf8");
+  const start = src.indexOf("func focusWindow(");
+  const end = src.indexOf("\nvar outcome = Outcome()", start);
+  assert.ok(start >= 0 && end > start);
+  const body = src.slice(start, end);
+  const winBranch = body.slice(body.indexOf("if let window = target"));
+  const attrSet = winBranch.indexOf("AXUIElementSetAttributeValue");
+  const raiseFail = winBranch.indexOf('"raise_failed"');
+  assert.ok(attrSet >= 0 && raiseFail >= 0);
+  assert.ok(
+    attrSet < raiseFail,
+    "focus attribute fallback must run before raise_failed is assigned",
+  );
+  assert.ok(
+    body.includes(
+      'raiseError == .success ? "ax_raise" : "ax_focus_attributes"',
+    ),
+    "reported method must distinguish AXRaise from attribute fallback",
+  );
 });
 
 test("live sender plugs into the executor as its injected sender", () => {

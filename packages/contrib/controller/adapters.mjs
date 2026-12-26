@@ -160,11 +160,20 @@ function makeRunner(
         status: -1,
         stdout: "",
         stderr: String(result.error.message ?? result.error),
+        signal: null,
         error: result.error.message,
       };
     }
+    const signal =
+      typeof result.signal === "string" && result.signal ? result.signal : null;
     return {
-      status: result.status ?? 1,
+      status:
+        result.status === null || result.status === undefined
+          ? signal
+            ? -1
+            : 1
+          : result.status,
+      signal,
       stdout: result.stdout ?? "",
       stderr: result.stderr ?? "",
     };
@@ -869,7 +878,16 @@ export function createLiveSender({
         error: String(err?.message ?? err),
       };
     }
-    const status = Number(result?.status ?? 1);
+    const signal =
+      typeof result?.signal === "string" && result.signal
+        ? result.signal
+        : null;
+    const status =
+      result?.status === null || result?.status === undefined
+        ? signal
+          ? -1
+          : 1
+        : Number(result.status);
     let parsed = null;
     const stdout = String(result?.stdout ?? "").trim();
     if (stdout) {
@@ -893,12 +911,25 @@ export function createLiveSender({
     ) {
       return { ok: false, refused: false, reason: "accessibility_not_granted" };
     }
+    const stderr = String(result?.stderr ?? "").trim();
+    if (signal) {
+      return {
+        ok: false,
+        refused: false,
+        reason: `input_signal_${signal}`,
+        signal,
+        ...(stderr ? { error: stderr.slice(0, 300) } : {}),
+      };
+    }
     const reason =
       parsed && typeof parsed.error === "string" && parsed.error
         ? parsed.error
         : status === 0
           ? "helper_refused"
           : `input_failed_${status}`;
+    if (!parsed?.error && stderr) {
+      return { ok: false, refused: false, reason, error: stderr.slice(0, 300) };
+    }
     return { ok: false, refused: false, reason };
   }
 
