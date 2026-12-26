@@ -174,28 +174,46 @@ within 5000ms", the state_change_seq is frozen, the agent stays idle. The prompt
 the input area, unfired. Confirmed repeatedly across worker and orchestrator panes, including
 an orchestrator's own receive path.
 
-As of herdr 0.9.3 (2026-10-09), `agent prompt` submission is hardened: the
-CLI sends the prompt and Enter before reporting success, and with `--wait` it
-requires observed working/blocked activity, so unrelated state changes cannot
-complete the wait (#3506, #3685). A prompt to an agent waiting at an approval
-or question dialog is rejected with `agent_blocked` instead of sending
-text+Enter (#2788). The staged-not-fire recovery below stays as-is until the
-new behavior is re-confirmed live on 0.9.3.
+On herdr 0.9.3 (re-confirmed 2026-12-26), the `agent prompt` submission hardening (#3506,
+#3685, #2788) applies only to prompts with `wait` truthy: the CLI requires observed
+working/blocked activity only with `--wait`, and an approval or question dialog rejects
+with `agent_blocked` before any text is sent. With `wait: false`, which braid's
+`dispatch-guard` forces on dispatches, `herdr_agent prompt` returned `Prompt submitted`
+success immediately while leaving the text in the target's input editor. All five
+concurrent pi workers dispatched in parallel sat unfired for about seven minutes at 0.0%
+context, with no session `.jsonl` written to disk. Pi writes the session `.jsonl` when the
+first turn starts (its filename timestamp is the process boot time), and the footer's
+`active` text is a braid extension status badge, not a turn-running indicator.
+
+`dispatch-guard`'s `tool_result` device covers fire-and-forget dispatches: after a
+`herdr_agent prompt` with `wait: false` it probes the target with `herdr agent get` at
+about 4s, 9s and 14s. A `working` state or a fresh session file write confirms the turn is
+running. If the target is still `idle` with no fresh write after the second probe, it sends
+ONE agent-level `herdr agent send-keys <target> enter` and re-probes; the verdict is
+appended to the tool result as `turn confirmed running`, `prompt was staged-unfired; sent
+one Enter...`, or a `WARNING prompt still unfired ... do NOT re-prompt` line. It never
+sends a second Enter and never re-prompts. `done`, `blocked` and `unknown` states get no
+Enter and a warning naming the state.
 
 Recovery, in order:
 
 1. Do NOT re-prompt - a re-prompt stacks a second message on top of the staged one.
-2. Read the pane (`recent-unwrapped`) - the staged text is visible in the input area.
-3. Fire it: `herdr_pane send_keys ["enter"]`.
-4. Wait again (15-20s) for working/blocked/done.
+2. Verify by instrument, not by a pane glance alone: a session `.jsonl` write (mtime
+   advancing), `node scripts/workers.mjs` (in a repo checkout
+   `node packages/core/scripts/workers.mjs`) showing no `NOT-FIRED` flag, or a
+   `herdr_agent get` reporting `working` with the session file mtime at or after the
+   prompt start.
+3. Manual recovery when the prompt is unfired: send ONE agent-level `herdr_agent` call
+   `action: "send_keys"`, `target: "<name>"`, `keys: ["enter"]`. Prefer this over raw
+   `herdr_pane send_keys`: raw pane keys can be swallowed during TUI boot and throw
+   `Expected JSON output` after landing.
+4. Confirm the session `.jsonl` mtime advancing or the workers flag clearing, not just
+   the state label. Wait again (15-20s) for working/blocked/done.
 
 The CLI's stall error names the observed status and the frozen
 state_change_seq but not the pane, and the submitted text may still be
-staged in the input area - which is why step 2 reads before step 3 fires.
-Until the tool itself verifies the transition, retries once with an
-explicit Enter, and fails hard naming the pane and state, never treat a
-prompt call's success as proof of execution; confirm with a read or a
-settled wait.
+staged in the input area - which is why a successful prompt result alone is
+never proof of execution; confirm with a session write or a settled wait.
 
 Treat this as the default follow-up after every prompt timeout, not an edge case.
 
