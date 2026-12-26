@@ -2,13 +2,21 @@
  * Scratchpad Extension - structured session memory.
  *
  * Per-loop persistent state for continuity of thought across turns.
- * Persists to disk per-project so it survives process restarts.
+ * Persists to disk per-project AND per-session so it survives compaction and
+ * process restarts without leaking one session's pad into another session
+ * sharing the same project directory.
  *
  * Types extracted to types.ts, persistence to persistence.ts.
  * Index re-exports both for backward compatibility.
  */
 
-import { getExtensionState } from "../../../lib/state/extension-state.js";
+import {
+  clearExtensionState,
+  getExtensionState,
+  getSessionIdSafe,
+} from "../../../lib/state/extension-state.js";
+import { SESSION_START } from "../../../lib/core/event-names.js";
+import { onEvent } from "../../../lib/events/event-types.js";
 
 import { Type } from "typebox";
 import type {
@@ -42,10 +50,17 @@ export { ACTION_DISPATCH } from "./handlers.js";
 
 import type { TaskScratchpad } from "./types.js";
 
-import { projectSlugFromCwd, createScratchpad, loadScratchpadFromDisk } from "./persistence.js";
+import {
+  projectSlugFromCwd,
+  createScratchpad,
+  loadScratchpadFromDisk,
+  normalizeSessionId,
+} from "./persistence.js";
 
 interface ScratchpadCache {
   pad: TaskScratchpad | null;
+  /** Session the cached pad belongs to; a mismatch invalidates the cache. */
+  sessionId?: string;
 }
 
 /**
@@ -67,24 +82,45 @@ function resolveProjectSlug(cwd?: string): string {
   return cwd ? projectSlugFromCwd(cwd) : "default";
 }
 
+/**
+ * Session id for bindings. "?" (stale ctx / no sessionManager) normalizes to
+ * undefined, which keeps the legacy project-level path for contexts that have
+ * no session identity at all.
+ */
+function resolveSessionId(ctx: ExtensionContext): string | undefined {
+  return normalizeSessionId(getSessionIdSafe(ctx));
+}
+
 async function getOrCreateScratchpad(
   ctx: ExtensionContext,
   goal?: string,
 ): Promise<TaskScratchpad | null> {
   const cwd = (ctx as { cwd?: string }).cwd ?? "";
   const slug = resolveProjectSlug(cwd);
+  const sessionId = resolveSessionId(ctx);
 
   const cache = getCache(ctx);
-  if (cache.pad) return cache.pad;
+  // A cached pad from another session (or from before a session switch) must
+  // never be reused: the bucket can outlive the ctx key it was created under.
+  if (cache.pad) {
+    if (cache.sessionId === sessionId && sessionId !== undefined) {
+      return cache.pad;
+    }
+    if (cache.sessionId === undefined && sessionId === undefined) {
+      return cache.pad;
+    }
+    cache.pad = null;
+  }
+  cache.sessionId = sessionId;
 
-  const saved = await loadScratchpadFromDisk(slug);
+  const saved = await loadScratchpadFromDisk(slug, sessionId);
   if (saved) {
     cache.pad = saved;
     return saved;
   }
 
   if (!goal) goal = "Untitled";
-  const pad = createScratchpad(goal, slug);
+  const pad = createScratchpad(goal, slug, sessionId);
   cache.pad = pad;
   return pad;
 }
@@ -237,4 +273,12 @@ function createScratchpadTool(): ToolDefinition<any, any, any> {
 
 export default function scratchpadExtension(pi: ExtensionAPI): void {
   pi.registerTool(createScratchpadTool());
+
+  // Session switches (startup, new, resume, fork, reload) all emit
+  // session_start. Drop the cached pad so a bucket that happened to be keyed
+  // under the previous session key (the extension-state stale-ctx fallback)
+  // is never handed to the incoming session.
+  onEvent(pi, SESSION_START, (_event: unknown, ctx: ExtensionContext) => {
+    clearExtensionState(ctx, "scratchpad-cache");
+  });
 }

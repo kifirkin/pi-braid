@@ -280,26 +280,40 @@ export function resolveCategory(raw: string): LearningCategory | null {
  * same.
  */
 
-let _pendingPad: TaskScratchpad | null = null;
+/**
+ * Pending pads keyed by owning pad (project slug + session id), not a single
+ * slot: a debounce that coalesced two sessions' pads into one pending write
+ * would silently drop the first session's mutation. Each pad carries its own
+ * project and session binding, so flushing writes each to its own log.
+ */
+const _pendingPads = new Map<string, TaskScratchpad>();
 let _flushTimer: ReturnType<typeof setTimeout> | null = null;
 let _lastError: string | null = null;
 
+function pendingKey(pad: TaskScratchpad): string {
+  return `${pad.projectSlug}\u0000${pad.sessionId ?? ""}`;
+}
+
 /**
- * Flush the pending pad to disk. Called by the debounce timer and by
- * flushPendingScratchpadWrites(). Captures the latest pad state.
+ * Flush every pending pad to disk. Called by the debounce timer and by
+ * flushPendingScratchpadWrites(). Writes the latest state for each pad.
  */
 async function doFlush(): Promise<void> {
   _flushTimer = null;
-  const pad = _pendingPad;
-  _pendingPad = null;
-  if (!pad) return;
-  try {
-    await saveScratchpadToDisk(pad);
-    _lastError = null;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    _lastError = `Disk write failed: ${msg}. Your changes are in memory only and will be lost on restart.`;
+  const pads = [..._pendingPads.values()];
+  _pendingPads.clear();
+  if (pads.length === 0) return;
+  let firstError: string | null = null;
+  for (const pad of pads) {
+    try {
+      await saveScratchpadToDisk(pad);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // One pad's success must not silence another pad's failed write.
+      firstError ??= `Disk write failed: ${msg}. Your changes are in memory only and will be lost on restart.`;
+    }
   }
+  _lastError = firstError;
 }
 
 /**
@@ -314,7 +328,7 @@ async function doFlush(): Promise<void> {
  */
 export async function mutateAndSave(scratchpad: TaskScratchpad): Promise<string | null> {
   scratchpad.updatedAt = Date.now();
-  _pendingPad = scratchpad;
+  _pendingPads.set(pendingKey(scratchpad), scratchpad);
 
   if (!_flushTimer) {
     _flushTimer = setTimeout(doFlush, 0);

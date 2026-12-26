@@ -54,7 +54,13 @@ import { sendEnforcementWhisper } from "../whisper.js";
 import { getState } from "../state.js";
 import { enforcementSignals, SIGNAL_KEYS } from "../signals.js";
 import { createLogger } from "../../../lib/core/logger.js";
-import { readScratchpadState, getExtensionState } from "../../../lib/state/extension-state.js";
+import {
+  readScratchpadState,
+  readExtensionState,
+  getExtensionState,
+  getSessionIdSafe,
+} from "../../../lib/state/extension-state.js";
+import { normalizeSessionId } from "../../memory/scratchpad/persistence.js";
 import * as timerMod from "../../scheduling/timer/index.js";
 
 const log = createLogger("enforcement:session-compact");
@@ -177,6 +183,25 @@ export function registerSessionCompactHandler(pi: ExtensionAPI): void {
       setTimeout(() => {
         void (async () => {
           try {
+            // Defense in depth: the cached pad must belong to THIS session
+            // before its learnings are announced as unpersisted. A pad with
+            // no session binding, or one bound to another session, has
+            // unknown provenance and is skipped: the agent is never told to
+            // persist learnings this session did not create.
+            const cache = readExtensionState<{
+              pad?: { sessionId?: string } | null;
+              sessionId?: string;
+            }>(ctx, "scratchpad-cache");
+            const currentSessionId = normalizeSessionId(getSessionIdSafe(ctx));
+            const boundSessionId =
+              normalizeSessionId(cache?.pad?.sessionId) ?? normalizeSessionId(cache?.sessionId);
+            if (!currentSessionId || boundSessionId !== currentSessionId) {
+              log.debug(
+                "session_compact: skipping unpersisted-learnings whisper, scratchpad is not bound to this session",
+              );
+              return;
+            }
+
             const scratchpad = readScratchpadState(ctx);
             const learnings = scratchpad?.key_learnings ?? [];
             const unpersisted = learnings.filter((l: any) => !l.persisted);
