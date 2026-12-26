@@ -4,6 +4,7 @@
   "description": "Talk to your pi coding agent from Telegram: send text or voice, get the answer back, and tap a button to decide.",
   "type": "module",
   "files": [
+    "dist/",
     "src/",
     "docs/",
     "README.md",
@@ -24,13 +25,15 @@
   ],
   "pi": {
     "extensions": [
-      "./src/index.ts"
+      "./dist/index.js"
     ]
   },
   "scripts": {
     "prepublishOnly": "npm run typecheck",
     "typecheck": "tsc --noEmit",
+    "prebuild": "npm run clean",
     "build": "tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist",
     "test": "node test/run-tests.mjs",
     "check:doc-index": "node ../../packages/core/scripts/check-doc-index.mjs",
     "publish:local": "node ../../packages/core/scripts/publish-local.mjs telegram",
