@@ -39,7 +39,7 @@
   "homepage": "https://kifirkin.github.io",
   "pi": {
     "extensions": [
-      "./src/index.ts"
+      "./dist/index.js"
     ],
     "skills": [
       "./skills"

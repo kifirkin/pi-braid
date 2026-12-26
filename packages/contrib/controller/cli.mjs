@@ -1131,12 +1131,21 @@ export async function runDecide(
   }
 }
 
+function parsePidArg(value, context) {
+  const number = Number(value);
+  if (!Number.isInteger(number) || number <= 1) {
+    throw new Error(`${context}: --pid must be an integer > 1`);
+  }
+  return number;
+}
+
 function parsePerceiveArgs(argv) {
   const options = {
     image: null,
     images: [],
     batch: [],
     app: "",
+    pid: null,
     windowTitle: "",
     ax: null,
     fast: false,
@@ -1167,6 +1176,9 @@ function parsePerceiveArgs(argv) {
     } else if (arg === "--app") {
       options.app = takeValue(argv, i, arg);
       i++;
+    } else if (arg === "--pid") {
+      options.pid = parsePidArg(takeValue(argv, i, arg), "perceive");
+      i++;
     } else if (arg === "--title") {
       options.windowTitle = takeValue(argv, i, arg);
       i++;
@@ -1189,7 +1201,7 @@ function parsePerceiveArgs(argv) {
   }
   if (!options.images.length && !options.batch.length && !options.live) {
     throw new Error(
-      "usage: cli.mjs perceive --image <png> [--image <png> ...] | --batch <png,png,...> [--persistent] [--app X] [--title Y] [--ax fixture.json] [--fast]",
+      "usage: cli.mjs perceive --image <png> [--image <png> ...] | --batch <png,png,...> [--persistent] [--app X] [--pid N] [--title Y] [--ax fixture.json] [--fast]",
     );
   }
   options.image = options.images[0] ?? options.batch[0] ?? null;
@@ -1310,6 +1322,7 @@ export function runPerceive(
           ocr: runOcr,
           ocrRunner: runner,
           app: options.app,
+          pid: options.pid,
           windowTitle: options.windowTitle,
           ocrFallbackBelow: config.live.ocrFallbackBelow,
           caps: config.caps,
@@ -1328,6 +1341,7 @@ export function runPerceive(
       ax: axAdapter,
       ocr: runOcr,
       app: options.app,
+      pid: options.pid,
       windowTitle: options.windowTitle,
       ocrFallbackBelow: config.live.ocrFallbackBelow,
       caps: config.caps,
@@ -1397,6 +1411,8 @@ function parseLiveArgs(argv) {
     maxEdge: null,
     jpegQuality: null,
     action: null,
+    app: null,
+    pid: null,
     enable: false,
     json: false,
   };
@@ -1416,6 +1432,12 @@ function parseLiveArgs(argv) {
       i++;
     } else if (arg === "--action") {
       options.action = takeValue(rest, i, arg);
+      i++;
+    } else if (arg === "--app") {
+      options.app = takeValue(rest, i, arg);
+      i++;
+    } else if (arg === "--pid") {
+      options.pid = parsePidArg(takeValue(rest, i, arg), "live");
       i++;
     } else if (arg === "--enable") {
       options.enable = true;
@@ -1542,7 +1564,10 @@ export function runLive(
         log(JSON.stringify(refusal, null, 2));
         return refusal;
       }
-      const result = axAdapter.dump();
+      const result = axAdapter.dump({
+        app: options.app ?? undefined,
+        pid: options.pid ?? undefined,
+      });
       log(JSON.stringify(result, null, 2));
       return result;
     }
@@ -1684,6 +1709,8 @@ function parseRunArgs(argv) {
     goal: null,
     trace: null,
     runsDir: null,
+    app: "",
+    pid: null,
     live: false,
     enable: false,
     persistent: false,
@@ -1707,6 +1734,12 @@ function parseRunArgs(argv) {
       i++;
     } else if (arg === "--text") {
       options.text = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--app") {
+      options.app = takeValue(argv, i, arg);
+      i++;
+    } else if (arg === "--pid") {
+      options.pid = parsePidArg(takeValue(argv, i, arg), "run");
       i++;
     } else if (arg === "--max-steps") {
       const value = Number(takeValue(argv, i, arg));
@@ -1996,6 +2029,8 @@ async function runLiveLoop(options, config, deps) {
         ax: axAdapter,
         ocr: typeof deps.runOcr === "function" ? deps.runOcr : undefined,
         ocrRunner: persistentRunner ?? undefined,
+        app: options.app ?? "",
+        pid: options.pid ?? null,
         ocrFallbackBelow: config.live.ocrFallbackBelow,
         caps: config.caps,
         languages: config.ocr.languages,

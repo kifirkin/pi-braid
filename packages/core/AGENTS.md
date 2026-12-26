@@ -11,13 +11,13 @@
 
 Five in-repo workspaces under `packages/` (monorepo migration):
 
-| Workspace            | Package            | Purpose                                                                                                                                                                                                           |
-| -------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/core`      | pi-braid           | Main extension host: 25+ extensions, orchestration, enforcement, memory, cognitive, heartbeat, scheduling. The orchestrator. Declares `pi.extensions` (`./src/index.ts`) and `pi.skills` (`./skills`).            |
-| `packages/skills`    | pi-braid-skills    | Skill pack (one SKILL.md per skill, plus shared content in `skills/_shared/`). Content-only: no code, no deps. Carries the on-demand set for per-project loading; the core set ships with `packages/core/skills`. |
-| `packages/providers` | pi-braid-providers | Provider extensions for pi (model providers, authentication, routing). Declares `pi.extensions`.                                                                                                                  |
-| `packages/contrib`   | pi-braid-contrib   | Community/experimental extensions (browser, codebase, diff, observatory, path-security, repl, …). Code-only; declares `pi.extensions`, no `pi.skills`.                                                            |
-| `packages/telegram`  | @pi-braid/telegram | Bidirectional Telegram channel (outbound tool + inbound pull/poller). Declares `pi.extensions`.                                                                                                                   |
+| Workspace            | Package            | Purpose                                                                                                                                                                                                                              |
+| -------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `packages/core`      | pi-braid           | Main extension host: 25+ extensions, orchestration, enforcement, memory, cognitive, heartbeat, scheduling. The orchestrator. Declares `pi.extensions` (`./dist/index.js`, compiled by `npm run build`) and `pi.skills` (`./skills`). |
+| `packages/skills`    | pi-braid-skills    | Skill pack (one SKILL.md per skill, plus shared content in `skills/_shared/`). Content-only: no code, no deps. Carries the on-demand set for per-project loading; the core set ships with `packages/core/skills`.                    |
+| `packages/providers` | pi-braid-providers | Provider extensions for pi (model providers, authentication, routing). Declares `pi.extensions`.                                                                                                                                     |
+| `packages/contrib`   | pi-braid-contrib   | Community/experimental extensions (browser, codebase, diff, observatory, path-security, repl, …). Code-only; declares `pi.extensions`, no `pi.skills`.                                                                               |
+| `packages/telegram`  | pi-braid-telegram  | Bidirectional Telegram channel (outbound tool + inbound pull/poller). Declares `pi.extensions` (`./dist/index.js`, compiled by `npm run build`).                                                                                     |
 
 `pi-braid-evaluation` (benchmarks and results) is a separate, non-public project: it is not part of this repository and nothing here should point at its location.
 

@@ -21,6 +21,36 @@ export const DEFAULT_CAPS = {
 
 export const DEFAULT_LANGUAGES = ["ru-RU", "en-US"];
 
+export const AX_PATH_PATTERN = /^\d+(\.\d+){0,31}$/;
+export const AX_PATH_MAX_LENGTH = 120;
+
+/** True when an AX child-index path is syntactically usable by input.swift. */
+export function isValidAxPath(value) {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= AX_PATH_MAX_LENGTH &&
+    AX_PATH_PATTERN.test(value)
+  );
+}
+
+/** Normalize an AX window rectangle from [x, y, w, h] or { x, y, w, h }. */
+export function normalizeWindowBounds(raw) {
+  if (!raw) return null;
+  let values;
+  if (Array.isArray(raw) && raw.length === 4) {
+    values = raw.map(Number);
+  } else if (typeof raw === "object") {
+    values = [raw.x, raw.y, raw.w, raw.h].map(Number);
+  } else {
+    return null;
+  }
+  if (!values.every(Number.isFinite)) return null;
+  const [x, y, w, h] = values;
+  if (w <= 0 || h <= 0) return null;
+  return { x, y, w, h };
+}
+
 // An OCR line counts as a duplicate of an AX node when the normalized labels
 // match and the boxes cover at least this fraction of the smaller box.
 export const DUPLICATE_OVERLAP_RATIO = 0.25;
@@ -142,6 +172,10 @@ export function buildState({
   screenshot = null,
   status = null,
   caps = {},
+  targetPid = null,
+  frontmostPid = null,
+  windowBounds = null,
+  elementRefs = null,
 } = {}) {
   if (!Array.isArray(axNodes)) {
     throw new Error("perception: axNodes must be an array");
@@ -150,6 +184,22 @@ export function buildState({
     throw new Error("perception: ocrLines must be an array");
   }
   const limit = { ...DEFAULT_CAPS, ...caps };
+  const pidOf = (value) => {
+    const number = Number(value);
+    return Number.isInteger(number) && number > 1 ? number : null;
+  };
+  const resolvedTargetPid = pidOf(targetPid);
+  const resolvedFrontmostPid = pidOf(frontmostPid);
+  const bounds = normalizeWindowBounds(windowBounds);
+  // A targeted dump of a non-frontmost app brings AX boxes in global points
+  // while the capture still shows whatever is on screen. OCR lines outside
+  // that app's window are therefore another window's text, not its controls.
+  const scoped =
+    resolvedTargetPid !== null &&
+    resolvedFrontmostPid !== null &&
+    resolvedTargetPid !== resolvedFrontmostPid;
+  const refsTarget =
+    elementRefs && typeof elementRefs === "object" ? elementRefs : null;
 
   const axRecords = axNodes.map((node, index) => {
     if (!node || typeof node !== "object") {
@@ -169,6 +219,10 @@ export function buildState({
       record.value = oneLine(node.value, limit.maxValueChars);
     }
     if (node.dangerous === true) record.dangerous = true;
+    if (isValidAxPath(node.axPath)) record.axPath = node.axPath;
+    if (typeof node.pressable === "boolean") record.pressable = node.pressable;
+    const nodePid = pidOf(node.pid);
+    if (nodePid !== null) record.pid = nodePid;
     return record;
   });
 
@@ -180,6 +234,16 @@ export function buildState({
     const label = oneLine(line.text ?? "", limit.maxLabelChars);
     if (!label) continue;
     const bbox = ocrBoxToPixels(line.bbox, width, height);
+    if (scoped && bounds) {
+      const [bx, by, bw, bh] = bbox;
+      const tolerance = 2;
+      const inside =
+        bx >= bounds.x - tolerance &&
+        by >= bounds.y - tolerance &&
+        bx + bw <= bounds.x + bounds.w + tolerance &&
+        by + bh <= bounds.y + bounds.h + tolerance;
+      if (!inside) continue;
+    }
     const key = normalizeLabel(label);
     const duplicate = axRecords.some(
       (record) =>
@@ -234,6 +298,7 @@ export function buildState({
     elements_total: elementsTotal,
     truncated,
   };
+  if (resolvedTargetPid !== null) state.target_pid = resolvedTargetPid;
   if (typeof status === "string" && status.trim()) {
     state.status = oneLine(status, 200);
   }
@@ -257,6 +322,32 @@ export function buildState({
         height: Math.round(screenHeight),
       };
     }
+  }
+  // AX identity stays off state.elements (prompt cost) and lives beside the
+  // clickable bbox: id -> { pid, axPath, role, label, bbox, pressable }.
+  const refs = {};
+  kept.forEach((record, i) => {
+    if (record.kind !== "ax" || !record.axPath) return;
+    const id = `e${i + 1}`;
+    refs[id] = {
+      pid: resolvedTargetPid ?? record.pid ?? null,
+      axPath: record.axPath,
+      role: record.role,
+      label: record.label,
+      bbox: [...record.bbox],
+      pressable: record.pressable === true,
+    };
+  });
+  if (refsTarget && Object.keys(refs).length > 0) {
+    Object.assign(refsTarget, refs);
+  }
+  if (Object.keys(refs).length > 0) {
+    Object.defineProperty(state, "elementRefs", {
+      value: refs,
+      enumerable: false,
+      configurable: true,
+      writable: false,
+    });
   }
   return state;
 }
@@ -659,6 +750,10 @@ export function perceive({
   fast = false,
   languages = DEFAULT_LANGUAGES,
   caps = {},
+  targetPid = null,
+  frontmostPid = null,
+  windowBounds = null,
+  elementRefs = null,
   runOcr: injectedRunOcr = null,
   binary = null,
   sourcePath = OCR_SWIFT_PATH,
@@ -691,6 +786,10 @@ export function perceive({
     screenshot,
     status,
     caps,
+    targetPid,
+    frontmostPid,
+    windowBounds,
+    elementRefs,
   });
   const buildMs = performance.now() - buildStarted;
   const totalMs = performance.now() - started;

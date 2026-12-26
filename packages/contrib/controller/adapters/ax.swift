@@ -4,7 +4,7 @@
 //
 // Usage:
 //   ax --status
-//   ax [--max-depth 8] [--max-nodes 200] [--timeout-ms 2000]
+//   ax [--max-depth 8] [--max-nodes 200] [--timeout-ms 2000] [--pid N | --app NAME]
 import Foundation
 import AppKit
 import ApplicationServices
@@ -14,6 +14,8 @@ struct AxOptions {
     var maxDepth = 8
     var maxNodes = 200
     var timeoutMs = 2000
+    var pid: Int? = nil
+    var app: String? = nil
 }
 
 func emit(_ object: [String: Any]) {
@@ -57,8 +59,26 @@ func parseOptions(_ args: [String]) -> AxOptions {
             }
             i += 1
             options.timeoutMs = value
+        case "--pid":
+            guard i + 1 < args.count, let raw = Int(args[i + 1]), raw > 1 else {
+                fail("invalid_arg", detail: "--pid needs an integer > 1")
+            }
+            i += 1
+            options.pid = raw
+        case "--app":
+            guard i + 1 < args.count else {
+                fail("invalid_arg", detail: "--app needs a non-empty name")
+            }
+            let name = args[i + 1].trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else {
+                fail("invalid_arg", detail: "--app needs a non-empty name")
+            }
+            i += 1
+            options.app = name
         case "--help", "-h":
-            print("usage: ax --status | ax [--max-depth N] [--max-nodes N] [--timeout-ms N]")
+            print(
+                "usage: ax --status | ax [--max-depth N] [--max-nodes N] [--timeout-ms N] [--pid N | --app NAME]"
+            )
             exit(0)
         default:
             fail("usage", detail: "unknown argument \(arg)")
@@ -73,6 +93,9 @@ func parseOptions(_ args: [String]) -> AxOptions {
     }
     if options.timeoutMs < 1 {
         fail("usage", detail: "--timeout-ms must be >= 1")
+    }
+    if options.pid != nil && options.app != nil {
+        fail("usage", detail: "--pid and --app are mutually exclusive")
     }
     return options
 }
@@ -174,6 +197,13 @@ func normalizeRole(_ raw: String) -> String {
     return raw.isEmpty ? "unknown" : raw.lowercased()
 }
 
+func pressable(_ element: AXUIElement) -> Bool {
+    var names: CFArray?
+    let error = AXUIElementCopyActionNames(element, &names)
+    guard error == .success, let list = names as? [String] else { return false }
+    return list.contains(kAXPressAction as String)
+}
+
 final class AxCollector {
     let maxDepth: Int
     let maxNodes: Int
@@ -191,7 +221,10 @@ final class AxCollector {
         nodes.count >= maxNodes || DispatchTime.now().uptimeNanoseconds >= deadlineNs
     }
 
-    func visit(_ element: AXUIElement, depth: Int) {
+    // `axPath` is the raw unfiltered child-index path from the application
+    // root so input.swift resolves the exact same element later. The root
+    // itself carries no path; its children start at index 0.
+    func visit(_ element: AXUIElement, depth: Int, axPath: String?) {
         if stopped { return }
         let role = normalizeRole(stringAttribute(element, kAXRoleAttribute as String) ?? "")
         var label = stringAttribute(element, kAXTitleAttribute as String) ?? ""
@@ -209,25 +242,111 @@ final class AxCollector {
                 round2(frame.size.width),
                 round2(frame.size.height),
             ]
-            nodes.append([
+            var record: [String: Any] = [
                 "role": role,
                 "label": label,
                 "value": value,
                 "bbox": bbox,
                 "focused": focused,
                 "enabled": enabled,
-            ])
+                "pressable": pressable(element),
+            ]
+            if let path = axPath { record["axPath"] = path }
+            nodes.append(record)
         }
         if stopped || depth >= maxDepth { return }
         if let childrenRaw = copyAttribute(element, kAXChildrenAttribute as String),
             let children = childrenRaw as? [AXUIElement]
         {
-            for child in children {
+            for (index, child) in children.enumerated() {
                 if stopped { break }
-                visit(child, depth: depth + 1)
+                let childPath: String
+                if let path = axPath {
+                    childPath = "\(path).\(index)"
+                } else {
+                    childPath = String(index)
+                }
+                if childPath.split(separator: ".").count > 32 { continue }
+                visit(child, depth: depth + 1, axPath: childPath)
             }
         }
     }
+}
+
+let forbiddenAppNames: Set<String> = [
+    "loginwindow", "securityagent", "screensaverengine",
+]
+
+func isForbiddenApp(_ app: NSRunningApplication) -> Bool {
+    let name = (app.localizedName ?? "").lowercased()
+    let bundle = (app.bundleIdentifier ?? "").lowercased()
+    if forbiddenAppNames.contains(name) { return true }
+    if bundle == "com.apple.loginwindow" || bundle == "com.apple.securityagent" { return true }
+    if bundle.contains("screensaver") && (bundle.contains("engine") || bundle.contains("screensaverengine"))
+    { return true }
+    return bundle.contains("screensaverengine")
+}
+
+func preferredApp(_ candidates: [NSRunningApplication]) -> NSRunningApplication? {
+    let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    let regular = candidates.filter { $0.activationPolicy == .regular }
+    let pool = regular.isEmpty ? candidates : regular
+    if let frontPid = frontPid, let active = pool.first(where: { $0.processIdentifier == frontPid })
+    {
+        return active
+    }
+    return pool.first
+}
+
+func resolveTargetApp(pid: Int?, appName: String?) -> NSRunningApplication {
+    if let pid = pid {
+        guard let app = NSRunningApplication(processIdentifier: pid_t(pid)) else {
+            fail("app_not_found", detail: "no running application with pid \(pid)", exitCode: 1)
+        }
+        if isForbiddenApp(app) {
+            fail("app_not_allowed", detail: "target application is not allowed", exitCode: 2)
+        }
+        return app
+    }
+    let raw = (appName ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+    if forbiddenAppNames.contains(raw) || raw.contains("screensaverengine")
+        || raw == "com.apple.loginwindow" || raw == "com.apple.securityagent"
+    {
+        fail("app_not_allowed", detail: "target application is not allowed", exitCode: 2)
+    }
+    let running = NSWorkspace.shared.runningApplications
+    let exact = running.filter {
+        let name = ($0.localizedName ?? "").lowercased()
+        let bundle = ($0.bundleIdentifier ?? "").lowercased()
+        return name == raw || bundle == raw
+    }
+    let matches =
+        !exact.isEmpty
+        ? exact
+        : running.filter {
+            let name = ($0.localizedName ?? "").lowercased()
+            let bundle = ($0.bundleIdentifier ?? "").lowercased()
+            return (!name.isEmpty && name.contains(raw)) || (!bundle.isEmpty && bundle.contains(raw))
+        }
+    guard let app = preferredApp(matches) else {
+        fail("app_not_found", detail: "no running application matches \(raw)", exitCode: 1)
+    }
+    if isForbiddenApp(app) {
+        fail("app_not_allowed", detail: "target application is not allowed", exitCode: 2)
+    }
+    return app
+}
+
+func targetWindowElement(_ appElement: AXUIElement) -> AXUIElement? {
+    if let focusedRaw = copyAttribute(appElement, kAXFocusedWindowAttribute as String) {
+        return asElement(focusedRaw)
+    }
+    if let windowsRaw = copyAttribute(appElement, kAXWindowsAttribute as String),
+        let windows = windowsRaw as? [AXUIElement], let first = windows.first
+    {
+        return first
+    }
+    return nil
 }
 
 func windowTitleOf(_ appElement: AXUIElement) -> String {
@@ -254,30 +373,56 @@ if options.status {
     exit(0)
 }
 
-if !AXIsProcessTrusted() {
-    fail("accessibility_not_granted", exitCode: 3)
+let explicitTarget = options.pid != nil || options.app != nil
+let targetApp: NSRunningApplication
+if explicitTarget {
+    // Resolve the named target before the permission preflight so an unknown
+    // or lock-screen target fails as such instead of leaking a grant error.
+    targetApp = resolveTargetApp(pid: options.pid, appName: options.app)
+    if !AXIsProcessTrusted() {
+        fail("accessibility_not_granted", exitCode: 3)
+    }
+} else {
+    if !AXIsProcessTrusted() {
+        fail("accessibility_not_granted", exitCode: 3)
+    }
+    guard let frontApp = NSWorkspace.shared.frontmostApplication else {
+        fail("no_frontmost_app", exitCode: 1)
+    }
+    targetApp = frontApp
 }
-
-guard let frontApp = NSWorkspace.shared.frontmostApplication else {
-    fail("no_frontmost_app", exitCode: 1)
-}
-let appElement = AXUIElementCreateApplication(frontApp.processIdentifier)
-let appName = frontApp.localizedName ?? ""
+let appElement = AXUIElementCreateApplication(targetApp.processIdentifier)
+let appName = targetApp.localizedName ?? ""
 let windowTitle = windowTitleOf(appElement)
+var windowBounds: [Double]? = nil
+if let window = targetWindowElement(appElement), let frame = frameOf(window) {
+    windowBounds = [
+        round2(frame.origin.x),
+        round2(frame.origin.y),
+        round2(frame.size.width),
+        round2(frame.size.height),
+    ]
+}
 
 let collector = AxCollector(
     maxDepth: options.maxDepth, maxNodes: options.maxNodes,
     timeoutMs: options.timeoutMs)
-collector.visit(appElement, depth: 0)
+collector.visit(appElement, depth: 0, axPath: nil)
 
 let screen = NSScreen.main ?? NSScreen.screens.first
 let width = Int((screen?.frame.width ?? 0).rounded())
 let height = Int((screen?.frame.height ?? 0).rounded())
 
-emit([
+var output: [String: Any] = [
     "app": appName,
+    "pid": Int(targetApp.processIdentifier),
     "windowTitle": windowTitle,
     "width": width,
     "height": height,
     "nodes": collector.nodes,
-])
+]
+if let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier {
+    output["frontmostPid"] = Int(frontPid)
+}
+if let bounds = windowBounds { output["windowBounds"] = bounds }
+emit(output)

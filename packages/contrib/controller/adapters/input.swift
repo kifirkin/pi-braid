@@ -26,12 +26,14 @@ func elapsedMs(_ startedNs: UInt64) -> Double {
 }
 
 func finish(
-    kind: String, startedNs: UInt64, error: String? = nil, exitCode: Int32 = 0
+    kind: String, startedNs: UInt64, error: String? = nil, exitCode: Int32 = 0,
+    extra: [String: Any] = [:]
 ) -> Never {
     var object: [String: Any] = [
         "ok": error == nil, "kind": kind, "ms": elapsedMs(startedNs),
     ]
     if let error = error { object["error"] = error }
+    for (key, value) in extra { object[key] = value }
     emit(object)
     exit(exitCode)
 }
@@ -39,6 +41,7 @@ func finish(
 struct Outcome {
     var error: String? = nil
     var exitCode: Int32 = 0
+    var extra: [String: Any] = [:]
 }
 
 struct InputOptions {
@@ -82,12 +85,6 @@ if options.status {
     exit(0)
 }
 
-// Gate before reading stdin: no event of any kind leaves without both grants.
-if !AXIsProcessTrusted() || !CGPreflightPostEventAccess() {
-    emit(["error": "accessibility_not_granted"])
-    exit(3)
-}
-
 let startedNs = DispatchTime.now().uptimeNanoseconds
 
 let text: String
@@ -112,6 +109,40 @@ else {
 let kind = (request["kind"] as? String) ?? (request["action"] as? String) ?? ""
 if kind.isEmpty {
     finish(kind: "", startedNs: startedNs, error: "invalid_request", exitCode: 2)
+}
+
+var prevalidatedAxTarget: AxTarget? = nil
+if kind == "click_element", let rawTarget = request["axTarget"] {
+    guard let dict = rawTarget as? [String: Any] else {
+        finish(kind: kind, startedNs: startedNs, error: "invalid_ax_target", exitCode: 2)
+    }
+    guard let pidNumber = number(dict["pid"]), pidNumber.isFinite,
+        pidNumber.rounded() == pidNumber, pidNumber > 1,
+        pidNumber <= Double(Int32.max)
+    else {
+        finish(kind: kind, startedNs: startedNs, error: "invalid_ax_target", exitCode: 2)
+    }
+    guard let path = dict["axPath"] as? String, let segments = parseAxPath(path) else {
+        finish(kind: kind, startedNs: startedNs, error: "invalid_ax_target", exitCode: 2)
+    }
+    let fallback =
+        (dict["allowCoordinateFallback"] as? Bool)
+        ?? (request["allowCoordinateFallback"] as? Bool) ?? false
+    let target = AxTarget(
+        pid: pid_t(Int32(pidNumber)), segments: segments, axPath: path,
+        allowCoordinateFallback: fallback)
+    let resolved = resolveAxTargetApp(target.pid)
+    guard resolved.0 != nil else {
+        let reason = resolved.1 ?? "ax_target_not_found"
+        finish(kind: kind, startedNs: startedNs, error: reason, exitCode: 2)
+    }
+    prevalidatedAxTarget = target
+}
+
+// Gate before any AX call or event: no event of any kind leaves without both grants.
+if !AXIsProcessTrusted() || !CGPreflightPostEventAccess() {
+    emit(["error": "accessibility_not_granted"])
+    exit(3)
 }
 
 func number(_ value: Any?) -> Double? {
@@ -302,6 +333,63 @@ func stringAttribute(_ element: AXUIElement, _ name: String) -> String? {
     return nil
 }
 
+let forbiddenAppNames: Set<String> = [
+    "loginwindow", "securityagent", "screensaverengine",
+]
+
+func isForbiddenApp(_ app: NSRunningApplication) -> Bool {
+    let name = (app.localizedName ?? "").lowercased()
+    let bundle = (app.bundleIdentifier ?? "").lowercased()
+    if forbiddenAppNames.contains(name) { return true }
+    if bundle == "com.apple.loginwindow" || bundle == "com.apple.securityagent" { return true }
+    if bundle.contains("screensaver") && (bundle.contains("engine") || bundle.contains("screensaverengine"))
+    { return true }
+    return bundle.contains("screensaverengine")
+}
+
+func parseAxPath(_ raw: String) -> [Int]? {
+    if raw.isEmpty || raw.count > 120 { return nil }
+    let digits = CharacterSet(charactersIn: "0123456789")
+    let parts = raw.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+    if parts.isEmpty || parts.count > 32 { return nil }
+    var segments: [Int] = []
+    for part in parts {
+        if part.isEmpty { return nil }
+        if part.rangeOfCharacter(from: digits.inverted) != nil { return nil }
+        guard let value = Int(part), value >= 0, value <= 1_000_000 else { return nil }
+        segments.append(value)
+    }
+    return segments
+}
+
+struct AxTarget {
+    var pid: pid_t
+    var segments: [Int]
+    var axPath: String
+    var allowCoordinateFallback: Bool
+}
+
+func resolveAxTargetApp(_ pid: pid_t) -> (NSRunningApplication?, String?) {
+    guard let app = NSRunningApplication(processIdentifier: pid) else {
+        return (nil, "ax_target_not_found")
+    }
+    if isForbiddenApp(app) { return (nil, "app_not_allowed") }
+    if app.activationPolicy != .regular { return (nil, "app_not_allowed") }
+    return (app, nil)
+}
+
+func resolveAxElement(pid: pid_t, segments: [Int]) -> (AXUIElement?, String?) {
+    var current = AXUIElementCreateApplication(pid)
+    for segment in segments {
+        guard let childrenRaw = copyAttribute(current, kAXChildrenAttribute as String),
+            let children = childrenRaw as? [AXUIElement]
+        else { return (nil, "ax_stale_element") }
+        if segment < 0 || segment >= children.count { return (nil, "ax_stale_element") }
+        current = children[segment]
+    }
+    return (current, nil)
+}
+
 func findRunningApp(name: String?) -> NSRunningApplication? {
     guard let raw = name?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else {
         return NSWorkspace.shared.frontmostApplication
@@ -320,14 +408,14 @@ func findRunningApp(name: String?) -> NSRunningApplication? {
     return nil
 }
 
-func focusWindow(title: String?, appName: String?) -> Outcome {
+func focusWindow(title: String?, appName: String?, allWindows: Bool) -> Outcome {
     var outcome = Outcome()
     guard let running = findRunningApp(name: appName) else {
         outcome.error = "app_not_found"
         outcome.exitCode = 2
         return outcome
     }
-    let activated = running.activate(options: [.activateAllWindows])
+    let activated = running.activate(options: allWindows ? [.activateAllWindows] : [])
     let appElement = AXUIElementCreateApplication(running.processIdentifier)
     if let windowsRaw = copyAttribute(appElement, kAXWindowsAttribute as String) {
         if let windows = windowsRaw as? [AXUIElement], !windows.isEmpty {
@@ -408,13 +496,61 @@ case "click_element":
         x.isFinite, y.isFinite
     {
         point = CGPoint(x: x, y: y)
-    } else {
+    } else if prevalidatedAxTarget == nil {
         outcome.error = "bbox_missing"
         outcome.exitCode = 2
     }
     if outcome.error != nil { break }
-    guard let target = point else { break }
-    if !clickAt(target) {
+    if let target = prevalidatedAxTarget {
+        let resolved = resolveAxElement(pid: target.pid, segments: target.segments)
+        if resolved.0 == nil {
+            outcome.error = resolved.1 ?? "ax_stale_element"
+            outcome.exitCode = 4
+            break
+        }
+        guard let element = resolved.0 else {
+            outcome.error = "ax_stale_element"
+            outcome.exitCode = 4
+            break
+        }
+        var claimsPress = false
+        var actionNames: CFArray?
+        let namesResult = AXUIElementCopyActionNames(element, &actionNames)
+        if namesResult == .success, let names = actionNames as? [String] {
+            claimsPress = names.contains(kAXPressAction as String)
+        }
+        var pressError: String? = nil
+        if claimsPress {
+            let perform = AXUIElementPerformAction(element, kAXPressAction as CFString)
+            if perform != .success {
+                pressError = perform == .apiDisabled ? "accessibility_not_granted" : "ax_press_failed"
+            }
+        } else {
+            pressError = "ax_press_failed"
+        }
+        if pressError == nil {
+            outcome.extra = [
+                "method": "ax_press", "pid": Int(target.pid), "axPath": target.axPath,
+            ]
+            break
+        }
+        if target.allowCoordinateFallback, let fallbackPoint = point {
+            if !clickAt(fallbackPoint) {
+                outcome.error = "event_post_failed"
+                outcome.exitCode = 1
+                break
+            }
+            outcome.extra = [
+                "method": "coordinate_fallback", "pid": Int(target.pid), "axPath": target.axPath,
+            ]
+            break
+        }
+        outcome.error = pressError
+        outcome.exitCode = 4
+        break
+    }
+    guard let targetPoint = point else { break }
+    if !clickAt(targetPoint) {
         outcome.error = "event_post_failed"
         outcome.exitCode = 1
     }
@@ -480,7 +616,8 @@ case "open_app":
 case "focus_window":
     outcome = focusWindow(
         title: request["title"] as? String,
-        appName: (request["app"] as? String) ?? (request["name"] as? String))
+        appName: (request["app"] as? String) ?? (request["name"] as? String),
+        allWindows: (request["allWindows"] as? Bool) ?? false)
 case "read_screen":
     break
 default:
@@ -488,4 +625,6 @@ default:
     outcome.exitCode = 2
 }
 
-finish(kind: kind, startedNs: startedNs, error: outcome.error, exitCode: outcome.exitCode)
+finish(
+    kind: kind, startedNs: startedNs, error: outcome.error, exitCode: outcome.exitCode,
+    extra: outcome.extra)
