@@ -53,7 +53,7 @@ import { createExecutor, plan as planExecutor } from "./executor.mjs";
 import { createAuditLog } from "./audit.mjs";
 import { answerConfirm } from "./confirm-channel.mjs";
 import { createControllerLoop } from "./loop.mjs";
-import { prepareVoice, runVoiceDriver } from "./voice.mjs";
+import { prepareVoice, requiresFishKey, runVoiceDriver } from "./voice.mjs";
 import { runStatus } from "./status.mjs";
 import {
   createControllerDaemon,
@@ -2339,10 +2339,11 @@ function parseVoiceArgs(argv) {
 
 /**
  * voice subcommand: validate the plan (--dry-run) or run the controller voice
- * driver over the Fish voice child. Live mode is gated by the live config
- * flag or --enable and refuses a missing FISH_API_KEY before spawning any
- * child; the key value is never printed. Dry-run exits 0 even without a key
- * and reports key presence as a boolean.
+ * driver over the resolved voice child. Live mode is gated by the live config
+ * flag or --enable; the Fish client still refuses a missing FISH_API_KEY before
+ * spawning, while a local client path set through FISH_VOICE_CLIENT needs no
+ * key. The key value is never printed. Dry-run exits 0 even without a key and
+ * reports key presence as a boolean.
  */
 export async function runVoice(
   argv,
@@ -2391,6 +2392,7 @@ export async function runVoice(
       log(
         `  key present: ${plan.keyPresent ? `yes (${plan.keySource})` : "no"}`,
       );
+      log(`  key required: ${plan.keyRequired ? "yes" : "no (local client)"}`);
       log(
         `  live enabled: ${plan.liveEnabled ? "yes" : "no"} (--enable ${plan.enable ? "on" : "off"})`,
       );
@@ -2405,7 +2407,7 @@ export async function runVoice(
     log(JSON.stringify(refusal, null, 2));
     return refusal;
   }
-  if (!prepared.keyResult.key) {
+  if (requiresFishKey(prepared.voiceClientPath) && !prepared.keyResult.key) {
     const refusal = {
       ok: false,
       refused: true,

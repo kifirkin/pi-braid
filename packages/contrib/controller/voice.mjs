@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -123,6 +123,19 @@ export function defaultVoiceClientPath({ env = process.env } = {}) {
   const fromEnv = String(env?.FISH_VOICE_CLIENT ?? "").trim();
   if (fromEnv) return resolve(fromEnv);
   return resolve(MODULE_DIR, "..", "voice", "fish-realtime-voice.mjs");
+}
+
+export const FISH_VOICE_CLIENT_NAME = "fish-realtime-voice.mjs";
+
+/**
+ * Whether a resolved client path is the Fish Realtime child, the one client
+ * that needs FISH_API_KEY. A path set through FISH_VOICE_CLIENT that is not the
+ * Fish client is a local backend and starts without a key; an empty path means
+ * the default Fish client.
+ */
+export function requiresFishKey(clientPath) {
+  if (typeof clientPath !== "string" || !clientPath.trim()) return true;
+  return basename(resolve(clientPath)) === FISH_VOICE_CLIENT_NAME;
 }
 
 /**
@@ -1086,11 +1099,13 @@ export function createVoiceDriver({
     throw new Error("voice driver: runsDir is required");
   }
   const cfg = config ?? loadConfig({ env }).config;
+  const clientPath = voiceClientPath || defaultVoiceClientPath({ env });
+  const keyRequired = requiresFishKey(clientPath);
   const resolvedKey =
     typeof fishKey === "string" && fishKey.trim()
       ? { key: fishKey.trim(), source: "provided" }
       : resolveFishKey({ env, zshenvText, home });
-  if (!resolvedKey.key) {
+  if (keyRequired && !resolvedKey.key) {
     const err = new Error(
       "FISH_API_KEY not found in the environment or ~/.zshenv",
     );
@@ -1154,8 +1169,9 @@ export function createVoiceDriver({
       childEnv[name] = fallback;
     }
   }
-  if (!childEnv.FISH_API_KEY) childEnv.FISH_API_KEY = resolvedKey.key;
-  const clientPath = voiceClientPath || defaultVoiceClientPath({ env });
+  if (!childEnv.FISH_API_KEY && resolvedKey.key) {
+    childEnv.FISH_API_KEY = resolvedKey.key;
+  }
   const child = childFactory({
     env: childEnv,
     clientPath,
@@ -2009,6 +2025,7 @@ export function buildVoicePlan({
     runsDir,
     keyPresent: Boolean(keyResult?.key),
     keySource: keyResult?.source ?? null,
+    keyRequired: requiresFishKey(voiceClientPath),
     liveEnabled: config?.live?.enabled === true,
     enable: enable === true,
     maxSteps:
@@ -2135,6 +2152,7 @@ export async function runVoiceDriver({
     return { dryRun: true, plan: prepared.plan };
   }
   if (
+    requiresFishKey(prepared.voiceClientPath) &&
     !prepared.keyResult.key &&
     !(typeof fishKey === "string" && fishKey.trim())
   ) {

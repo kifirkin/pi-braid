@@ -49,12 +49,14 @@ import {
   confirmRefusalText,
   createVoiceDriver,
   DEFAULT_POLL_MS,
+  defaultVoiceClientPath,
   describePending,
   describeProposal,
   formatStatusText,
   HELP_TEXT,
   normalizeVoiceStatus,
   readVoiceStatus,
+  requiresFishKey,
   resolveFishKey,
   resolveVoiceDir,
   resolveVoiceStateDir,
@@ -1780,6 +1782,174 @@ test("runVoiceDriver refuses a missing key without spawning a child", async (t) 
   assert.match(result.error, /FISH_API_KEY/);
   assert.equal(spawned, false);
   assert.equal(JSON.stringify(result).includes("fish-key"), false);
+});
+
+test("requiresFishKey asks for the key only on the Fish client path", () => {
+  const fish = join(MODULE_DIR, "..", "voice", "fish-realtime-voice.mjs");
+  assert.equal(defaultVoiceClientPath({ env: {} }), fish);
+  assert.equal(requiresFishKey(fish), true);
+  assert.equal(
+    requiresFishKey(
+      defaultVoiceClientPath({
+        env: { FISH_VOICE_CLIENT: "/opt/local-voice-client.mjs" },
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    requiresFishKey(join(MODULE_DIR, "..", "voice", "local-voice-client.mjs")),
+    false,
+  );
+  assert.equal(requiresFishKey(""), true);
+  assert.equal(requiresFishKey(null), true);
+});
+
+test("runVoiceDriver starts a local client without FISH_API_KEY", async (t) => {
+  const dir = tempDir(t, "jev-voice-local-");
+  const child = new FakeVoiceChild();
+  let seen = null;
+  const result = await runVoiceDriver({
+    env: minimalEnv(dir, {
+      FISH_VOICE_CLIENT: join(dir, "local-voice-client.mjs"),
+    }),
+    zshenvText: "",
+    voiceDir: join(dir, "voice"),
+    stateDir: join(dir, "state"),
+    runsDir: join(dir, "runs"),
+    childFactory: (args) => {
+      seen = args;
+      process.nextTick(() => child.exit(0, null));
+      return child;
+    },
+    logFile: join(dir, "driver.log"),
+    childStopTimeoutMs: 50,
+  });
+  assert.ok(seen);
+  assert.equal(seen.clientPath, join(dir, "local-voice-client.mjs"));
+  assert.equal(seen.env.FISH_API_KEY, undefined);
+  assert.equal(result.refused, undefined);
+  assert.equal(result.reason, "voice_child_exited");
+  assert.equal(result.plan.keyRequired, false);
+});
+
+test("runVoiceDriver still refuses a Fish client path without FISH_API_KEY", async (t) => {
+  const dir = tempDir(t, "jev-voice-fish-nokey-");
+  let spawned = false;
+  const result = await runVoiceDriver({
+    env: minimalEnv(dir, {
+      FISH_VOICE_CLIENT: join(
+        MODULE_DIR,
+        "..",
+        "voice",
+        "fish-realtime-voice.mjs",
+      ),
+    }),
+    zshenvText: "",
+    voiceDir: join(dir, "voice"),
+    stateDir: join(dir, "state"),
+    runsDir: join(dir, "runs"),
+    childFactory: () => {
+      spawned = true;
+      return new FakeVoiceChild();
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.refused, true);
+  assert.equal(result.reason, "missing_fish_api_key");
+  assert.equal(spawned, false);
+  assert.equal(result.plan.keyRequired, true);
+});
+
+test("createVoiceDriver refuses the default Fish client without a key and accepts a local path", async (t) => {
+  const dir = tempDir(t, "jev-voice-gate-");
+  const base = {
+    voiceDir: join(dir, "voice"),
+    stateDir: join(dir, "state"),
+    runsDir: join(dir, "runs"),
+    zshenvText: "",
+    childFactory: () => new FakeVoiceChild(),
+    logFile: join(dir, "driver.log"),
+    childStopTimeoutMs: 50,
+  };
+  assert.throws(
+    () => createVoiceDriver({ ...base, env: minimalEnv(dir) }),
+    (err) => err?.code === "missing_fish_api_key",
+  );
+  const child = new FakeVoiceChild();
+  const driver = createVoiceDriver({
+    ...base,
+    env: minimalEnv(dir, {
+      FISH_VOICE_CLIENT: join(dir, "local-voice-client.mjs"),
+    }),
+    childFactory: () => child,
+    pollMs: 5,
+  });
+  assert.equal(driver.status().running, true);
+  await driver.shutdown("done");
+});
+
+test("runVoice CLI live path starts a local client without a key and still refuses the Fish client", async (t) => {
+  const dir = tempDir(t, "jev-voice-cli-local-");
+  const child = new FakeVoiceChild();
+  let spawned = null;
+  const resultPromise = runVoice(
+    [
+      "--enable",
+      "--voice-dir",
+      join(dir, "voice"),
+      "--state-dir",
+      join(dir, "state"),
+      "--runs-dir",
+      join(dir, "runs"),
+      "--json",
+    ],
+    {
+      env: minimalEnv(dir, {
+        FISH_VOICE_CLIENT: join(dir, "local-voice-client.mjs"),
+      }),
+      zshenvText: "",
+      log: () => {},
+      logFile: join(dir, "driver.log"),
+      childFactory: (args) => {
+        spawned = args;
+        return child;
+      },
+      sessionRunner: makeFakeSessionFactory(),
+      now: makeClock().now,
+      pollMs: 5,
+    },
+  );
+  await waitFor(() => spawned !== null, "local child spawn");
+  assert.equal(spawned.clientPath, join(dir, "local-voice-client.mjs"));
+  assert.equal(spawned.env.FISH_API_KEY, undefined);
+  child.exit(0, null);
+  const result = await resultPromise;
+  assert.equal(result.refused, undefined);
+  assert.equal(result.reason, "voice_child_exited");
+  assert.equal(result.plan.keyRequired, false);
+
+  const refused = await runVoice(
+    [
+      "--enable",
+      "--voice-dir",
+      join(dir, "voice"),
+      "--state-dir",
+      join(dir, "state"),
+      "--runs-dir",
+      join(dir, "runs"),
+      "--json",
+    ],
+    {
+      env: minimalEnv(dir),
+      zshenvText: "",
+      log: () => {},
+      childFactory: () => {
+        throw new Error("missing key must not spawn");
+      },
+    },
+  );
+  assert.equal(refused.refused, true);
+  assert.equal(refused.reason, "missing_fish_api_key");
 });
 
 test("runVoiceDriver spawns the injected child factory with the voice environment", async (t) => {
