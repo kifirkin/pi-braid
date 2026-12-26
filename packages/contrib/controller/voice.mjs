@@ -43,6 +43,7 @@ import {
   resolveConfirmStateDir,
 } from "./config.mjs";
 import { createJevController, createLiveTransport } from "./controller.mjs";
+import { CHAT_HISTORY_TURNS, createChatBrain } from "./chat-brain.mjs";
 import { createExecutor, plan as planExecutor } from "./executor.mjs";
 import { createControllerLoop, DEFAULT_LOOP_LIMITS } from "./loop.mjs";
 import { createPersistentOcrRunner } from "./perception/ocr-helper.mjs";
@@ -459,9 +460,129 @@ export function routeUtterance(text) {
   return { intent: "free", text: body };
 }
 
-function languageAck(text) {
-  return /[\u0400-\u04FF]/u.test(String(text ?? "")) ? "Понял." : "OK.";
+// Conversational questions and remarks: a local clock question answered
+// without a model call, and pure questions/small talk that never become a
+// desktop goal unless an explicit desktop action verb is present.
+const TIME_QUESTION_RE =
+  /^(?:which\s+time(?:\s+is\s+it)?|what(?:'s|\s+is)?\s+the\s+time|what\s+time\s+is\s+it|tell\s+me\s+the\s+time|который\s+(?:сейчас\s+)?час|сколько\s+(?:сейчас\s+)?времени|какое\s+(?:сейчас\s+)?время)$/iu;
+
+const DESKTOP_ACTION_RE =
+  /(?<![\p{L}\p{N}])(?:открой(?:те)?|закрой(?:те)?|нажми(?:те)?|запусти(?:те)?|введи(?:те)?|выбери(?:те)?|переключись(?:те)?|сфокусируйся(?:те)?|покажи(?:те)?|посмотри(?:те)?|сделай(?:те)?|найди(?:\s+файл)?|набери(?:те)?|кликни(?:те)?|open|close|click|type|launch|run|press|play|select|choose|look\s+at|show\s+me|find\s+(?:the\s+)?file|switch\s+to|focus\s+on|go\s+to|take\s+a\s+screenshot)(?![\p{L}\p{N}])/iu;
+
+const CHAT_STEM_RE =
+  /^(?:расскажи(?:те)?|скажи(?:те)?|привет(?:ствую)?|здравствуй(?:те)?|доброе\s+утро|добрый\s+(?:день|вечер)|почему|зачем|кто\s+такой|кто\s+такая|что\s+ты\s+(?:думаешь|умеешь)|как\s+(?:дела|ты|жизнь)|спасибо|благодарю|молодец|tell\s+me|hello|hi\b|hey\b|how\s+are\s+you|how\s+is\s+it\s+going|how\s+is\s+braid|who\s+is|why\b|thanks|thank\s+you|good\s+morning|good\s+evening)(?![\p{L}\p{N}])/iu;
+
+/** A short follow-up directive that may steer an active session rather than
+ *  replace it; anything longer or clearly a new objective starts a new goal. */
+export const STEERING_MAX_CHARS = 60;
+const STEERING_START_RE =
+  /^(?:теперь|нажми(?:те)?|потом|дальше|сделай(?:те)?|продолжай|иди|двигайся|поверни|прыгни|убей|возьми|используй|стреляй|жми|кликни|введи|напечатай|напиши|встань|подойди|now|then|press|click|type|go|use|jump|move|turn|take|hit|hold|continue|next|left|right|up|down|forward|back)(?![\p{L}\p{N}])/iu;
+
+export function isSteeringDirective(text) {
+  const body = String(text ?? "").trim();
+  if (!body || body.length > STEERING_MAX_CHARS) return false;
+  if (/[?？]/.test(body)) return false;
+  return STEERING_START_RE.test(body);
 }
+
+function languageOf(text) {
+  return /[\u0400-\u04FF]/u.test(String(text ?? "")) ? "ru" : "en";
+}
+
+function localTimeAnswer(nowValue, lang) {
+  const ms = typeof nowValue === "function" ? nowValue() : nowValue;
+  const date = new Date(Number.isFinite(ms) ? ms : Date.now());
+  const hours = String(date.getHours()).padStart(2, "0");
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  return lang === "ru"
+    ? `Сейчас ${hours}:${minutes}.`
+    : `It is ${hours}:${minutes}.`;
+}
+
+/**
+ * Classify one spoken utterance for the voice driver: control phrases and
+ * play/new-goal forms pass through `routeUtterance`; free speech becomes
+ * `chat` (a pure question, conversational remark, or local clock question
+ * that is never steered into a desktop session) or `goal` (an explicit
+ * desktop action verb or an otherwise unclassified directive). `active` is
+ * accepted for callers that route with session context; whether a goal
+ * steers or replaces an active session is decided by `isSteeringDirective`
+ * in the driver.
+ */
+export function classifyVoiceRequest(
+  text,
+  { active = null, now = Date.now } = {},
+) {
+  void active;
+  const base = routeUtterance(text);
+  if (base.intent === "none" || base.intent !== "free") return base;
+  const body = base.text;
+  const lang = languageOf(body);
+  const spoken = stripPolite(normalizePhrase(body));
+  if (TIME_QUESTION_RE.test(spoken)) {
+    const nowMs = typeof now === "function" ? now() : now;
+    return {
+      intent: "chat",
+      chatKind: "time",
+      text: body,
+      language: lang,
+      answer: localTimeAnswer(nowMs, lang),
+    };
+  }
+  const trimmed = body.trim();
+  if (DESKTOP_ACTION_RE.test(trimmed)) {
+    return {
+      intent: "goal",
+      goal: body,
+      ...classifyGoal(body),
+      via: "directive",
+      steering: isSteeringDirective(body),
+      text: body,
+      language: lang,
+    };
+  }
+  if (/[?？]/.test(trimmed) || CHAT_STEM_RE.test(trimmed)) {
+    return { intent: "chat", text: body, language: lang };
+  }
+  return {
+    intent: "goal",
+    goal: body,
+    ...classifyGoal(body),
+    via: "directive",
+    steering: isSteeringDirective(body),
+    text: body,
+    language: lang,
+  };
+}
+
+function startingAck(goal) {
+  return languageOf(goal) === "ru"
+    ? `Запускаю: ${goal}.`
+    : `Starting: ${goal}.`;
+}
+
+function steeringAck(text) {
+  const clipped = clipText(text, 160);
+  return languageOf(text) === "ru"
+    ? `Уточняю цель: ${clipped}.`
+    : `Steering: ${clipped}.`;
+}
+
+function pendingReminderText(pending, lang) {
+  const action = describeProposal(pending?.proposed);
+  const label =
+    typeof pending?.label === "string" && pending.label
+      ? ` "${clipText(pending.label)}"`
+      : "";
+  return lang === "ru"
+    ? `Жду подтверждения: ${action}${label}. Скажите да или нет.`
+    : `Waiting for confirmation: ${action}${label}. Say yes or no.`;
+}
+
+const CHAT_FAILURE_TEXT = Object.freeze({
+  en: "I cannot reach the language model right now.",
+  ru: "Сейчас не могу ответить, нет связи с моделью.",
+});
 
 // ── Confirmation and status speech ─────────────────────────────────────────
 
@@ -544,24 +665,42 @@ export function formatStatusText({ session = null, pending = null } = {}) {
   return parts.join(" ");
 }
 
-/** Spoken summary for a session that ended on its own. */
-export function sessionSettledSpeech(goal, result) {
+/** Spoken summary for a session that ended on its own. `lang` defaults to
+ *  English so existing callers keep the exact strings; `ru` returns the
+ *  Russian equivalents. */
+export function sessionSettledSpeech(goal, result, lang = "en") {
   const status = typeof result?.status === "string" ? result.status : null;
   const reason = typeof result?.reason === "string" ? result.reason : null;
   const name = clipText(goal, 120);
+  const ru = lang === "ru";
   if (status === "done") {
+    if (ru) {
+      return reason === "goal_reached"
+        ? `Готово: ${name}.`
+        : `Завершено: ${name}.`;
+    }
     return reason === "goal_reached" ? `Done: ${name}.` : `Finished: ${name}.`;
   }
-  if (status === "stopped_by_owner") return `Stopped: ${name}.`;
-  if (status === "max_steps") return `Stopped at the step limit: ${name}.`;
+  if (status === "stopped_by_owner") {
+    return ru ? `Остановлено: ${name}.` : `Stopped: ${name}.`;
+  }
+  if (status === "max_steps") {
+    return ru
+      ? `Остановлено по лимиту шагов: ${name}.`
+      : `Stopped at the step limit: ${name}.`;
+  }
   if (status === "escalated") {
     const question = result?.question
       ? ` ${clipText(result.question, 160)}`
       : "";
-    return `The controller needs your input for ${name}.${question}`;
+    return ru
+      ? `Нужно ваше подтверждение: ${name}.${question}`
+      : `The controller needs your input for ${name}.${question}`;
   }
   if (status === "error") {
-    return `The controller stopped with an error: ${reason ?? "unknown"}.`;
+    return ru
+      ? `Контроллер остановился с ошибкой: ${reason ?? "неизвестно"}.`
+      : `The controller stopped with an error: ${reason ?? "unknown"}.`;
   }
   return null;
 }
@@ -1071,6 +1210,7 @@ export function createVoiceDriver({
   voiceClientPath = null,
   sessionRunner = null,
   sessionDeps = null,
+  chatAnswer = null,
   now = Date.now,
   pollMs = DEFAULT_POLL_MS,
   statusHeartbeatMs = STATUS_HEARTBEAT_MS,
@@ -1147,6 +1287,7 @@ export function createVoiceDriver({
   const childEnv = {
     ...env,
     FISH_VOICE_DIR: voiceDir,
+    FISH_VOICE_CONTROLLER_MODE: "1",
     FISH_VOICE_IDLE_DISCONNECT_MS: String(
       Number.isFinite(idleValue) && idleValue >= 0
         ? idleValue
@@ -1158,10 +1299,12 @@ export function createVoiceDriver({
         ? String(env.FISH_VOICE_SPK_MIN_DURATION_SEC)
         : String(VOICE_SPEAKER_MIN_DURATION_DEFAULT_SEC),
   };
+  // Controller mode never cuts an open answer off at a 180 s session cap; the
+  // credit floor and daily spend guards stay on. An explicit user value wins.
   const creditGuardDefaults = {
     FISH_VOICE_CREDIT_GUARD: "on",
     FISH_VOICE_MIN_CREDIT_USD: "0.50",
-    FISH_VOICE_MAX_SESSION_SEC: "180",
+    FISH_VOICE_MAX_SESSION_SEC: "0",
     FISH_VOICE_DAILY_MAX_SPEND_USD: "1.00",
   };
   for (const [name, fallback] of Object.entries(creditGuardDefaults)) {
@@ -1195,6 +1338,9 @@ export function createVoiceDriver({
   let active = null;
   let shuttingDown = false;
   let doneResolved = false;
+  let lastUtteranceText = "";
+  const chatHistory = [];
+  let defaultChatAnswer = null;
   let resolveDone = null;
   const done = new Promise((resolveP) => {
     resolveDone = resolveP;
@@ -1362,6 +1508,115 @@ export function createVoiceDriver({
     return formatStatusText({ session, pending: safeReadPending() });
   }
 
+  function unexpiredPending() {
+    const pending = safeReadPending();
+    if (!pending || typeof pending !== "object") return null;
+    if (isPendingExpired(pending, now())) return null;
+    return pending;
+  }
+
+  function chatGoalStatus() {
+    const pending = unexpiredPending();
+    const sessionSnapshot = active ? readSessionState(active) : null;
+    if (!active && !pending) return null;
+    if (!active) {
+      return {
+        running: false,
+        goal: null,
+        status: "idle",
+        steps: 0,
+        lastAction: null,
+        pendingConfirm: true,
+      };
+    }
+    return {
+      running: true,
+      goal: active.goal,
+      status: sessionSnapshot?.status ?? "running",
+      steps: Number.isFinite(Number(sessionSnapshot?.steps))
+        ? Number(sessionSnapshot.steps)
+        : 0,
+      lastAction: sessionSnapshot?.lastAction ?? null,
+      pendingConfirm: Boolean(pending),
+    };
+  }
+
+  function appendChatHistory(role, content) {
+    const text = String(content ?? "")
+      .trim()
+      .slice(0, 4000);
+    if (!text) return;
+    chatHistory.push({ role, content: text });
+    while (chatHistory.length > CHAT_HISTORY_TURNS) chatHistory.shift();
+  }
+
+  function resolveChatAnswer() {
+    if (typeof chatAnswer === "function") return chatAnswer;
+    if (!defaultChatAnswer) defaultChatAnswer = createChatBrain({ env });
+    return defaultChatAnswer;
+  }
+
+  async function handleChatAsk(id, route) {
+    const question =
+      typeof route.text === "string" && route.text.trim()
+        ? route.text.trim()
+        : String(route.text ?? "").trim();
+    const lang = route.language === "ru" ? "ru" : languageOf(question);
+    if (route.chatKind === "time" && typeof route.answer === "string") {
+      const startedAt = Date.now();
+      reply(id, route.answer);
+      appendChatHistory("user", question);
+      appendChatHistory("assistant", route.answer);
+      emitLog("voice_chat_answer", {
+        id,
+        ok: true,
+        reason: "local_time",
+        chars: route.answer.length,
+        latency_ms: Date.now() - startedAt,
+      });
+      return;
+    }
+    const startedAt = Date.now();
+    let result = null;
+    try {
+      const answer = resolveChatAnswer();
+      result = await answer({
+        text: question,
+        history: chatHistory.slice(-CHAT_HISTORY_TURNS),
+        goalStatus: chatGoalStatus(),
+      });
+    } catch (err) {
+      result = {
+        ok: false,
+        reason: "driver_error",
+        text: CHAT_FAILURE_TEXT[lang] ?? CHAT_FAILURE_TEXT.en,
+      };
+    }
+    if (
+      !result ||
+      typeof result !== "object" ||
+      typeof result.text !== "string" ||
+      !result.text.trim()
+    ) {
+      result = {
+        ok: false,
+        reason: "invalid_result",
+        text: CHAT_FAILURE_TEXT[lang] ?? CHAT_FAILURE_TEXT.en,
+      };
+    }
+    const answerText = result.text.trim();
+    reply(id, answerText);
+    appendChatHistory("user", question);
+    appendChatHistory("assistant", answerText);
+    emitLog("voice_chat_answer", {
+      id,
+      ok: result.ok === true,
+      reason: typeof result.reason === "string" ? result.reason : null,
+      chars: answerText.length,
+      latency_ms: Date.now() - startedAt,
+    });
+  }
+
   function checkMailbox() {
     if (shuttingDown) return;
     const pending = safeReadPending();
@@ -1483,7 +1738,13 @@ export function createVoiceDriver({
       steps: Array.isArray(result?.steps) ? result.steps.length : null,
     });
     if (session.abortedByDriver || shuttingDown) return;
-    const speech = sessionSettledSpeech(session.goal, result);
+    const lang =
+      session.voiceLang ??
+      (languageOf(lastUtteranceText) === "ru" ||
+      languageOf(session.goal) === "ru"
+        ? "ru"
+        : "en");
+    const speech = sessionSettledSpeech(session.goal, result, lang);
     if (speech) say(speech);
   }
 
@@ -1508,6 +1769,12 @@ export function createVoiceDriver({
     if (typeof session.kind !== "string") session.kind = classified.kind;
     if (session.game === undefined) session.game = classified.game;
     if (!Number.isFinite(session.startedAt)) session.startedAt = now();
+    if (typeof session.voiceLang !== "string") {
+      session.voiceLang =
+        languageOf(lastUtteranceText) === "ru" || languageOf(goal) === "ru"
+          ? "ru"
+          : "en";
+    }
     active = session;
     announcedConfirmId = null;
     expiredConfirmId = null;
@@ -1616,7 +1883,7 @@ export function createVoiceDriver({
   async function startFromAsk(id, goal, kind = null, game = null) {
     const started = await requestSessionStart({ goal, kind, game });
     if (started.ok) {
-      reply(id, `Starting: ${goal}.`);
+      reply(id, startingAck(goal));
       return started;
     }
     if (started.reason === "superseded") {
@@ -1625,6 +1892,48 @@ export function createVoiceDriver({
     }
     reply(id, `I could not start that: ${started.error}`);
     return started;
+  }
+
+  async function dispatchGoalAsk(id, route) {
+    const pending = unexpiredPending();
+    if (pending) {
+      reply(id, pendingReminderText(pending, route.language));
+      return;
+    }
+    const directiveText =
+      typeof route.text === "string" ? route.text : String(route.goal ?? "");
+    if (active) {
+      if (isSteeringDirective(directiveText)) {
+        let steerResult = null;
+        try {
+          steerResult = active.steer?.(route.text);
+        } catch (err) {
+          emitLog("voice_steer_error", {
+            error: clipText(String(err?.message ?? err)),
+          });
+        }
+        if (
+          steerResult &&
+          typeof steerResult === "object" &&
+          steerResult.ok === false &&
+          steerResult.reason === "loop_finished"
+        ) {
+          active = null;
+          status.activeSession = null;
+          status.pendingConfirmId = null;
+          writeStatus();
+        } else {
+          reply(id, steeringAck(directiveText));
+          return;
+        }
+      }
+    }
+    const goal =
+      typeof route.goal === "string" && route.goal ? route.goal : directiveText;
+    const classified = route.kind
+      ? { kind: route.kind, game: route.game ?? null }
+      : classifyGoal(goal);
+    await startFromAsk(id, goal, classified.kind, classified.game);
   }
 
   async function dispatchAsk(id, request, route) {
@@ -1674,38 +1983,16 @@ export function createVoiceDriver({
       case "help":
         reply(id, HELP_TEXT);
         return;
+      case "chat":
+        await handleChatAsk(id, route);
+        return;
       case "new_goal":
         await startFromAsk(id, route.goal, route.kind, route.game);
         return;
-      case "free": {
-        if (active) {
-          let steerResult = null;
-          try {
-            steerResult = active.steer?.(route.text);
-          } catch (err) {
-            emitLog("voice_steer_error", {
-              error: clipText(String(err?.message ?? err)),
-            });
-          }
-          if (
-            steerResult &&
-            typeof steerResult === "object" &&
-            steerResult.ok === false &&
-            steerResult.reason === "loop_finished"
-          ) {
-            active = null;
-            status.activeSession = null;
-            status.pendingConfirmId = null;
-            writeStatus();
-          } else {
-            reply(id, languageAck(route.text));
-            return;
-          }
-        }
-        const classified = classifyGoal(route.text);
-        await startFromAsk(id, route.text, classified.kind, classified.game);
+      case "goal":
+      case "free":
+        await dispatchGoalAsk(id, route);
         return;
-      }
       default:
         reply(id, "I did not catch that.");
     }
@@ -1735,7 +2022,8 @@ export function createVoiceDriver({
           ? (msg.speaker.personId ?? null)
           : null,
     });
-    const route = routeUtterance(request);
+    const route = classifyVoiceRequest(request, { active });
+    lastUtteranceText = request;
     try {
       await dispatchAsk(id, request, route);
     } catch (err) {
@@ -2041,7 +2329,9 @@ export function buildVoicePlan({
       "confirm",
       "status",
       "help",
+      "chat",
       "new_goal",
+      "goal",
       "free",
     ],
   };
@@ -2126,6 +2416,7 @@ export async function runVoiceDriver({
   childFactory = defaultSpawnVoiceChild,
   sessionRunner = null,
   sessionDeps = null,
+  chatAnswer = null,
   logFile = null,
   settleTimeoutMs = DEFAULT_SETTLE_TIMEOUT_MS,
   childStopTimeoutMs = DEFAULT_CHILD_STOP_TIMEOUT_MS,
@@ -2177,6 +2468,7 @@ export async function runVoiceDriver({
       voiceClientPath: prepared.voiceClientPath,
       sessionRunner,
       sessionDeps,
+      chatAnswer,
       now,
       pollMs,
       maxSteps,

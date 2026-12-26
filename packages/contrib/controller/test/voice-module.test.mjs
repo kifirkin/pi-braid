@@ -1224,11 +1224,11 @@ test("driver: free speech steers the active session with a language-matched ack"
   const session = h.sessionRunner.sessions[0];
   h.child.emitAsk({ id: "g1", request: "go left" });
   await waitFor(() => h.child.answerFor("g1") !== null, "steer reply");
-  assert.equal(h.child.answerFor("g1"), "OK.");
+  assert.equal(h.child.answerFor("g1"), "Steering: go left.");
   assert.deepEqual(session.steers, ["go left"]);
   h.child.emitAsk({ id: "g2", request: "нажми вправо" });
   await waitFor(() => h.child.answerFor("g2") !== null, "ru steer reply");
-  assert.equal(h.child.answerFor("g2"), "Понял.");
+  assert.equal(h.child.answerFor("g2"), "Уточняю цель: нажми вправо.");
   assert.deepEqual(session.steers, ["go left", "нажми вправо"]);
   assert.equal(h.sessionRunner.sessions.length, 1);
 });
@@ -1708,7 +1708,7 @@ test("driver guidance reaches a real loop decision and lands in the run audit", 
 
   child.emitAsk({ id: "g1", request: "go left" });
   await waitFor(() => child.answerFor("g1") !== null, "steer ack");
-  assert.equal(child.answerFor("g1"), "OK.");
+  assert.equal(child.answerFor("g1"), "Steering: go left.");
   releasePerceive();
   await waitFor(() => loopResult !== null, "loop finished");
   await waitFor(() => child.says().length === 1, "finish say");
@@ -2266,11 +2266,16 @@ test("tamper controls: dropping the steer call or the mailbox write reddens the 
 
   // Mutant 1: the steering call is dropped, so the spoken guidance never
   // reaches the loop.
-  const steerLine = "            steerResult = active.steer?.(route.text);";
-  assert.ok(source.includes(steerLine), "the steer call text must exist");
+  const steerLine = source
+    .split("\n")
+    .find(
+      (line) => line.trim() === "steerResult = active.steer?.(route.text);",
+    );
+  assert.ok(steerLine, "the steer call text must exist");
+  const steerIndent = steerLine.slice(0, steerLine.indexOf("steerResult"));
   const noSteer = await loadMutatedVoice(
     t,
-    source.replace(steerLine, "            steerResult = { ok: true };"),
+    source.replace(steerLine, `${steerIndent}steerResult = { ok: true };`),
   );
   {
     const dir = tempDir(t, "jev-voice-tamper-nosteer-");
@@ -2472,9 +2477,10 @@ test("driver: child env defaults FISH_VOICE_IDLE_DISCONNECT_MS to 45000 and resp
   assert.equal(seenEnv1.FISH_VOICE_IDLE_DISCONNECT_MS, "45000");
   assert.equal(seenEnv1.FISH_VOICE_SPK_MIN_DURATION_SEC, "0.8");
   assert.equal(seenEnv1.FISH_API_KEY, "test-key");
+  assert.equal(seenEnv1.FISH_VOICE_CONTROLLER_MODE, "1");
   assert.equal(seenEnv1.FISH_VOICE_CREDIT_GUARD, "on");
   assert.equal(seenEnv1.FISH_VOICE_MIN_CREDIT_USD, "0.50");
-  assert.equal(seenEnv1.FISH_VOICE_MAX_SESSION_SEC, "180");
+  assert.equal(seenEnv1.FISH_VOICE_MAX_SESSION_SEC, "0");
   assert.equal(seenEnv1.FISH_VOICE_DAILY_MAX_SPEND_USD, "1.00");
 
   const child2 = new FakeVoiceChild();
