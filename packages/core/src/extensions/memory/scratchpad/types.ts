@@ -146,4 +146,10 @@ export interface TaskScratchpad {
   updatedAt: number;
   /** Project slug this scratchpad belongs to */
   projectSlug: string;
+  /**
+   * Session that owns this pad. Set on pads created or loaded for a concrete
+   * session id; absent on legacy unscoped pads saved through the project-level
+   * log. A pad bound to one session is never loaded into another.
+   */
+  sessionId?: string;
 }

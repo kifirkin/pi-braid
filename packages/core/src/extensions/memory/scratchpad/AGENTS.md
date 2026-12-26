@@ -68,7 +68,7 @@ needed (hypotheses, full done list, all learnings, filtered by id/turn).
 | `handlers-items.ts`       | notes/decisions/hypotheses add+remove, `clear_done`, `archive_done`. |
 | `handlers-learning.ts`    | `add_learning`, `persist_learnings`, constraints add+remove.         |
 | `handlers-maintenance.ts` | `note_compact`, `update_session`, `elevate_to_goal` handlers.        |
-| `persistence.ts`          | Read/write the per-project scratchpad file.                          |
+| `persistence.ts`          | Read/write the per-session scratchpad checkpoint log.                |
 | `types.ts`                | TypeScript types for scratchpad items.                               |
 
 ## ID-based addressing
@@ -123,28 +123,37 @@ All four fields are optional. Useful for "show me recent plan items" or
 
 ## Persistence
 
-- **Active state**: `~/.pi/agent/braid/scratchpads/<project-slug>/events.jsonl` (append-only JSONL)
+- **Active state (per session)**: `~/.pi/agent/braid/scratchpads/<project-slug>/events-<sessionId>.jsonl` (append-only JSONL, one log per `sessionId`)
+- **Project-level log**: `~/.pi/agent/braid/scratchpads/<project-slug>/events.jsonl` (unscoped readers and legacy migration only)
 - **Archive**: `~/.pi/agent/braid/scratchpads/<project-slug>/archive.jsonl` (append-only)
-- **Legacy**: `~/.pi/agent/braid/scratchpads/<project-slug>/latest.json` (migrated on first access)
+- **Legacy**: `~/.pi/agent/braid/scratchpads/<project-slug>/latest.json` (migrated into the unscoped log on project-level access)
 - **Slug**: `--Users-<name>-<project>--` (kebab-cased absolute path with leading/trailing `--`)
 
-### Design: append-only log for concurrent writers
+### Design: session-scoped append-only logs
 
-The scratchpad uses an append-only JSONL log (`events.jsonl`). Multiple
-agent sessions can append state checkpoints simultaneously -- no overwrites.
-Each line is a full-state snapshot; the last line is the effective state on
-load.
+A session's checkpoints live in that session's own log file, and every
+checkpoint and pad carries the `sessionId` it belongs to. `scratchpad-cache`
+records the session id it was populated for and is dropped on `session_start`
+(startup, new, resume, fork, reload) and whenever the context's session id
+differs, so two sessions in one cwd never read each other's `goal`, `plan`,
+`key_learnings` or `done` list. Loading with a session id reads only that
+session's log and never adopts the unscoped `events.jsonl` or legacy
+`latest.json`: a fresh session starts with a clean pad.
 
-The log is bounded by a prune after each save (the last 50 checkpoints are
-kept). The append and the prune run under the shared store lock
-(`lib/memory/store-lock.ts`), the same primitive the episodes store uses, so
-the prune cannot rewrite a snapshot that a concurrent append has already
-extended; the prune replaces the file through a temp file and rename.
+Within one session log, each line is a full-state snapshot and the last line
+for that session is the effective state on load. The log is bounded by a
+prune after each save (the last 50 checkpoints are kept). The append and the
+prune run under the shared store lock (`lib/memory/store-lock.ts`) for that
+session log, the same primitive the episodes store uses, so the prune cannot
+rewrite a snapshot that a concurrent append has already extended; the prune
+replaces the file through a temp file and rename. Two processes sharing one
+`sessionId` (a resumed session) serialize through the same lock.
 
 The legacy `latest.json` (single overwritten file) was replaced in commit
-`0fa63d66`. If `events.jsonl` doesn't exist but `latest.json` does, it is
-automatically migrated on the first load -- the legacy file becomes the
-first checkpoint in the append-only log.
+`0fa63d66`. Project-level reads without a session id still migrate
+`latest.json` into the unscoped `events.jsonl` and return the last
+checkpoint; session-scoped loads skip migration entirely so foreign legacy
+state is never injected into a fresh session.
 
 ## Migration
 
