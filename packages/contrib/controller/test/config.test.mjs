@@ -357,6 +357,139 @@ test("env overrides apply to thresholds, timeouts, OCR and provider pin", () => 
   );
 });
 
+test("daemon and events blocks validate types, loopback only, ranges and example defaults", () => {
+  const defaults = defaultConfig();
+  assert.deepEqual(defaults.daemon, {
+    enabled: false,
+    host: "127.0.0.1",
+    port: 8792,
+    tokenFile: null,
+  });
+  assert.deepEqual(defaults.events, {
+    ring: 2000,
+    maxBytes: 4194304,
+    clientQueue: 256,
+    heartbeatMs: 15000,
+  });
+
+  const accepted = validateConfig({
+    daemon: {
+      enabled: true,
+      host: "::1",
+      port: 0,
+      tokenFile: "/tmp/custom.token",
+    },
+    events: { ring: 50, maxBytes: 2048, clientQueue: 4, heartbeatMs: 250 },
+  });
+  assert.deepEqual(accepted.warnings, []);
+  assert.equal(accepted.config.daemon.host, "::1");
+  assert.equal(accepted.config.daemon.port, 0);
+  assert.equal(accepted.config.daemon.tokenFile, "/tmp/custom.token");
+  assert.equal(accepted.config.events.ring, 50);
+  assert.equal(accepted.config.events.heartbeatMs, 250);
+
+  const nullToken = validateConfig({ daemon: { tokenFile: null } });
+  assert.equal(nullToken.config.daemon.tokenFile, null);
+
+  for (const badHost of ["0.0.0.0", "localhost", "192.168.1.10", "::"]) {
+    assert.throws(
+      () => validateConfig({ daemon: { host: badHost } }),
+      /daemon\.host/,
+      badHost,
+    );
+  }
+  assert.throws(
+    () => validateConfig({ daemon: { enabled: "yes" } }),
+    /daemon\.enabled/,
+  );
+  assert.throws(
+    () => validateConfig({ daemon: { port: 70000 } }),
+    /daemon\.port/,
+  );
+  assert.throws(() => validateConfig({ daemon: { port: -1 } }), /daemon\.port/);
+  assert.throws(
+    () => validateConfig({ daemon: { port: 1.5 } }),
+    /daemon\.port/,
+  );
+  assert.throws(
+    () => validateConfig({ daemon: { tokenFile: "" } }),
+    /daemon\.tokenFile/,
+  );
+  assert.throws(
+    () => validateConfig({ daemon: { tokenFile: 5 } }),
+    /daemon\.tokenFile/,
+  );
+  for (const [field, value] of [
+    ["ring", 0],
+    ["maxBytes", -1],
+    ["clientQueue", 0],
+    ["heartbeatMs", 1.5],
+  ]) {
+    assert.throws(
+      () => validateConfig({ events: { [field]: value } }),
+      new RegExp(`events\\.${field}`),
+      `${field}=${value}`,
+    );
+  }
+  const warned = validateConfig({
+    daemon: { mystery: true },
+    events: { mystery: 1 },
+  });
+  assert.match(warned.warnings.join("\n"), /daemon\.mystery/);
+  assert.match(warned.warnings.join("\n"), /events\.mystery/);
+});
+
+test("daemon and events env overrides apply with the JEV_CONTROLLER prefix", () => {
+  const base = defaultConfig();
+  const out = applyEnvOverrides(base, {
+    env: {
+      JEV_CONTROLLER_DAEMON_ENABLED: "true",
+      JEV_CONTROLLER_DAEMON_HOST: "127.0.0.1",
+      JEV_CONTROLLER_DAEMON_PORT: "0",
+      JEV_CONTROLLER_DAEMON_TOKEN_FILE: "/tmp/token",
+      JEV_CONTROLLER_EVENTS_RING: "10",
+      JEV_CONTROLLER_EVENTS_MAX_BYTES: "4096",
+      JEV_CONTROLLER_EVENTS_CLIENT_QUEUE: "8",
+      JEV_CONTROLLER_EVENTS_HEARTBEAT_MS: "200",
+    },
+  });
+  assert.equal(out.daemon.enabled, true);
+  assert.equal(out.daemon.host, "127.0.0.1");
+  assert.equal(out.daemon.port, 0);
+  assert.equal(out.daemon.tokenFile, "/tmp/token");
+  assert.equal(out.events.ring, 10);
+  assert.equal(out.events.maxBytes, 4096);
+  assert.equal(out.events.clientQueue, 8);
+  assert.equal(out.events.heartbeatMs, 200);
+  assert.equal(base.daemon.enabled, false);
+
+  const disabled = applyEnvOverrides(base, {
+    env: { JEV_CONTROLLER_DAEMON_ENABLED: "0" },
+  });
+  assert.equal(disabled.daemon.enabled, false);
+  assert.throws(
+    () =>
+      applyEnvOverrides(base, {
+        env: { JEV_CONTROLLER_DAEMON_HOST: "0.0.0.0" },
+      }),
+    /JEV_CONTROLLER_DAEMON_HOST/,
+  );
+  assert.throws(
+    () =>
+      applyEnvOverrides(base, {
+        env: { JEV_CONTROLLER_DAEMON_ENABLED: "maybe" },
+      }),
+    /JEV_CONTROLLER_DAEMON_ENABLED/,
+  );
+  assert.throws(
+    () =>
+      applyEnvOverrides(base, {
+        env: { JEV_CONTROLLER_DAEMON_PORT: "99999" },
+      }),
+    /JEV_CONTROLLER_DAEMON_PORT/,
+  );
+});
+
 test("explicit config paths fail clearly when missing or unparsable", () => {
   withTempDir((root) => {
     assert.throws(

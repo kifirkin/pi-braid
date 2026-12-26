@@ -1606,6 +1606,153 @@ whether it already exists, without compiling. Tests inject `now`, `runsDir`,
 `configPath`, `resolveKey`, `zshenvText`, `swiftcPathEnv`, `ocrCacheRoot` and
 `ocrSourcePath` to stay deterministic and off the host.
 
+## Daemon, event bus and standalone Desk
+
+`daemon.mjs` hosts one long-lived loopback service per user: it owns the active
+controller run, a bounded goal queue, the confirmation mailbox events and the shared
+event bus, and it is the writer of `<stateDir>/status.json` (the snapshot reader
+path `buildControllerStatus` already served). `runner.mjs` supervises runs and the
+queue, `events.mjs` is the envelope bus, `api.mjs` the HTTP and SSE transport, and
+`desk/` the static page the daemon serves at `/`.
+
+### Modules and state layout
+
+- `daemon.mjs`: lock, recovery, HTTP server wiring, mailbox folding, status writer.
+  State lives in the confirm state dir (default `<braid home>/controller`, mode
+  0700): `daemon.lock`, `daemon.token`, `daemon-state.json`, `events.jsonl`
+  (`events.jsonl.1` rotation), `status.json` next to the existing
+  `pending-confirm.json` / `answer-confirm.json` and `voice-status.json`.
+- `runner.mjs`: `createRunSupervisor` holds `active`, `starting`, `draining` and the
+  FIFO `queue` (cap `MAX_GOAL_QUEUE` 20). `submitGoal({text, mode, source})` accepts
+  `new | steer | pause | resume | stop`; the queues and events mirror
+  `run.started/queued/settled/paused/resumed/stopped`.
+- `api.mjs`: request security, static asset resolution, SSE delivery, heartbeats,
+  body caps. `daemon.mjs` injects the snapshot/status/goal/confirm closures, so the
+  transport carries no controller vocabulary beyond route names.
+- `desk/`: `index.html`, `style.css`, `app.js` and the pure `reducer.mjs`; the
+  reducer is imported directly by node tests.
+
+### Event envelope and bus invariants
+
+Envelope shape is fixed: `{ v: 1, seq, at, runId, type, payload }`. `seq` is
+monotonic across daemon restarts: opening the bus reads `.1` then the current
+`events.jsonl`, keeps the highest seq and seeds the ring from the newest window.
+The ring holds the last `events.ring` envelopes; the append-only `events.jsonl`
+rotates to a single `.1` generation when a write would pass `events.maxBytes` (a
+`.2` file is removed). Payloads past `maxEventBytes` are replaced with
+`{ truncated: true, preview }` so no single event can blow up the ring or disk.
+
+Replay: `GET /v1/events?since=<seq>` or `Last-Event-ID: <seq>`. A cursor within
+retention (`oldestAvailableSeq - 1 <= since <= lastSeq`) replays every envelope
+`seq > since` from the ring and the two files merged, de-duplicated by seq and
+sorted; a cursor past `lastSeq` or behind the retention floor answers with one
+`resync` envelope instead of a silent gap. Invariants for `resync`:
+
+- `type: "resync"`, `payload: { reason: "replay_gap" | "slow_client", oldestSeq?, dropped? }`.
+- `seq` is the daemon's current `lastSeq`, so the notice never consumes a sequence
+  number, is never appended to `events.jsonl`, and never gets replayed to another
+  client. A client that answers with `?since=<that seq>` is already at the head.
+- The client answers by reloading `GET /v1/snapshot` (the Desk reducer exposes
+  `needsSnapshot`); the daemon never fabricates the missed deltas.
+
+Slow clients: each subscriber queue holds `events.clientQueue` envelopes. On
+overflow the queue is dropped, `dropped` is counted, one `resync`
+(`reason: "slow_client"`) is queued, and further events are dropped until that
+marker is taken. This keeps a control event from being silently lost without
+notice: the subscriber learns it lost state and re-reads the snapshot, and the
+stream resumes strictly after the marker.
+
+SSE frames default message events: `id: <seq>\ndata: <envelope JSON>\n\n`, so
+`EventSource.onmessage` receives every envelope. A heartbeat comment `: hb <ts>`
+ships every `events.heartbeatMs` and its timer is unref'd; client disconnect cleans
+up timers and subscriptions.
+
+### Single-instance lock and crash recovery
+
+- Lock file `daemon.lock` (0600) holds `{ pid, port, startedAt }` and is created
+  with `O_EXCL` (`openSync(..., "wx")`). A second daemon refuses with
+  `already_running` (exit 1 on the CLI) while the recorded pid is alive
+  (`kill(pid, 0)`).
+- A lock whose pid is dead is classified by the recorded port: if the port is still
+  accepted by a live listener the start refuses `port_busy`; otherwise the stale
+  lock is removed and replaced. After listen the lock is rewritten atomically with
+  the real port. Shutdown removes the lock only when it still holds this process's
+  pid.
+- `daemon-state.json` (atomic temp+rename) persists the active run summary. On
+  startup a prior run in `running` or `awaiting_confirmation` is marked
+  `interrupted` with reason `daemon_restart` and one `run.interrupted` envelope is
+  emitted; the goal is never replayed because the last desktop action was never
+  verified against a frame and the screen may have changed since.
+- A pending question found at startup is cleared and emits `confirm.expired`
+  (`reason: "daemon_restart"`); it is never announced or auto-answered, because
+  the owner's answer belongs to a question the dead daemon had not shown. The
+  same mailbox answers stay governed by `answerConfirm` validation.
+
+### Auth and trust boundary
+
+- Bind loopback only (`daemon.host` accepts `127.0.0.1` or `::1`; other hosts fail
+  config validation). Requests whose `Host` is not a loopback name answer `403`;
+  a present `Origin` must be `http://` on a loopback name and, when known, the
+  daemon's actual port, else `403`.
+- Token: `daemon.tokenFile` (resolved against the state dir when relative) or
+  `<stateDir>/daemon.token`, generated as 32 random bytes hex at 0600 on first
+  start. Every `/v1/*` route except `POST /v1/session` requires either
+  `Authorization: Bearer <token>` or the `controller_session` cookie; comparison
+  hashes both sides with sha256 and uses `timingSafeEqual`. The token is never
+  logged, never echoed in an error body and never put in a URL by the Desk client.
+- `POST /v1/session` `{ token }` answers `200` with `Set-Cookie:
+controller_session=<token>; HttpOnly; SameSite=Strict; Path=/` or `401`.
+  `GET /?token=<token>` is accepted once for scripted sign-in and redirects `302`
+  to `/` stripping the token while setting the same cookie.
+- POST bodies require `Content-Type: application/json` (`415` otherwise), cap at
+  65536 bytes (`413`, connection closed, oversized bytes never buffered past the
+  cap), and answer `400` on invalid JSON or a non-object body.
+- Static Desk assets (`/`, `/app.js`, `/style.css`, `/reducer.mjs` and their
+  `/desk/` forms) are public on loopback so the sign-in form can load; no data
+  endpoint is. Paths are decoded, `..`/`.` segments and encoded traversal answer
+  `403`, and the resolved realpath must stay inside `desk/`. `.js` and `.mjs`
+  serve `text/javascript; charset=utf-8`, `.css` `text/css`, `.html` `text/html`,
+  all with a same-origin CSP and `nosniff`.
+
+### Routes
+
+| Method and path       | Auth             | Purpose                                                                                              |
+| --------------------- | ---------------- | ---------------------------------------------------------------------------------------------------- |
+| `GET /v1/snapshot`    | bearer or cookie | `{ status, activeRun, queue, pendingConfirm, voice, eventsCursor: { lastSeq, oldestSeq } }`          |
+| `GET /v1/events`      | bearer or cookie | SSE envelopes; `?since=` or `Last-Event-ID` replay; `resync`; heartbeats                             |
+| `POST /v1/goals`      | bearer or cookie | `{ text, mode, source }`; `new` starts or queues (`202`), directives need an active run (`409`)      |
+| `POST /v1/confirm`    | bearer or cookie | `{ confirmId?, decision }` (`allow` or `deny`) through `answerConfirm`; refusal reasons answer `409` |
+| `GET /v1/status`      | bearer or cookie | daemon-extended status snapshot                                                                      |
+| `POST /v1/session`    | token in body    | sets the HttpOnly session cookie                                                                     |
+| `GET /` and `/desk/*` | none             | static Desk bundle                                                                                   |
+
+`status.json` keeps the `buildControllerStatus` keys and adds a `daemon` block
+`{ pid, port, startedAt, clients, queueDepth, activeRunId }`; `status.mjs` owns the
+atomic writer (`writeControllerStatusFile`, 0600) while `buildControllerStatus`
+itself keeps its exact existing shape. `voice-status.json` is read-only to the
+daemon.
+
+### Standalone Desk and CLI
+
+The Desk is vanilla ESM with no framework, CDN or external font: `app.js` fetches
+`/v1/snapshot` once on boot and after each `resync`, then holds one
+`EventSource('/v1/events')`. There is no polling timer for data; the only periodic
+browser timer is the one-second confirm-card countdown. All text renders through
+`textContent`. The visual tokens are the `voice-app.module.css` light values
+(`--canvas #f5f5f7`, `--on-surface #1d1d1f`, `--on-surface-muted #5f5f65`,
+`--primary #0062cc`); the muted text pair measures 6.34:1 on white and 5.82:1 on
+the canvas, above WCAG AA.
+
+CLI: `daemon start` runs the daemon in the foreground and prints
+`{"event":"daemon_listening", port, pid}` once bound; SIGINT/SIGTERM abort the
+active session, close clients and the server, release the lock and exit 0.
+`daemon status` reads `daemon.lock` and `GET /v1/status` with the local token and
+prints `{ running, pid, port, status? }`, exiting 1 with `{ running: false }` when
+stopped. `run --live` with `daemon.enabled` true and a live lock posts the goal to
+`POST /v1/goals` instead of starting a second in-process loop; `--standalone`
+forces the legacy in-process path, and `daemon.enabled` false leaves the old
+behavior unchanged.
+
 ## Next increments
 
 1. Live capture and AX after the owner grants Screen Recording and Accessibility

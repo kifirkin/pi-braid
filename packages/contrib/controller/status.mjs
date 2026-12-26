@@ -6,16 +6,22 @@
 // than an error so a status reader always gets a parsable object.
 import {
   accessSync,
+  chmodSync,
   closeSync,
   constants as fsConstants,
   existsSync,
   fstatSync,
   lstatSync,
+  mkdirSync,
   openSync,
   readdirSync,
   readSync,
+  renameSync,
+  rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { delimiter, join, resolve } from "node:path";
 
 import {
@@ -380,6 +386,40 @@ export function buildControllerStatus({
       }),
     },
   };
+}
+
+export const STATUS_FILE = "status.json";
+
+/**
+ * Write the controller status snapshot atomically into the state dir as
+ * status.json (dir 0700, file 0600). The writer is the daemon's; readers keep
+ * reading the same file path and existing snapshot keys.
+ */
+export function writeControllerStatusFile(stateDir, snapshot) {
+  if (typeof stateDir !== "string" || !stateDir.trim()) {
+    throw new Error("status: stateDir must be a non-empty string");
+  }
+  const dir = resolve(stateDir);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  const target = join(dir, STATUS_FILE);
+  const tmp = join(
+    dir,
+    `.${STATUS_FILE}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
+  );
+  try {
+    writeFileSync(tmp, `${JSON.stringify(snapshot, null, 2)}\n`, {
+      mode: 0o600,
+    });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, target);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+  chmodSync(target, 0o600);
+  chmodSync(dir, 0o700);
+  return target;
 }
 
 function parseStatusArgs(argv) {

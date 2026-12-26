@@ -1,0 +1,882 @@
+// Controller daemon: one long-lived loopback service that owns the active
+// desktop run, the goal queue, the confirmation mailbox events and the shared
+// event bus. The single-instance lock, crash-recovery rules and atomic state
+// files keep a restarted daemon from replaying an unverified desktop action or
+// auto-confirming a pending question.
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { randomBytes } from "node:crypto";
+import { createServer } from "node:http";
+import { connect } from "node:net";
+import { join, resolve } from "node:path";
+
+import { createApiHandler, loadOrCreateDaemonToken } from "./api.mjs";
+import {
+  answerConfirm,
+  clearPending,
+  isPendingExpired,
+  readAnswer,
+  readPending,
+} from "./confirm-channel.mjs";
+import {
+  loadConfig,
+  resolveAuditDir,
+  resolveConfirmStateDir,
+  resolveConfigPath,
+} from "./config.mjs";
+import { createEventBus } from "./events.mjs";
+import { GOAL_MODES, MAX_GOAL_QUEUE, createRunSupervisor } from "./runner.mjs";
+import { buildControllerStatus, writeControllerStatusFile } from "./status.mjs";
+import { createLiveSession, readVoiceStatus } from "./voice.mjs";
+
+export const LOCK_FILE = "daemon.lock";
+export const STATE_FILE = "daemon-state.json";
+export const DEFAULT_CONFIRM_POLL_MS = 250;
+export const CONFIRM_DECISIONS = ["allow", "deny"];
+export { GOAL_MODES, MAX_GOAL_QUEUE };
+
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function resolveClock(now) {
+  if (typeof now === "function") return () => now();
+  if (now && typeof now.now === "function") return () => now.now();
+  return () => Date.now();
+}
+
+function refusalError(reason, extra = {}) {
+  const err = new Error(reason);
+  err.reason = reason;
+  err.refused = true;
+  Object.assign(err, extra);
+  return err;
+}
+
+/** True while a pid exists (EPERM still means another user's live process). */
+export function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+export function resolveDaemonStateDir({
+  config,
+  env = process.env,
+  stateDir = null,
+} = {}) {
+  if (typeof stateDir === "string" && stateDir.trim()) return resolve(stateDir);
+  const fromConfig = resolveConfirmStateDir(config, { env });
+  if (fromConfig) return resolve(fromConfig);
+  throw new Error("daemon: cannot resolve the controller state dir");
+}
+
+export function resolveDaemonRunsDir({
+  config,
+  env = process.env,
+  stateDir,
+  runsDir = null,
+} = {}) {
+  if (typeof runsDir === "string" && runsDir.trim()) return resolve(runsDir);
+  const fromConfig = resolveAuditDir(config, { env });
+  if (fromConfig) return resolve(fromConfig);
+  return join(resolve(stateDir), "runs");
+}
+
+export function lockPathFor(stateDir) {
+  return join(resolve(stateDir), LOCK_FILE);
+}
+
+export function readDaemonLock(stateDir) {
+  const path = lockPathFor(stateDir);
+  if (!existsSync(path)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    if (!isObject(parsed)) return null;
+    if (
+      !Number.isInteger(parsed.pid) ||
+      parsed.pid <= 0 ||
+      !Number.isInteger(parsed.port) ||
+      parsed.port < 0 ||
+      typeof parsed.startedAt !== "number"
+    ) {
+      return null;
+    }
+    return {
+      pid: parsed.pid,
+      port: parsed.port,
+      startedAt: parsed.startedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeLockAtomic(stateDir, record) {
+  const dir = resolve(stateDir);
+  const target = join(dir, LOCK_FILE);
+  const tmp = join(
+    dir,
+    `.${LOCK_FILE}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
+  );
+  try {
+    writeFileSync(tmp, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, target);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+  chmodSync(target, 0o600);
+  return target;
+}
+
+function writeJsonAtomic(dir, name, value) {
+  const target = join(dir, name);
+  const tmp = join(
+    dir,
+    `.${name}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
+  );
+  try {
+    writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, target);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+  chmodSync(target, 0o600);
+  return target;
+}
+
+function removeOurLock(stateDir) {
+  const lock = readDaemonLock(stateDir);
+  if (!lock) return false;
+  if (lock.pid !== process.pid) return false;
+  try {
+    rmSync(lockPathFor(stateDir), { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isPortListening(port, { host = "127.0.0.1", timeoutMs = 300 } = {}) {
+  return new Promise((resolveProbe) => {
+    let settled = false;
+    const socket = connect({ host, port });
+    const timer = setTimeout(() => done(false), timeoutMs);
+    function done(value) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolveProbe(value);
+    }
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
+}
+
+function readPersistedState(stateDir) {
+  const path = join(resolve(stateDir), STATE_FILE);
+  if (!existsSync(path)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    return isObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function defaultSessionRunner({
+  config,
+  env,
+  stateDir,
+  runsDir,
+  log,
+  sessionDeps,
+}) {
+  return {
+    async start(goalText, ctx = {}) {
+      if (config.live?.enabled !== true) {
+        throw refusalError("live_disabled");
+      }
+      return createLiveSession({
+        goal: goalText,
+        config,
+        env,
+        runsDir,
+        stateDir,
+        runId: ctx.runId,
+        log,
+        ...(sessionDeps ?? {}),
+      });
+    },
+  };
+}
+
+function sanitizePending(pending, nowValue) {
+  return {
+    confirmId: pending.confirmId,
+    runId: typeof pending.runId === "string" ? pending.runId : null,
+    goal: pending.goal,
+    proposed: pending.proposed,
+    label: pending.label ?? null,
+    frameSeq: pending.frameSeq ?? null,
+    askedAt: pending.askedAt ?? null,
+    expiresAt: pending.expiresAt,
+    expired: isPendingExpired(pending, nowValue),
+  };
+}
+
+function listenServer(serverInstance, listenHost, listenPort) {
+  return new Promise((resolveListen, rejectListen) => {
+    function onError(err) {
+      serverInstance.removeListener("listening", onListening);
+      rejectListen(err);
+    }
+    function onListening() {
+      serverInstance.removeListener("error", onError);
+      resolveListen();
+    }
+    serverInstance.once("error", onError);
+    serverInstance.once("listening", onListening);
+    serverInstance.listen(listenPort, listenHost);
+  });
+}
+
+/**
+ * Create the controller daemon. `start()` acquires the lock, recovers prior
+ * state, opens the event bus and starts the loopback server; `stop()` aborts
+ * the active session, closes SSE clients and the server, releases only its
+ * own lock and resolves once shutdown finished.
+ */
+export function createControllerDaemon({
+  config = null,
+  env = process.env,
+  configPath,
+  stateDir = null,
+  runsDir = null,
+  voiceDir = null,
+  host = null,
+  port = null,
+  tokenFile = null,
+  sessionRunner = null,
+  sessionDeps = null,
+  deskDir = undefined,
+  log = () => {},
+  now = null,
+  confirmPollMs = DEFAULT_CONFIRM_POLL_MS,
+  confirmWatcher = true,
+} = {}) {
+  const clock = resolveClock(now);
+  const effectiveConfig = config ?? loadConfig({ env, configPath }).config;
+  const resolvedConfigPath =
+    configPath ?? resolveConfigPath({ env }) ?? undefined;
+  const effectiveStateDir = resolveDaemonStateDir({
+    config: effectiveConfig,
+    env,
+    stateDir,
+  });
+  const effectiveRunsDir = resolveDaemonRunsDir({
+    config: effectiveConfig,
+    env,
+    stateDir: effectiveStateDir,
+    runsDir,
+  });
+  const effectiveHost = host ?? effectiveConfig.daemon?.host ?? "127.0.0.1";
+  const configuredPort = Number.isInteger(port)
+    ? port
+    : (effectiveConfig.daemon?.port ?? 8792);
+  const effectiveTokenFile =
+    tokenFile ?? effectiveConfig.daemon?.tokenFile ?? null;
+  const effectiveVoiceDir = voiceDir ? resolve(voiceDir) : null;
+  const runner =
+    sessionRunner ??
+    defaultSessionRunner({
+      config: effectiveConfig,
+      env,
+      stateDir: effectiveStateDir,
+      runsDir: effectiveRunsDir,
+      log,
+      sessionDeps,
+    });
+  if (!runner || typeof runner.start !== "function") {
+    throw new Error("daemon: sessionRunner must provide start(goalText)");
+  }
+
+  const startedAtMs = clock();
+  let portValue = 0;
+  let started = false;
+  let stopping = false;
+  let server = null;
+  let events = null;
+  let apiHandle = null;
+  let tokenInfo = null;
+  let confirmTimer = null;
+  let announcedConfirmId = null;
+  let closedResolve = null;
+  const closedPromise = new Promise((resolveClosed) => {
+    closedResolve = resolveClosed;
+  });
+
+  function emit(type, payload = null, options = {}) {
+    if (!events) return null;
+    return events.emit(type, payload, options);
+  }
+
+  const supervisor = createRunSupervisor({
+    runner,
+    emit,
+    clock,
+    onPersist: () => persistAfterChange(),
+    stopping: () => stopping,
+  });
+
+  const sessionContext = () => ({
+    stateDir: effectiveStateDir,
+    runsDir: effectiveRunsDir,
+    config: effectiveConfig,
+    env,
+  });
+
+  function statusSnapshot() {
+    const base = buildControllerStatus({
+      env,
+      configPath: resolvedConfigPath,
+      runsDir: effectiveRunsDir,
+      stateDir: effectiveStateDir,
+      now: clock(),
+    });
+    const active = supervisor.activeRun();
+    return {
+      ...base,
+      daemon: {
+        pid: process.pid,
+        port: portValue,
+        startedAt: startedAtMs,
+        clients: apiHandle ? apiHandle.clientCount() : 0,
+        queueDepth: supervisor.queueSnapshot().length,
+        activeRunId: active ? active.runId : null,
+      },
+    };
+  }
+
+  function writeStatus() {
+    try {
+      writeControllerStatusFile(effectiveStateDir, statusSnapshot());
+    } catch (err) {
+      log("daemon_status_write_error", {
+        error: String(err?.message ?? err),
+      });
+    }
+  }
+
+  function persistDaemonState() {
+    const active = supervisor.activeRun();
+    const summary = active
+      ? {
+          runId: active.runId,
+          goal: active.goal,
+          source: active.source,
+          startedAt: active.startedAt,
+          status: supervisor.activeRunSnapshot()?.status ?? "running",
+          auditPath: active.auditPath ?? null,
+        }
+      : null;
+    try {
+      writeJsonAtomic(effectiveStateDir, STATE_FILE, {
+        activeRun: summary,
+        updatedAt: clock(),
+      });
+    } catch (err) {
+      log("daemon_state_write_error", {
+        error: String(err?.message ?? err),
+      });
+    }
+  }
+
+  function persistAfterChange() {
+    persistDaemonState();
+    writeStatus();
+  }
+
+  /** Fold the shared mailbox into bus events. Recovery runs once at startup:
+   *  a pending question from a dead daemon is cleared and expired, never
+   *  announced or answered. */
+  function checkConfirmMailbox({ recovery = false } = {}) {
+    const nowValue = clock();
+    const pending = readPending(effectiveStateDir);
+    const answer = readAnswer(effectiveStateDir);
+    const activeRunId = supervisor.activeRun()?.runId ?? null;
+    if (pending) {
+      const answered = answer && answer.confirmId === pending.confirmId;
+      if (answered) {
+        if (announcedConfirmId === pending.confirmId) {
+          emit(
+            "confirm.resolved",
+            {
+              confirmId: answer.confirmId,
+              ok: answer.ok === true,
+              at: answer.at,
+            },
+            { runId: pending.runId ?? activeRunId },
+          );
+          announcedConfirmId = null;
+          writeStatus();
+        }
+        return null;
+      }
+      if (recovery) {
+        clearPending(effectiveStateDir);
+        emit(
+          "confirm.expired",
+          { confirmId: pending.confirmId, reason: "daemon_restart" },
+          { runId: pending.runId ?? null },
+        );
+        announcedConfirmId = null;
+        return null;
+      }
+      if (isPendingExpired(pending, nowValue)) {
+        clearPending(effectiveStateDir);
+        emit(
+          "confirm.expired",
+          { confirmId: pending.confirmId, reason: "expired" },
+          { runId: pending.runId ?? activeRunId },
+        );
+        if (announcedConfirmId === pending.confirmId) announcedConfirmId = null;
+        writeStatus();
+        return null;
+      }
+      if (announcedConfirmId !== pending.confirmId) {
+        announcedConfirmId = pending.confirmId;
+        emit("confirm.requested", sanitizePending(pending, nowValue), {
+          runId: pending.runId ?? activeRunId,
+        });
+        writeStatus();
+      }
+      return sanitizePending(pending, nowValue);
+    }
+    if (announcedConfirmId) {
+      const resolvedId = announcedConfirmId;
+      announcedConfirmId = null;
+      if (answer && answer.confirmId === resolvedId) {
+        emit(
+          "confirm.resolved",
+          { confirmId: resolvedId, ok: answer.ok === true, at: answer.at },
+          { runId: activeRunId },
+        );
+      } else {
+        emit(
+          "confirm.expired",
+          { confirmId: resolvedId, reason: "cleared" },
+          { runId: activeRunId },
+        );
+      }
+      writeStatus();
+    }
+    return null;
+  }
+
+  function voiceSnapshot() {
+    const fromState = readVoiceStatus(effectiveStateDir);
+    if (fromState) return fromState;
+    if (effectiveVoiceDir && effectiveVoiceDir !== effectiveStateDir) {
+      return readVoiceStatus(effectiveVoiceDir);
+    }
+    return null;
+  }
+
+  function snapshot() {
+    return {
+      status: statusSnapshot(),
+      activeRun: supervisor.activeRunSnapshot(),
+      queue: supervisor.queueSnapshot(),
+      pendingConfirm: checkConfirmMailbox(),
+      voice: voiceSnapshot(),
+      eventsCursor: {
+        lastSeq: events ? events.lastSeq : 0,
+        oldestSeq: events ? events.oldestAvailableSeq() : 1,
+      },
+    };
+  }
+
+  function submitGoal(body) {
+    return supervisor.submitGoal(body, sessionContext());
+  }
+
+  async function answerConfirmRequest(body = {}) {
+    if (!isObject(body)) {
+      return { status: 400, body: { ok: false, reason: "invalid_body" } };
+    }
+    const decision = body.decision;
+    if (!CONFIRM_DECISIONS.includes(decision)) {
+      return { status: 400, body: { ok: false, reason: "invalid_decision" } };
+    }
+    const ok = decision === "allow";
+    const pendingBefore = readPending(effectiveStateDir);
+    let confirmId = body.confirmId;
+    if (confirmId === undefined || confirmId === null || confirmId === "") {
+      if (!pendingBefore) {
+        return {
+          status: 409,
+          body: { ok: false, reason: "no_pending_confirmation" },
+        };
+      }
+      confirmId = pendingBefore.confirmId;
+    }
+    const result = answerConfirm(effectiveStateDir, {
+      confirmId,
+      ok,
+      now: clock(),
+    });
+    const activeRunId = supervisor.activeRun()?.runId ?? null;
+    if (result.refused === true) {
+      if (result.reason === "confirmation_expired") {
+        clearPending(effectiveStateDir);
+        if (announcedConfirmId === confirmId) announcedConfirmId = null;
+        emit(
+          "confirm.expired",
+          {
+            confirmId: typeof confirmId === "string" ? confirmId : null,
+            reason: "confirmation_expired",
+          },
+          { runId: pendingBefore?.runId ?? activeRunId },
+        );
+        writeStatus();
+      }
+      return {
+        status: 409,
+        body: {
+          ok: false,
+          reason: result.reason,
+          ...(result.expected ? { expected: result.expected } : {}),
+        },
+      };
+    }
+    if (announcedConfirmId === result.confirmId) announcedConfirmId = null;
+    emit(
+      "confirm.resolved",
+      { confirmId: result.confirmId, ok: result.ok === true, at: result.at },
+      { runId: pendingBefore?.runId ?? activeRunId },
+    );
+    writeStatus();
+    return {
+      status: 200,
+      body: { ok: true, confirmId: result.confirmId, decision },
+    };
+  }
+
+  const surface = {
+    get events() {
+      return events;
+    },
+    snapshot,
+    statusSnapshot,
+    submitGoal,
+    answerConfirm: answerConfirmRequest,
+  };
+
+  async function acquireLock() {
+    mkdirSync(effectiveStateDir, { recursive: true, mode: 0o700 });
+    chmodSync(effectiveStateDir, 0o700);
+    const lockPath = lockPathFor(effectiveStateDir);
+    if (existsSync(lockPath)) {
+      const existing = readDaemonLock(effectiveStateDir);
+      if (existing && isPidAlive(existing.pid)) {
+        throw refusalError("already_running", {
+          pid: existing.pid,
+          port: existing.port,
+        });
+      }
+      if (existing && existing.port > 0) {
+        const listening = await isPortListening(existing.port);
+        if (listening) {
+          throw refusalError("port_busy", { port: existing.port });
+        }
+      }
+      rmSync(lockPath, { force: true });
+    }
+    let fd;
+    try {
+      fd = openSync(lockPath, "wx", 0o600);
+    } catch (err) {
+      const existing = readDaemonLock(effectiveStateDir);
+      if (err?.code === "EEXIST" || (existing && isPidAlive(existing.pid))) {
+        throw refusalError("already_running", {
+          pid: existing?.pid ?? null,
+          port: existing?.port ?? null,
+        });
+      }
+      throw err;
+    }
+    try {
+      writeFileSync(
+        fd,
+        JSON.stringify({
+          pid: process.pid,
+          port: 0,
+          startedAt: startedAtMs,
+        }),
+      );
+    } finally {
+      closeSync(fd);
+    }
+    chmodSync(lockPath, 0o600);
+    writeLockAtomic(effectiveStateDir, {
+      pid: process.pid,
+      port: 0,
+      startedAt: startedAtMs,
+    });
+  }
+
+  function recoverOnStartup() {
+    const prior = readPersistedState(effectiveStateDir);
+    const priorRun = isObject(prior?.activeRun) ? prior.activeRun : null;
+    if (priorRun) {
+      const previousStatus =
+        typeof priorRun.status === "string" ? priorRun.status : null;
+      if (
+        previousStatus === "running" ||
+        previousStatus === "awaiting_confirmation"
+      ) {
+        emit(
+          "run.interrupted",
+          {
+            runId: typeof priorRun.runId === "string" ? priorRun.runId : null,
+            goal: typeof priorRun.goal === "string" ? priorRun.goal : "",
+            previousStatus,
+            reason: "daemon_restart",
+          },
+          { runId: typeof priorRun.runId === "string" ? priorRun.runId : null },
+        );
+      }
+    }
+    persistDaemonState();
+    checkConfirmMailbox({ recovery: true });
+  }
+
+  async function start() {
+    if (started) {
+      return { pid: process.pid, port: portValue, host: effectiveHost };
+    }
+    if (stopping) throw new Error("daemon: cannot start after stop");
+    await acquireLock();
+    try {
+      tokenInfo = loadOrCreateDaemonToken({
+        stateDir: effectiveStateDir,
+        tokenFile: effectiveTokenFile,
+      });
+      events = createEventBus({
+        stateDir: effectiveStateDir,
+        ringSize: effectiveConfig.events?.ring,
+        maxBytes: effectiveConfig.events?.maxBytes,
+        clientQueue: effectiveConfig.events?.clientQueue,
+        now: clock,
+      });
+      recoverOnStartup();
+      apiHandle = createApiHandler({
+        daemon: surface,
+        token: tokenInfo.token,
+        getPort: () => portValue,
+        heartbeatMs: effectiveConfig.events?.heartbeatMs,
+        clientQueue: effectiveConfig.events?.clientQueue,
+        deskDir,
+        now: clock,
+      });
+      server = createServer(apiHandle.handle);
+      server.on("clientError", (_err, socket) => {
+        try {
+          socket.end("HTTP/1.1 400 Bad Request\r\n\r\n");
+        } catch {
+          // Socket already closed.
+        }
+      });
+      try {
+        await listenServer(server, effectiveHost, configuredPort);
+      } catch (err) {
+        if (err?.code === "EADDRINUSE") {
+          throw refusalError("port_busy", { port: configuredPort });
+        }
+        if (err?.code === "EADDRNOTAVAIL" || err?.code === "EACCES") {
+          throw refusalError("bind_failed", { port: configuredPort });
+        }
+        throw err;
+      }
+      const address = server.address();
+      portValue =
+        address && typeof address === "object" ? address.port : configuredPort;
+      writeLockAtomic(effectiveStateDir, {
+        pid: process.pid,
+        port: portValue,
+        startedAt: startedAtMs,
+      });
+      started = true;
+      emit("daemon.started", {
+        pid: process.pid,
+        port: portValue,
+        host: effectiveHost,
+        startedAt: startedAtMs,
+      });
+      writeStatus();
+      if (confirmWatcher) {
+        confirmTimer = setInterval(
+          () => {
+            try {
+              checkConfirmMailbox();
+            } catch {
+              // A mailbox read failure leaves the next tick to retry.
+            }
+          },
+          Math.max(1, confirmPollMs),
+        );
+        confirmTimer.unref?.();
+      }
+      return { pid: process.pid, port: portValue, host: effectiveHost };
+    } catch (err) {
+      if (server) {
+        try {
+          server.close();
+        } catch {
+          // Not listening yet.
+        }
+      }
+      if (apiHandle) {
+        try {
+          apiHandle.closeSseClients();
+        } catch {
+          // No clients yet.
+        }
+      }
+      try {
+        events?.close();
+      } catch {
+        // Best-effort bus shutdown on a failed start.
+      }
+      removeOurLock(effectiveStateDir);
+      throw err;
+    }
+  }
+
+  async function stop({ reason = "shutdown" } = {}) {
+    if (stopping) return closedPromise;
+    stopping = true;
+    if (confirmTimer) {
+      clearInterval(confirmTimer);
+      confirmTimer = null;
+    }
+    if (started && events) {
+      try {
+        emit("daemon.stopping", { pid: process.pid, reason });
+      } catch {
+        // The stop path continues even if the event append failed.
+      }
+      await new Promise((resolveTick) => setImmediate(resolveTick));
+    }
+    if (apiHandle) {
+      try {
+        apiHandle.closeSseClients();
+      } catch {
+        // Closing a client that went away needs no retry.
+      }
+    }
+    const active = supervisor.activeRun();
+    if (active) {
+      if (typeof active.handle?.abort === "function") {
+        try {
+          active.handle.abort("daemon_stopping");
+        } catch {
+          // The settle path still records the outcome.
+        }
+      }
+      if (
+        active.handle?.settled &&
+        typeof active.handle.settled.then === "function"
+      ) {
+        await Promise.race([
+          Promise.resolve(active.handle.settled).catch(() => null),
+          new Promise((resolveTimeout) => {
+            const timer = setTimeout(resolveTimeout, 300);
+            timer.unref?.();
+          }),
+        ]);
+      }
+    }
+    persistDaemonState();
+    writeStatus();
+    if (server) {
+      const toClose = server;
+      server = null;
+      await new Promise((resolveClose) => {
+        try {
+          toClose.close(() => resolveClose());
+          toClose.closeAllConnections?.();
+        } catch {
+          resolveClose();
+        }
+      });
+    }
+    if (events) {
+      try {
+        events.close();
+      } catch {
+        // Best-effort subscriber close.
+      }
+    }
+    removeOurLock(effectiveStateDir);
+    started = false;
+    closedResolve?.();
+    return closedPromise;
+  }
+
+  return {
+    get stateDir() {
+      return effectiveStateDir;
+    },
+    get runsDir() {
+      return effectiveRunsDir;
+    },
+    get host() {
+      return effectiveHost;
+    },
+    get port() {
+      return portValue;
+    },
+    get startedAt() {
+      return startedAtMs;
+    },
+    get started() {
+      return started;
+    },
+    get events() {
+      return events;
+    },
+    get tokenPath() {
+      return tokenInfo?.path ?? null;
+    },
+    get closed() {
+      return closedPromise;
+    },
+    start,
+    stop,
+    snapshot,
+    statusSnapshot,
+    submitGoal: (body) => submitGoal(body),
+    answerConfirm: (body) => answerConfirmRequest(body),
+    checkConfirmMailbox,
+  };
+}

@@ -74,6 +74,22 @@ export const DEFAULT_LOOP = { ...DEFAULT_LOOP_LIMITS };
 
 export const DEFAULT_CONFIRM = { stateDir: "controller" };
 
+export const DEFAULT_DAEMON = {
+  enabled: false,
+  host: "127.0.0.1",
+  port: 8792,
+  tokenFile: null,
+};
+
+export const DEFAULT_EVENTS = {
+  ring: 2000,
+  maxBytes: 4194304,
+  clientQueue: 256,
+  heartbeatMs: 15000,
+};
+
+export const LOOPBACK_HOSTS = ["127.0.0.1", "::1"];
+
 /** Fresh copy of the built-in defaults. */
 export function defaultConfig() {
   return {
@@ -108,6 +124,8 @@ export function defaultConfig() {
     loop: { ...DEFAULT_LOOP },
     confirm: { ...DEFAULT_CONFIRM },
     live: { ...DEFAULT_LIVE },
+    daemon: { ...DEFAULT_DAEMON },
+    events: { ...DEFAULT_EVENTS },
   };
 }
 
@@ -458,6 +476,53 @@ function validateConfirm(user, path, warnings) {
   }
 }
 
+function validateLoopbackHost(value, path) {
+  expectString(value, path);
+  if (!LOOPBACK_HOSTS.includes(value)) {
+    fail(
+      path,
+      `must be a loopback host (${LOOPBACK_HOSTS.join(" or ")}), got ${JSON.stringify(value)}`,
+    );
+  }
+}
+
+function validateDaemon(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(Object.keys(DEFAULT_DAEMON));
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    const value = user[key];
+    if (key === "enabled") {
+      if (typeof value !== "boolean") fail(at, "must be a boolean");
+    } else if (key === "host") {
+      validateLoopbackHost(value, at);
+    } else if (key === "port") {
+      expectFiniteNumber(value, at, { integer: true, min: 0, max: 65535 });
+    } else if (key === "tokenFile") {
+      if (value !== null && (typeof value !== "string" || !value.trim())) {
+        fail(at, "must be null or a non-empty string");
+      }
+    }
+  }
+}
+
+function validateEvents(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(Object.keys(DEFAULT_EVENTS));
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    expectFiniteNumber(user[key], at, { integer: true, min: 1 });
+  }
+}
+
 function pickKnown(base, user) {
   if (Array.isArray(base)) return Array.isArray(user) ? [...user] : [...base];
   if (isPlainObject(base) && isPlainObject(user)) {
@@ -527,6 +592,8 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
     loop: { ...base.loop },
     confirm: { ...base.confirm },
     live: { ...base.live },
+    daemon: { ...base.daemon },
+    events: { ...base.events },
   };
   const validators = {
     thresholds: validateThresholds,
@@ -541,6 +608,8 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
     loop: validateLoop,
     confirm: validateConfirm,
     live: validateLive,
+    daemon: validateDaemon,
+    events: validateEvents,
   };
   for (const key of Object.keys(input)) {
     if (!(key in validators)) {
@@ -607,6 +676,8 @@ export function applyEnvOverrides(config, { env = process.env } = {}) {
     loop: { ...config.loop },
     confirm: { ...config.confirm },
     live: { ...config.live },
+    daemon: { ...config.daemon },
+    events: { ...config.events },
   };
   const numeric = [
     ["JEV_CONTROLLER_STOP_AT", "thresholds", "stopAt", { min: 0, max: 1 }],
@@ -652,6 +723,31 @@ export function applyEnvOverrides(config, { env = process.env } = {}) {
       "loop",
       "maxSteps",
       { integer: true, min: 1, max: 1000 },
+    ],
+    [
+      "JEV_CONTROLLER_DAEMON_PORT",
+      "daemon",
+      "port",
+      { integer: true, min: 0, max: 65535 },
+    ],
+    ["JEV_CONTROLLER_EVENTS_RING", "events", "ring", { integer: true, min: 1 }],
+    [
+      "JEV_CONTROLLER_EVENTS_MAX_BYTES",
+      "events",
+      "maxBytes",
+      { integer: true, min: 1 },
+    ],
+    [
+      "JEV_CONTROLLER_EVENTS_CLIENT_QUEUE",
+      "events",
+      "clientQueue",
+      { integer: true, min: 1 },
+    ],
+    [
+      "JEV_CONTROLLER_EVENTS_HEARTBEAT_MS",
+      "events",
+      "heartbeatMs",
+      { integer: true, min: 1 },
     ],
   ];
   for (const [name, section, field, bounds] of numeric) {
@@ -715,6 +811,29 @@ export function applyEnvOverrides(config, { env = process.env } = {}) {
         `must be true or false (got ${JSON.stringify(liveEnabled)})`,
       );
   }
+  const daemonEnabled = String(env?.JEV_CONTROLLER_DAEMON_ENABLED ?? "")
+    .trim()
+    .toLowerCase();
+  if (daemonEnabled) {
+    if (daemonEnabled === "1" || daemonEnabled === "true")
+      out.daemon.enabled = true;
+    else if (daemonEnabled === "0" || daemonEnabled === "false")
+      out.daemon.enabled = false;
+    else
+      fail(
+        "env.JEV_CONTROLLER_DAEMON_ENABLED",
+        `must be true or false (got ${JSON.stringify(daemonEnabled)})`,
+      );
+  }
+  const daemonHost = String(env?.JEV_CONTROLLER_DAEMON_HOST ?? "").trim();
+  if (daemonHost) {
+    validateLoopbackHost(daemonHost, "env.JEV_CONTROLLER_DAEMON_HOST");
+    out.daemon.host = daemonHost;
+  }
+  const daemonTokenFile = String(
+    env?.JEV_CONTROLLER_DAEMON_TOKEN_FILE ?? "",
+  ).trim();
+  if (daemonTokenFile) out.daemon.tokenFile = daemonTokenFile;
   return out;
 }
 

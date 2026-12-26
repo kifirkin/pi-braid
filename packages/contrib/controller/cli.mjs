@@ -56,6 +56,13 @@ import { createControllerLoop } from "./loop.mjs";
 import { prepareVoice, runVoiceDriver } from "./voice.mjs";
 import { runStatus } from "./status.mjs";
 import {
+  createControllerDaemon,
+  isPidAlive,
+  readDaemonLock,
+  resolveDaemonStateDir,
+} from "./daemon.mjs";
+import { readDaemonToken } from "./api.mjs";
+import {
   benchmarkReplay,
   createFixtureTransport,
   createVirtualClock,
@@ -110,7 +117,9 @@ export const USAGE = `usage: cli.mjs <command> [options]
   decide --state <json|@file> [--goal X] [--image <path>] [--provider id] [--live] [--json]
   replay <trace.jsonl> [--json]
   run --goal <goal> --trace <trace.jsonl> [--text <text>] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]
-  run --live --goal <goal> [--enable] [--persistent] [--text <text>] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]
+  run --live --goal <goal> [--enable] [--persistent] [--text <text>] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--standalone] [--json]
+  daemon start [--state-dir <dir>] [--config <path>]
+  daemon status [--state-dir <dir>] [--config <path>]
   voice [--voice-dir <dir>] [--runs-dir <dir>] [--state-dir <dir>] [--enable] [--no-keep] [--max-steps N] [--json] [--dry-run]
   confirm <confirmId> --ok | --decline [--state-dir <dir>] [--json]
   executor plan --decision-json <json|@file>
@@ -1683,6 +1692,7 @@ function parseRunArgs(argv) {
     text: null,
     waitConfirm: false,
     stateDir: null,
+    standalone: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -1713,6 +1723,8 @@ function parseRunArgs(argv) {
       options.persistent = true;
     } else if (arg === "--wait-confirm") {
       options.waitConfirm = true;
+    } else if (arg === "--standalone") {
+      options.standalone = true;
     } else if (arg === "--state-dir") {
       options.stateDir = takeValue(argv, i, arg);
       i++;
@@ -2127,6 +2139,16 @@ export async function runLoop(
     confirmChannel,
   };
   if (options.live) {
+    if (!options.standalone && config.daemon?.enabled === true) {
+      const routed = await routeRunToDaemon({
+        goal: options.goal,
+        config,
+        env,
+        fetchImpl,
+        log,
+      });
+      if (routed !== null) return routed;
+    }
     const disabled = liveDisabled(config, options.enable);
     if (disabled) {
       log(JSON.stringify(disabled, null, 2));
@@ -2135,6 +2157,68 @@ export async function runLoop(
     return runLiveLoop(options, config, deps);
   }
   return runFixtureLoop(options, config, deps);
+}
+
+/** POST one goal to a live daemon when daemon.enabled is true. Returns null
+ *  when no live daemon lock exists, so the caller keeps the standalone path. */
+async function routeRunToDaemon({ goal, config, env, fetchImpl, log }) {
+  const stateDir = resolveConfirmStateDir(config, { env });
+  if (!stateDir) return null;
+  const lock = readDaemonLock(stateDir);
+  if (!lock || lock.port <= 0 || !isPidAlive(lock.pid)) return null;
+  const token = readDaemonToken({
+    stateDir,
+    tokenFile: config.daemon?.tokenFile ?? null,
+  });
+  if (!token) {
+    const refusal = {
+      ok: false,
+      refused: true,
+      reason: "daemon_token_missing",
+      pid: lock.pid,
+      port: lock.port,
+    };
+    log(JSON.stringify(refusal, null, 2));
+    return refusal;
+  }
+  const fetchFn =
+    typeof fetchImpl === "function" ? fetchImpl : globalThis.fetch;
+  let response;
+  try {
+    response = await fetchFn(`http://127.0.0.1:${lock.port}/v1/goals`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ text: goal, source: "cli", mode: "new" }),
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch (err) {
+    const refusal = {
+      ok: false,
+      refused: true,
+      reason: "daemon_unreachable",
+      pid: lock.pid,
+      port: lock.port,
+    };
+    log(JSON.stringify(refusal, null, 2));
+    return refusal;
+  }
+  let payload = {};
+  try {
+    payload = await response.json();
+  } catch {
+    payload = {};
+  }
+  const output = {
+    ...payload,
+    daemon: true,
+    statusCode: response.status,
+  };
+  if (!response.ok) output.refused = true;
+  log(JSON.stringify(output, null, 2));
+  return output;
 }
 
 function parseConfirmArgs(argv) {
@@ -2577,6 +2661,183 @@ export async function runProbe(
   });
 }
 
+function parseDaemonArgs(argv) {
+  const [sub, ...rest] = argv;
+  if (sub !== "start" && sub !== "status") {
+    throw new Error(
+      "daemon: usage is `daemon start|status [--state-dir <dir>] [--config <path>]`",
+    );
+  }
+  const options = { sub, stateDir: null, configPath: null };
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg === "--state-dir") {
+      options.stateDir = takeValue(rest, i, arg);
+      i++;
+    } else if (arg === "--config") {
+      options.configPath = takeValue(rest, i, arg);
+      i++;
+    } else if (arg === "--json") {
+      // The daemon commands always print JSON.
+    } else {
+      throw new Error(`daemon: unknown argument ${arg}`);
+    }
+  }
+  return options;
+}
+
+/**
+ * daemon status: read the single-instance lock and, when its pid is alive, ask
+ * the loopback "/v1/status" endpoint with the token file value read locally.
+ * Prints JSON; a stopped daemon answers { running: false } and exits 1.
+ */
+export async function runDaemonStatus({
+  config,
+  env = process.env,
+  stateDir,
+  log = console.log,
+  fetchImpl = null,
+  timeoutMs = 2000,
+} = {}) {
+  const resolved = stateDir
+    ? resolve(stateDir)
+    : resolveDaemonStateDir({ config, env });
+  const lock = readDaemonLock(resolved);
+  if (!lock || !isPidAlive(lock.pid)) {
+    log(JSON.stringify({ running: false }));
+    return { running: false };
+  }
+  const token = readDaemonToken({
+    stateDir: resolved,
+    tokenFile: config?.daemon?.tokenFile ?? null,
+  });
+  let status = null;
+  let error = null;
+  if (lock.port > 0 && token) {
+    const fetchFn =
+      typeof fetchImpl === "function" ? fetchImpl : globalThis.fetch;
+    try {
+      const response = await fetchFn(
+        `http://127.0.0.1:${lock.port}/v1/status`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(timeoutMs),
+        },
+      );
+      if (response.ok) status = await response.json();
+      else error = `http_${response.status}`;
+    } catch {
+      error = "status_unavailable";
+    }
+  } else if (!token) {
+    error = "token_missing";
+  }
+  const out = { running: true, pid: lock.pid, port: lock.port };
+  if (status) out.status = status;
+  if (error) out.error = error;
+  log(JSON.stringify(out, null, 2));
+  return out;
+}
+
+/**
+ * daemon start: run the loopback daemon in the foreground until SIGINT or
+ * SIGTERM, printing one JSON listening line as soon as the socket is bound. A
+ * live lock prints a structured already_running error to stderr and exits 1.
+ */
+export async function runDaemon(
+  argv,
+  {
+    env = process.env,
+    log = console.log,
+    errorLog = console.error,
+    configPath,
+    stateDir = null,
+    sessionRunner = null,
+    sessionDeps = null,
+    fetchImpl = null,
+    now = null,
+    daemonDeps = {},
+    createDaemon = createControllerDaemon,
+    installSignals = true,
+  } = {},
+) {
+  const options = parseDaemonArgs(argv);
+  const effectiveConfigPath = options.configPath ?? configPath;
+  const config = loadConfig({ env, configPath: effectiveConfigPath }).config;
+  const resolvedStateDir = resolveDaemonStateDir({
+    config,
+    env,
+    stateDir: options.stateDir ?? stateDir,
+  });
+  if (options.sub === "status") {
+    return await runDaemonStatus({
+      config,
+      env,
+      stateDir: resolvedStateDir,
+      log,
+      fetchImpl,
+    });
+  }
+  const daemon = createDaemon({
+    ...daemonDeps,
+    config,
+    env,
+    configPath: effectiveConfigPath,
+    stateDir: resolvedStateDir,
+    ...(sessionRunner ? { sessionRunner } : {}),
+    ...(sessionDeps ? { sessionDeps } : {}),
+    ...(now ? { now } : {}),
+  });
+  const onSigint = () => {
+    void daemon.stop({ reason: "sigint" });
+  };
+  const onSigterm = () => {
+    void daemon.stop({ reason: "sigterm" });
+  };
+  if (installSignals && typeof process.on === "function") {
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
+  }
+  function removeSignals() {
+    if (!installSignals || typeof process.off !== "function") return;
+    process.off("SIGINT", onSigint);
+    process.off("SIGTERM", onSigterm);
+  }
+  let info;
+  try {
+    info = await daemon.start();
+  } catch (err) {
+    removeSignals();
+    if (err?.reason) {
+      const refusal = {
+        ok: false,
+        refused: true,
+        reason: err.reason,
+        ...(err.pid !== undefined ? { pid: err.pid } : {}),
+        ...(err.port !== undefined ? { port: err.port } : {}),
+      };
+      errorLog(JSON.stringify(refusal));
+      return refusal;
+    }
+    throw err;
+  }
+  log(
+    JSON.stringify({
+      event: "daemon_listening",
+      port: info.port,
+      pid: info.pid,
+    }),
+  );
+  await daemon.closed;
+  removeSignals();
+  return {
+    ok: true,
+    event: "daemon_stopped",
+    port: info.port,
+    pid: info.pid,
+  };
+}
+
 async function main(argv = process.argv.slice(2)) {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
@@ -2623,6 +2884,13 @@ async function main(argv = process.argv.slice(2)) {
   if (cmd === "live") {
     const result = runLive(rest);
     if (result && result.refused === true) process.exitCode = 1;
+    return;
+  }
+  if (cmd === "daemon") {
+    const result = await runDaemon(rest, { installSignals: true });
+    if (result && (result.refused === true || result.running === false)) {
+      process.exitCode = 1;
+    }
     return;
   }
   if (cmd === "executor") {
