@@ -13,11 +13,15 @@
  * other action is touched and nothing is refused.
  *
  * The `tool_result` hook: on herdr 0.9.3 a fire-and-forget prompt can return
- * success while its text sits staged in the target's input editor. A short
- * bounded probe (`herdr agent get`) checks whether the target moved to
- * `working` or wrote a fresh session file; after two probes on a still-`idle`
- * target, one agent-level Enter is sent (`herdr agent send-keys <target>
- * enter`) and the verdict is appended to the tool result.
+ * `Prompt submitted` while its text sits staged in the target's input editor.
+ * A short bounded probe checks `herdr agent get` and the session file mtime;
+ * the guard NEVER sends keys. Auto-Enter is refused on purpose: agent-level
+ * `send-keys` does not submit pi's TUI composer, blind raw Enter can submit
+ * foreign editor content, and `herdr agent get` can report a stale `idle`
+ * right after a real submit. When the target is still `idle` with no fresh
+ * session write, the guard appends a warning with the manual verified steps
+ * (`herdr_pane` Enter on the pane ID only after checking the pane screen and
+ * session `.jsonl`) and raises one `warning` notify.
  *
  * Escape hatch: `wait: "settle"` is a string rather than a boolean and passes
  * through untouched, for a caller that really means to block.
@@ -43,11 +47,11 @@ export const NOTICE = "dispatch guard: wait forced to false on prompt";
 /** The herdr executable. */
 const HERDR = "herdr";
 
-/** Per-CLI-call ceiling; three probes plus one Enter stay within an 18s budget. */
+/** Per-CLI-call ceiling; two probes stay within a 12s budget. */
 const COMMAND_TIMEOUT_MS = 1000;
 
-/** Waits before each probe: two idle probes (~9s), then the post-Enter probe. */
-const PROBE_WAITS_MS = [4000, 5000, 5000] as const;
+/** Waits before each probe: two checks at about 4s and 9s after the prompt result. */
+const PROBE_WAITS_MS = [4000, 5000] as const;
 
 export interface DispatchGuardExecResult {
   code: number;
@@ -81,37 +85,26 @@ interface ProbeOutcome {
 
 type Verdict =
   | { kind: "confirmed"; evidence: string }
-  | { kind: "auto-enter-confirmed" }
-  | { kind: "auto-enter-unconfirmed"; state: string; enterError?: string }
+  | { kind: "staged-unfired"; state: string }
   | { kind: "not-confirmed"; state: string }
   | { kind: "probe-failed"; error: string };
 
 /**
- * Rewrites and auto-enters counted per session, keyed by the session manager:
- * that object lives as long as the session does, so a new session starts the
- * counts at zero. Braid extensions hold this in `getExtensionState`; this one
- * loads standalone.
+ * Rewrites counted per session, keyed by the session manager: that object lives
+ * as long as the session does, so a new session starts the count at zero. Braid
+ * extensions hold this in `getExtensionState`; this one loads standalone.
  */
-const sessionCounts = new WeakMap<
-  object,
-  { rewrites: number; autoEnters: number }
->();
+const sessionCounts = new WeakMap<object, { rewrites: number }>();
 
-function countFor(ctx: ExtensionContext): {
-  rewrites: number;
-  autoEnters: number;
-} {
+function countFor(ctx: ExtensionContext): { rewrites: number } {
   const key = ctx.sessionManager as unknown as object;
   let count = sessionCounts.get(key);
   if (!count) {
-    count = { rewrites: 0, autoEnters: 0 };
+    count = { rewrites: 0 };
     sessionCounts.set(key, count);
   }
   return count;
 }
-
-/** Session file path last observed for a target from `herdr agent get`. */
-const observedSessionPaths = new Map<string, string>();
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -203,11 +196,15 @@ function execThroughPi(pi: ExtensionAPI): DispatchGuardDeps["exec"] {
 
 /**
  * The session file herdr reports for the target is ground truth for turn
- * activity: pi writes it when the first turn starts and keeps appending while
- * the turn runs. A missing path or file reads as no fresh write.
+ * activity: pi appends to it as the turn runs. A missing path or file reads as
+ * no fresh write (a brand-new worker's file only exists after turn one starts).
  */
-function defaultHasFreshSessionWrite(target: string, sinceMs: number): boolean {
-  const sessionPath = observedSessionPaths.get(target);
+function defaultHasFreshSessionWrite(
+  sessions: Map<string, string>,
+  target: string,
+  sinceMs: number,
+): boolean {
+  const sessionPath = sessions.get(target);
   if (!sessionPath) return false;
   try {
     return statSync(sessionPath).mtimeMs >= sinceMs;
@@ -218,6 +215,7 @@ function defaultHasFreshSessionWrite(target: string, sinceMs: number): boolean {
 
 async function probeAgent(
   deps: DispatchGuardDeps,
+  sessions: Map<string, string>,
   target: string,
   sinceMs: number,
 ): Promise<ProbeOutcome> {
@@ -232,7 +230,7 @@ async function probeAgent(
       error = `agent get exit ${res.code}${detail ? `: ${detail}` : ""}`;
     } else {
       const info = parseAgentInfo(parseJson(res.stdout));
-      if (info.sessionPath) observedSessionPaths.set(target, info.sessionPath);
+      if (info.sessionPath) sessions.set(target, info.sessionPath);
       state = info.state ?? "";
       if (!state) error = "agent get returned no agent_status";
     }
@@ -254,92 +252,41 @@ function runningEvidence(probe: ProbeOutcome): string | undefined {
   return undefined;
 }
 
-async function sendEnter(
-  deps: DispatchGuardDeps,
-  target: string,
-): Promise<{ ok: boolean; error?: string }> {
-  try {
-    const res = await deps.exec(
-      HERDR,
-      ["agent", "send-keys", target, "enter"],
-      {
-        timeout: COMMAND_TIMEOUT_MS,
-      },
-    );
-    if (res.code !== 0) {
-      const detail = firstLine(res.stderr || res.stdout);
-      return {
-        ok: false,
-        error: `send-keys exit ${res.code}${detail ? `: ${detail}` : ""}`,
-      };
-    }
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: `send-keys failed: ${errorText(err)}` };
-  }
-}
-
 async function verifyDispatch(
   deps: DispatchGuardDeps,
+  sessions: Map<string, string>,
   target: string,
   sinceMs: number,
 ): Promise<Verdict> {
   let last: ProbeOutcome = { ok: false, state: "", fresh: false };
-  let autoEnterAttempted = false;
-  let enterError: string | undefined;
 
   for (let i = 0; i < PROBE_WAITS_MS.length; i++) {
     await deps.sleep(PROBE_WAITS_MS[i]);
-    last = await probeAgent(deps, target, sinceMs);
+    last = await probeAgent(deps, sessions, target, sinceMs);
 
     const evidence = runningEvidence(last);
-    if (evidence) {
-      if (autoEnterAttempted && !enterError)
-        return { kind: "auto-enter-confirmed" };
-      return { kind: "confirmed", evidence };
-    }
-
-    if (
-      i === 1 &&
-      !autoEnterAttempted &&
-      last.ok &&
-      last.state === "idle" &&
-      !last.fresh
-    ) {
-      autoEnterAttempted = true;
-      const sent = await sendEnter(deps, target);
-      if (!sent.ok) enterError = sent.error;
-    }
+    if (evidence) return { kind: "confirmed", evidence };
   }
 
-  if (autoEnterAttempted) {
-    return {
-      kind: "auto-enter-unconfirmed",
-      state: last.state || "unknown",
-      ...(enterError ? { enterError } : {}),
-    };
-  }
   if (!last.ok)
     return { kind: "probe-failed", error: last.error ?? "probe failed" };
-  return { kind: "not-confirmed", state: last.state || "unknown" };
+  const state = last.state || "unknown";
+  if (state === "idle") return { kind: "staged-unfired", state };
+  return { kind: "not-confirmed", state };
 }
 
 function verdictLine(verdict: Verdict, target: string): string {
   switch (verdict.kind) {
     case "confirmed":
       return `dispatch guard: turn confirmed running for ${target} (${verdict.evidence})`;
-    case "auto-enter-confirmed":
-      return `dispatch guard: prompt was staged-unfired; sent one Enter and turn is now running for ${target}`;
-    case "auto-enter-unconfirmed": {
-      const detail = verdict.enterError
-        ? `, enterError=${verdict.enterError}`
-        : "";
-      return `dispatch guard: WARNING prompt still unfired for ${target} after one Enter (state=${verdict.state}${detail}) - do NOT re-prompt; read the pane and check provider state before ending turn`;
+    case "staged-unfired": {
+      const pane = target.includes(":") ? target : "<paneId>";
+      return `dispatch guard: WARNING prompt not confirmed running for ${target} (state=idle, no fresh session write); no keys sent - prompt may be staged unfired or herdr state may be stale. Do NOT re-prompt. Check the session .jsonl for the user turn or pane read for a Working spinner first; only if the prompt text sits in an idle input box, send ONE pane-level Enter via herdr_pane action=send_keys pane=${pane} keys=["enter"] (never herdr_agent send_keys), then re-check the session .jsonl`;
     }
     case "not-confirmed":
-      return `dispatch guard: WARNING prompt not confirmed running for ${target} (state=${verdict.state}) - no Enter sent; read the pane before ending turn`;
+      return `dispatch guard: WARNING prompt not confirmed running for ${target} (state=${verdict.state}); no keys sent - do NOT re-prompt; read the pane and check the session .jsonl before ending turn`;
     case "probe-failed":
-      return `dispatch guard: WARNING probe failed for ${target} (${verdict.error}) - prompt not confirmed running; read the pane before ending turn`;
+      return `dispatch guard: WARNING probe failed for ${target} (${verdict.error}); no keys sent and prompt not confirmed running - read the pane before ending turn`;
   }
 }
 
@@ -351,12 +298,16 @@ export function createDispatchGuard(
   overrides: Partial<DispatchGuardDeps> = {},
 ): (pi: ExtensionAPI) => void {
   return (pi: ExtensionAPI) => {
+    // Per-extension-instance session paths; never shared across seats.
+    const observedSessionPaths = new Map<string, string>();
     const deps: DispatchGuardDeps = {
       now: overrides.now ?? (() => Date.now()),
       sleep: overrides.sleep ?? defaultSleep,
       exec: overrides.exec ?? execThroughPi(pi),
       hasFreshSessionWrite:
-        overrides.hasFreshSessionWrite ?? defaultHasFreshSessionWrite,
+        overrides.hasFreshSessionWrite ??
+        ((target, sinceMs) =>
+          defaultHasFreshSessionWrite(observedSessionPaths, target, sinceMs)),
     };
     const pending = new Map<string, PendingPrompt>();
 
@@ -380,9 +331,8 @@ export function createDispatchGuard(
       count.rewrites += 1;
       // The record carries the running count; the notice rides on the first
       // entry alone, so a session holds one line while the counter keeps
-      // counting. The notify is the same line where a human reads it: a custom
-      // entry renders in the transcript only when an entry renderer is
-      // registered, and this example keeps its surface to these two hooks.
+      // counting. A custom entry renders in the transcript only when an entry
+      // renderer is registered, so the notify carries the line for a human.
       pi.appendEntry(RECORD, {
         rewrites: count.rewrites,
         ...(count.rewrites === 1 ? { notice: NOTICE } : {}),
@@ -410,25 +360,20 @@ export function createDispatchGuard(
           if (!target) return undefined;
 
           const sinceMs = record?.promptStartMs ?? deps.now();
-          const verdict = await verifyDispatch(deps, target, sinceMs);
+          const verdict = await verifyDispatch(
+            deps,
+            observedSessionPaths,
+            target,
+            sinceMs,
+          );
           const line = verdictLine(verdict, target);
           const content = Array.isArray(event.content) ? event.content : [];
 
-          if (
-            verdict.kind === "auto-enter-confirmed" ||
-            verdict.kind === "auto-enter-unconfirmed"
-          ) {
-            const count = countFor(ctx);
-            count.autoEnters += 1;
+          if (verdict.kind === "staged-unfired") {
             pi.appendEntry(RECORD, {
-              autoEnter: {
-                target,
-                fired: true,
-                confirmed: verdict.kind === "auto-enter-confirmed",
-              },
+              unfired: { target, state: verdict.state },
             });
-            if (verdict.kind === "auto-enter-unconfirmed")
-              ctx.ui.notify(line, "warning");
+            ctx.ui.notify(line, "warning");
           }
 
           return {
@@ -441,7 +386,7 @@ export function createDispatchGuard(
               ...content,
               {
                 type: "text" as const,
-                text: `dispatch guard: WARNING probe error (${errorText(err)}) - read the pane before ending turn`,
+                text: `dispatch guard: WARNING probe error (${errorText(err)}); no keys sent - read the pane before ending turn`,
               },
             ],
           };

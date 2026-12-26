@@ -295,7 +295,7 @@ console.log(
   "        STALE>Nm     = no session write in N min while status is live — poll the pane",
 );
 console.log(
-  "        NOT-FIRED    = session has <3 events; the prompt may be staged, send enter",
+  "        NOT-FIRED    = session has <3 events; the prompt may be staged - read pane, then one herdr_pane enter",
 );
 console.log(
   "        FALSE-DONE   = closed with a deliverable that does not exist",

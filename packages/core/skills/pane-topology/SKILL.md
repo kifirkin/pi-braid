@@ -85,11 +85,12 @@ servers, builds, logs, and other ordinary processes.
 - `run` submits a command atomically with Enter; `send_text` types literal
   text without pressing Enter; `send_keys` writes logical terminal keys
   (`esc`, `enter`, `ctrl+c`, ...).
-- `send_text`, `send_keys`, and `run` exit clean with empty CLI stdout, while
-  the tool wrapper demands JSON on every call: a succeeded action can surface
-  as the false error `Expected JSON output from herdr pane send-text ...`.
-  Treat that error as indeterminate - read the pane and confirm what actually
-  landed before any recovery send.
+- On `pi-herdr` 0.4.1, `run`, `send_text` and `send_keys` all call `herdr pane ...`
+  through the exit-code-only CLI wrapper (not the JSON-parsing wrapper) and return
+  cleanly (`Submitted command...`, `Sent ...`). Only read/get/wait_output paths
+  parse JSON stdout. If an older wrapper ever surfaces `Expected JSON output from
+herdr pane ...` after a landed write, treat that error as indeterminate - read
+  the pane and confirm what actually landed before any recovery send.
 - `wait_output` searches the selected snapshot immediately - output that
   already exists can match without waiting. Use a literal `match` or a Rust
   `regex`; omit `timeout` for an indefinite wait.
@@ -111,7 +112,9 @@ servers, builds, logs, and other ordinary processes.
 ## Agents: lifecycle control
 
 `herdr_agent` drives a recognized coding agent in an existing pane. Use
-prompt, wait, read, and send_keys instead of raw pane input.
+`prompt`, `wait` and `read` for lifecycle work. One measured exception on pi
+TUI: pressing Enter to submit the composer goes through raw pane `herdr_pane`
+`send_keys`, never `herdr_agent` `send_keys` (see "Verify staged, then fire").
 
 - **Targets** are a unique live agent name or the pane ID currently hosting
   that agent - never terminal IDs or bare agent-kind labels. Names must
@@ -145,7 +148,9 @@ prompt, wait, read, and send_keys instead of raw pane input.
   not. `blocked` means an approval or question UI was recognized - inspect
   with `get`/`read` before sending input. `unknown` means an agent is
   present but unclassified: uncertain, never completed.
-- `send_keys` validates all keys before writing any bytes.
+- `send_keys` validates all keys before writing any bytes. On pi TUI its Enter
+  does NOT submit the composer (it inserts a newline or is swallowed; verified
+  2026-12-26 on herdr 0.9.3). Use `herdr_pane` `send_keys` on the pane ID to submit.
 
 ## Field procedures (orchestrator-proven)
 
@@ -160,12 +165,40 @@ agent costs one pane and inherits a clean state.
 
 ### Verify staged, then fire
 
-Before sending a prompt (or any Enter): confirm the text actually staged in
-the target pane - read the pane and look for the prompt text sitting in the
-input area - before the Enter that fires it. A blind Enter can submit a
-stale, partial, or foreign line. `send_text` stages without Enter; `prompt`
-stages and fires atomically. When a staged-then-fired sequence must be
-split, verify the staged bytes between the two steps.
+Before pressing Enter on a prompt you did not just stage yourself, confirm the
+text actually staged in the target pane - read the pane and look for your
+prompt text sitting in an idle input area. A blind Enter can submit a stale,
+partial, or foreign line. `send_text` stages without Enter.
+
+On herdr 0.9.3, `herdr_agent` `prompt` with `wait: false` does NOT reliably fire
+either: it can leave the whole prompt staged in the composer and still return
+`Prompt submitted`. And pi's TUI truncates long prompt pastes (observed around
+1022 characters, sometimes left staged without firing). So for interactive pi
+workers, never paste a multi-kilobyte brief into the TUI: write the brief to a
+file, pass a short pointer prompt (at most about 900 characters) naming that
+file, then send Enter on the pane channel.
+
+Verified interactive sequence (2026-12-26, herdr 0.9.3):
+
+1. Wait for TUI boot to finish loading extensions before prompting:
+   `herdr_agent` `action: "wait"`, `target: "<paneId>"`, `until: ["idle"]`,
+   `timeout: 90000`. Target by pane ID when the agent name is not learned yet
+   (name lookup can answer `agent target X not found` on a fresh pane).
+2. `herdr_agent` `action: "prompt"`, `target: "<paneId>"`, `wait: false`, with
+   the short pointer prompt. It returns `Prompt submitted` even while the text
+   only sits in the editor.
+3. AFTER the `prompt` call has returned (sequentially, never in the same
+   parallel tool batch), send ONE `herdr_pane` call: `action: "send_keys"`,
+   `pane: "<paneId>"`, `keys: ["enter"]`. Use pane-level `herdr_pane` for Enter:
+   `herdr_agent` `send_keys` (`herdr agent send-keys`) does NOT submit pi's
+   composer on this build.
+4. Confirm ground truth: the worker session `.jsonl` under
+   `~/.pi/agent/sessions/--<cwd-slug>--/` contains the prompt text as a user turn
+   AND grows with assistant/tool entries, or `herdr_pane` `read` shows a
+   `Working` spinner. Right after raw pane Enter, `herdr_agent` `get` / `list`
+   can report a stale `idle` for several seconds because raw pane keys bypass
+   herdr's agent-prompt hook - never treat that lone `idle` as failure and never
+   send a second Enter on it.
 
 ### Staged-not-fire: the post-prompt recovery default
 
@@ -179,36 +212,38 @@ On herdr 0.9.3 (re-confirmed 2026-12-26), the `agent prompt` submission hardenin
 working/blocked activity only with `--wait`, and an approval or question dialog rejects
 with `agent_blocked` before any text is sent. With `wait: false`, which braid's
 `dispatch-guard` forces on dispatches, `herdr_agent prompt` returned `Prompt submitted`
-success immediately while leaving the text in the target's input editor. All five
+success immediately while leaving the text in the target's input editor. Five
 concurrent pi workers dispatched in parallel sat unfired for about seven minutes at 0.0%
 context, with no session `.jsonl` written to disk. Pi writes the session `.jsonl` when the
 first turn starts (its filename timestamp is the process boot time), and the footer's
 `active` text is a braid extension status badge, not a turn-running indicator.
 
-`dispatch-guard`'s `tool_result` device covers fire-and-forget dispatches: after a
-`herdr_agent prompt` with `wait: false` it probes the target with `herdr agent get` at
-about 4s, 9s and 14s. A `working` state or a fresh session file write confirms the turn is
-running. If the target is still `idle` with no fresh write after the second probe, it sends
-ONE agent-level `herdr agent send-keys <target> enter` and re-probes; the verdict is
-appended to the tool result as `turn confirmed running`, `prompt was staged-unfired; sent
-one Enter...`, or a `WARNING prompt still unfired ... do NOT re-prompt` line. It never
-sends a second Enter and never re-prompts. `done`, `blocked` and `unknown` states get no
-Enter and a warning naming the state.
+`dispatch-guard`'s `tool_result` device observes and warns, and NEVER sends keys
+(auto-Enter was removed 2026-12-26: agent-level `send-keys` does not submit pi's
+composer, blind Enter can fire foreign text, and stale `idle` after a real Enter
+induced duplicate keys). After a `herdr_agent prompt` with `wait: false` it probes
+`herdr agent get` plus the session file mtime at about 4s and 9s. A `working` state
+or a fresh session write (on any state other than `blocked`) appends `turn confirmed
+running`. Still `idle` with no fresh write after both probes appends a `WARNING
+prompt not confirmed running ... no keys sent` line with the pane-level Enter steps,
+writes one `{ unfired: { target, state } }` custom entry and raises one `warning`
+notify. `done`, `blocked` and `unknown` get a warning naming the state, also with no
+keys.
 
 Recovery, in order:
 
 1. Do NOT re-prompt - a re-prompt stacks a second message on top of the staged one.
-2. Verify by instrument, not by a pane glance alone: a session `.jsonl` write (mtime
-   advancing), `node scripts/workers.mjs` (in a repo checkout
-   `node packages/core/scripts/workers.mjs`) showing no `NOT-FIRED` flag, or a
-   `herdr_agent get` reporting `working` with the session file mtime at or after the
-   prompt start.
-3. Manual recovery when the prompt is unfired: send ONE agent-level `herdr_agent` call
-   `action: "send_keys"`, `target: "<name>"`, `keys: ["enter"]`. Prefer this over raw
-   `herdr_pane send_keys`: raw pane keys can be swallowed during TUI boot and throw
-   `Expected JSON output` after landing.
-4. Confirm the session `.jsonl` mtime advancing or the workers flag clearing, not just
-   the state label. Wait again (15-20s) for working/blocked/done.
+2. Verify by ground truth first, not a lone `get` label: the session `.jsonl` has
+   your prompt user turn and is growing, `herdr_pane` `read` shows `Working`, or
+   `node scripts/workers.mjs` (repo path
+   `packages/core/scripts/workers.mjs`) shows no `NOT-FIRED` flag and
+   `check-dispatch.mjs` passes.
+3. If still unfired, read the pane screen and confirm YOUR prompt text is sitting
+   in an idle input box (not a dialog, not foreign text, not mid-boot). Then send
+   ONE pane-level Enter: `herdr_pane` `action: "send_keys"`, `pane: "<paneId>"`,
+   `keys: ["enter"]`. Never `herdr_agent` `send_keys` for Enter.
+4. Re-check the session `.jsonl` user turn / growing entries or the `Working`
+   spinner after ~5-15s. Do not judge by an immediate `herdr_agent get` `idle`.
 
 The CLI's stall error names the observed status and the frozen
 state_change_seq but not the pane, and the submitted text may still be

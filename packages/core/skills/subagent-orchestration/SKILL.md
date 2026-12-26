@@ -426,25 +426,31 @@ git proves commits and dirty state, the filesystem proves the deliverable exists
 
 The flags name the failure modes worth acting on:
 
-| Flag                 | Means                                                                | Do                                                                                                                      |
-| -------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `NOT-FIRED`          | session has <3 events; the prompt is staged, not running             | `herdr_agent` `send_keys` with `keys: ["enter"]` on the agent target                                                    |
-| `STALE>Nm`           | status says working, no session write in N minutes                   | poll the pane - it may have stalled                                                                                     |
-| `REPORT-READY`       | deliverable is on disk                                               | run `check-result.mjs`, then read it                                                                                    |
-| `FALSE-DONE`         | closed, with a deliverable that does not exist                       | reopen; the result block was untrue                                                                                     |
-| `UNVERIFIABLE`       | no session path recorded in the registry; the row cannot be verified | register the worker session (`update-worker workerSession`) or read the pane; the row is printed but never counted live |
-| `NO-SESSION`         | a session path is recorded but the file is absent (live row)         | find the worker's session file or check the pane                                                                        |
-| `SESSION-UNREADABLE` | the session file exists but cannot be read                           | check the file's permissions; the row is not a proven live worker                                                       |
+| Flag                 | Means                                                                | Do                                                                                                                                                           |
+| -------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `NOT-FIRED`          | session has <3 events; the prompt is staged, not running             | Read pane screen to confirm staged text and idle input, then one `herdr_pane` `send_keys` `keys: ["enter"]` on the pane ID (never `herdr_agent` `send_keys`) |
+| `STALE>Nm`           | status says working, no session write in N minutes                   | poll the pane - it may have stalled                                                                                                                          |
+| `REPORT-READY`       | deliverable is on disk                                               | run `check-result.mjs`, then read it                                                                                                                         |
+| `FALSE-DONE`         | closed, with a deliverable that does not exist                       | reopen; the result block was untrue                                                                                                                          |
+| `UNVERIFIABLE`       | no session path recorded in the registry; the row cannot be verified | register the worker session (`update-worker workerSession`) or read the pane; the row is printed but never counted live                                      |
+| `NO-SESSION`         | a session path is recorded but the file is absent (live row)         | find the worker's session file or check the pane                                                                                                             |
+| `SESSION-UNREADABLE` | the session file exists but cannot be read                           | check the file's permissions; the row is not a proven live worker                                                                                            |
 
 After ANY batch of `herdr_agent prompt` with `wait: false`, run the fleet-status script BEFORE
 ending the dispatch turn and require no `NOT-FIRED` and no missing-session rows. On herdr 0.9.3
 `wait: false` can return `Prompt submitted` with the text still staged in the target's input
 editor; `Prompt submitted` is not a turn-start witness, and pi only writes the session `.jsonl`
-when the first turn starts. Never re-prompt a staged worker: fire one agent-level `send_keys`
-Enter (`herdr_agent` `action: "send_keys"`, `target`, `keys: ["enter"]`). The
-`dispatch-guard` extension also probes a fire-and-forget target from `tool_result` and sends
-one agent-level Enter on a still-`idle` target after about 9s, appending its verdict to the
-tool result.
+when the first turn starts. Prefer short pointer prompts (at most about 900 characters naming a
+brief file on disk, never a multi-kilobyte TUI paste) followed AFTER the `prompt` call returns
+by one pane-level Enter (`herdr_pane` `action: "send_keys"`, `pane: "<paneId>"`, `keys: ["enter"]`).
+`herdr_agent` `send_keys` does NOT submit pi's composer on this build. Never re-prompt a staged
+worker, and never send a blind Enter: read the pane screen to confirm your prompt text sits in an
+idle input box first. Right after raw pane Enter, `herdr_agent` `get` can report a stale `idle`
+for several seconds, so verify on the session `.jsonl` (prompt user turn plus growing entries) or
+a `Working` spinner from `herdr_pane` `read`, never on one `idle` label. The `dispatch-guard`
+extension probes a fire-and-forget target from `tool_result` at about 4s and 9s and NEVER sends
+keys: it appends `turn confirmed running`, or a `WARNING ... no keys sent` line plus an `unfired`
+entry and a `warning` notify when still `idle` with no fresh session write.
 
 Do not build this check by hand per worker. A hand-rolled loop pairs a session path with a worker id
 by hand and drifts silently when either changes; this reads the pairing from the registry and

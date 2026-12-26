@@ -1,7 +1,6 @@
 /**
  * Test: the dispatch guard - a `herdr_agent prompt` runs without waiting, and
- * a fire-and-forget dispatch that lands staged in the input editor is fired
- * once and reported.
+ * a fire-and-forget dispatch is verified by probes that NEVER send keys.
  *
  * The guard is an example extension, so the fixture drives it the way pi does:
  * build a stand-in `pi`, load the extension's factory into it, then call the
@@ -17,16 +16,21 @@
  *    byte-identical.
  * 3. `wait: "settle"` passes through: the escape hatch.
  * 4. One line per session, and a counter that counts every rewrite; a call
- *    that already passes `wait: false` leaves no line and no record.
- * 5. Control: with no guard registered, the same call reaches the tool with no
- *    `wait` at all. That is the red run case 1 is quoted against.
- * 6. Auto-Enter verification on `tool_result`: an idle target with no fresh
- *    session write after two probes receives exactly one agent-level Enter;
- *    `working`, fresh session writes, `done`, `blocked` and `unknown` never
- *    receive one; a failing probe is caught and bounded.
+ *    that already passes `wait: false` leaves no rewrite line and no record.
+ * 5. Control: with no guard registered, neither `wait` rewriting nor probe
+ *    verification happens. That is the red run proving the probe device is
+ *    load-bearing for NEVER-AGAIN row 10.
+ * 6. Probe verification on `tool_result` never sends keys in any state:
+ *    `working`, fresh session writes, `done`, `blocked`, `unknown`, throwing
+ *    probes, non-zero probe exits and still-`idle` staged prompts all send zero
+ *    `send-keys` commands and write zero `autoEnter` entries. A still-`idle`
+ *    prompt with no fresh write gets a `WARNING ... no keys sent` line naming
+ *    the pane-level `herdr_pane` Enter recovery, one `unfired` entry and one
+ *    `warning` notify. Source text carries no key-sending code path.
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -71,10 +75,6 @@ function standIn({ guard = true, deps } = {}) {
     ui: { notify: (text, level) => notices.push({ text, level }) },
   };
 
-  /**
-   * One tool call as the loop runs it: the handler receives the object the tool
-   * is executed with, so the returned object is what the tool would see.
-   */
   async function call(toolName, input, { toolCallId = "call" } = {}) {
     for (const hook of handlers.get("tool_call") ?? []) {
       await hook({ type: "tool_call", toolCallId, toolName, input }, ctx);
@@ -82,10 +82,6 @@ function standIn({ guard = true, deps } = {}) {
     return input;
   }
 
-  /**
-   * One tool result as the loop delivers it: every `tool_result` handler sees
-   * the current content, and a handler's returned `content` replaces it.
-   */
   async function result(
     toolName,
     input,
@@ -107,7 +103,6 @@ function standIn({ guard = true, deps } = {}) {
     return { content: current, changed };
   }
 
-  /** Concatenated text blocks of a tool result content array. */
   function textOf(content) {
     return content
       .filter((block) => block?.type === "text")
@@ -120,21 +115,15 @@ function standIn({ guard = true, deps } = {}) {
 
 /**
  * Scripted herdr stand-in. `states` feeds successive `herdr agent get`
- * answers (the last entry repeats), `fresh` feeds `hasFreshSessionWrite`, and
- * `sendKeys` feeds the `agent send-keys` replies. No real herdr call and no
- * real sleep runs.
+ * answers (the last entry repeats), and `fresh` feeds `hasFreshSessionWrite`.
+ * `send-keys` is answered with success so a key-injecting regression is caught
+ * by the call-count and entry assertions rather than an early throw.
  */
-function fakeHerdr({
-  states = ["idle"],
-  fresh = [false],
-  sendKeys = [{ code: 0, stdout: "", stderr: "" }],
-  getFail,
-} = {}) {
+function fakeHerdr({ states = ["idle"], fresh = [false], getFail } = {}) {
   const calls = [];
   const sleeps = [];
   let stateIndex = 0;
   let freshIndex = 0;
-  let sendIndex = 0;
   let clock = 1000;
 
   const exec = async (cmd, args) => {
@@ -162,9 +151,7 @@ function fakeHerdr({
       };
     }
     if (args[0] === "agent" && args[1] === "send-keys") {
-      const reply = sendKeys[Math.min(sendIndex++, sendKeys.length - 1)];
-      if (reply instanceof Error) throw reply;
-      return reply;
+      return { code: 0, stdout: "{}", stderr: "" };
     }
     throw new Error(`unexpected herdr argv: ${args.join(" ")}`);
   };
@@ -188,6 +175,19 @@ function fakeHerdr({
   const callsTo = (verb) =>
     calls.filter((c) => c.cmd === "herdr" && c.args[0] === "agent" && c.args[1] === verb);
   return { deps, calls, sleeps, callsTo };
+}
+
+/** Assert the invariant that separates this guard from the removed auto-Enter device. */
+function assertNoKeysSent(herdr, session) {
+  assert.equal(herdr.callsTo("send-keys").length, 0, "guard must never call herdr agent send-keys");
+  for (const call of herdr.calls) {
+    assert.ok(!call.args.some((a) => /send-?keys/i.test(a)), `unexpected key argv: ${call.args}`);
+  }
+  assert.equal(
+    session.entries.filter((entry) => entry.data?.autoEnter).length,
+    0,
+    "guard must never write an autoEnter entry",
+  );
 }
 
 /** Run one fire-and-forget prompt through tool_call then tool_result. */
@@ -257,17 +257,21 @@ describe("nothing else moves", () => {
 });
 
 describe("the escape hatch", () => {
-  it("`wait: settle` passes through untouched", async () => {
-    const session = standIn();
-    const executed = await session.call("herdr_agent", {
-      action: "prompt",
-      target: "reviewer",
-      prompt: "read the brief",
-      wait: "settle",
-    });
+  it("`wait: settle` passes through untouched on tool_call and tool_result", async () => {
+    const herdr = fakeHerdr();
+    const session = standIn({ deps: herdr.deps });
+    const executed = await session.call(
+      "herdr_agent",
+      { action: "prompt", target: "worker-a", prompt: "block on this", wait: "settle" },
+      { toolCallId: "settle-1" },
+    );
     assert.equal(executed.wait, "settle");
-    assert.deepEqual(session.notices, []);
+
+    const out = await session.result("herdr_agent", executed, undefined, { toolCallId: "settle-1" });
+    assert.equal(out.changed, false);
+    assert.equal(herdr.calls.length, 0);
     assert.deepEqual(session.entries, []);
+    assert.deepEqual(session.notices, []);
   });
 });
 
@@ -305,21 +309,23 @@ describe("the visibility", () => {
     );
   });
 
-  it("a call that already passes `wait: false` leaves no line and no record", async () => {
-    const session = standIn();
-    await session.call("herdr_agent", {
-      action: "prompt",
-      target: "reviewer",
-      prompt: "read the brief",
-      wait: false,
-    });
-    assert.deepEqual(session.notices, []);
-    assert.deepEqual(session.entries, []);
+  it("a call that already passes `wait: false` leaves no rewrite line, but is still probed", async () => {
+    const herdr = fakeHerdr({ states: ["working"] });
+    const run = await dispatchPrompt({ deps: herdr.deps, input: { wait: false } });
+
+    assert.equal(herdr.callsTo("get").length, 1);
+    assertNoKeysSent(herdr, run.session);
+    assert.deepEqual(run.session.entries, []);
+    assert.deepEqual(
+      run.session.notices.map((n) => n.level),
+      [],
+    );
+    assert.match(run.session.textOf(run.content), /turn confirmed running for worker-a/);
   });
 });
 
 describe("the honest control", () => {
-  it("with no guard registered the tool receives no `wait` at all", async () => {
+  it("with no guard registered the tool receives no `wait` and no probe verdict", async () => {
     const control = standIn({ guard: false });
     assert.equal(control.handlers.size, 0);
 
@@ -333,139 +339,148 @@ describe("the honest control", () => {
     assert.equal("wait" in executed, false);
     assert.deepEqual(control.notices, []);
     assert.deepEqual(control.entries, []);
+
+    const out = await control.result("herdr_agent", { ...executed, wait: false });
+    assert.equal(out.changed, false);
+    assert.deepEqual(out.content, [{ type: "text", text: "Prompt submitted" }]);
   });
 });
 
-describe("auto-enter on a staged prompt", () => {
-  it("idle on the first two probes, working after Enter: one Enter and the turn runs", async () => {
-    const herdr = fakeHerdr({ states: ["idle", "idle", "working"], fresh: [false] });
-    const run = await dispatchPrompt({ deps: herdr.deps });
-
-    const sendKeys = herdr.callsTo("send-keys");
-    assert.equal(sendKeys.length, 1);
-    assert.equal(sendKeys[0].cmd, "herdr");
-    assert.deepEqual(sendKeys[0].args, ["agent", "send-keys", "worker-a", "enter"]);
-    // no re-prompt: only the probes and the one Enter execute, in that order
-    assert.equal(herdr.callsTo("prompt").length, 0);
-    assert.deepEqual(
-      herdr.calls.map((c) => c.args[1]),
-      ["get", "get", "send-keys", "get"],
-    );
-    assert.deepEqual(herdr.sleeps, [4000, 5000, 5000]);
-
-    const text = run.session.textOf(run.content);
-    assert.match(text, /sent one Enter and turn is now running for worker-a/);
-    assert.match(text, /Prompt submitted/);
-
-    const autoEntries = run.session.entries.filter((entry) => entry.data?.autoEnter);
-    assert.equal(autoEntries.length, 1);
-    assert.deepEqual(autoEntries[0].data.autoEnter, {
-      target: "worker-a",
-      fired: true,
-      confirmed: true,
-    });
-    assert.equal(
-      run.session.notices.filter((notice) => notice.level === "warning").length,
-      0,
-    );
+describe("probe verification without key injection", () => {
+  it("source carries no key-sending or auto-Enter code path", () => {
+    const source = readFileSync(ENTRY, "utf8");
+    for (const forbidden of ['"send-keys"', '"send_keys"', "sendEnter", "autoEnter", "auto-enter"]) {
+      assert.ok(!source.includes(forbidden), `index.ts must not contain ${forbidden}`);
+    }
   });
 
-  it("a target already working on the first probe gets no Enter", async () => {
+  it("a target already working on the first probe is confirmed after one probe", async () => {
     const herdr = fakeHerdr({ states: ["working"], fresh: [false] });
     const run = await dispatchPrompt({ deps: herdr.deps });
 
-    assert.equal(herdr.callsTo("send-keys").length, 0);
     assert.equal(herdr.calls.length, 1);
     assert.deepEqual(herdr.sleeps, [4000]);
+    assertNoKeysSent(herdr, run.session);
 
     const text = run.session.textOf(run.content);
     assert.match(text, /turn confirmed running for worker-a/);
     assert.match(text, /state=working/);
-    assert.equal(run.session.entries.filter((entry) => entry.data?.autoEnter).length, 0);
+    assert.equal(run.session.entries.filter((entry) => entry.data?.unfired).length, 0);
+    assert.equal(run.session.notices.filter((n) => n.level === "warning").length, 0);
   });
 
-  it("a fresh session write confirms the turn without an Enter", async () => {
+  it("a fresh session write confirms the turn without keys", async () => {
     const herdr = fakeHerdr({ states: ["idle"], fresh: [true] });
     const run = await dispatchPrompt({ deps: herdr.deps });
 
-    assert.equal(herdr.callsTo("send-keys").length, 0);
-    const text = run.session.textOf(run.content);
-    assert.match(text, /turn confirmed running for worker-a/);
-    assert.match(text, /fresh session write/);
+    assertNoKeysSent(herdr, run.session);
+    assert.match(run.session.textOf(run.content), /turn confirmed running for worker-a/);
+    assert.match(run.session.textOf(run.content), /fresh session write/);
   });
 
-  it("done, blocked and unknown never receive an Enter; the warning names the state", async () => {
-    for (const state of ["done", "blocked", "unknown"]) {
-      const herdr = fakeHerdr({ states: [state], fresh: [false] });
+  it("idle on the first probe then working on the second is confirmed with no warning", async () => {
+    const herdr = fakeHerdr({ states: ["idle", "working"], fresh: [false, false] });
+    const run = await dispatchPrompt({ deps: herdr.deps });
+
+    assert.equal(herdr.callsTo("get").length, 2);
+    assert.deepEqual(herdr.sleeps, [4000, 5000]);
+    assertNoKeysSent(herdr, run.session);
+    assert.match(run.session.textOf(run.content), /turn confirmed running for worker-a/);
+    assert.equal(run.session.entries.filter((entry) => entry.data?.unfired).length, 0);
+    assert.equal(run.session.notices.filter((n) => n.level === "warning").length, 0);
+  });
+
+  it("still idle after both probes: NO Enter, pane-level recovery warning, unfired entry, warning notify", async () => {
+    const herdr = fakeHerdr({ states: ["idle"], fresh: [false] });
+    const run = await dispatchPrompt({ deps: herdr.deps, target: "wC5:pF2" });
+
+    assert.equal(herdr.callsTo("get").length, 2);
+    assert.deepEqual(herdr.sleeps, [4000, 5000]);
+    assert.deepEqual(
+      herdr.calls.map((c) => c.args.slice(0, 2).join(" ")),
+      ["agent get", "agent get"],
+    );
+    assertNoKeysSent(herdr, run.session);
+
+    const text = run.session.textOf(run.content);
+    assert.match(text, /Prompt submitted/);
+    assert.match(text, /WARNING prompt not confirmed running for wC5:pF2/);
+    assert.match(text, /state=idle/);
+    assert.match(text, /no keys sent/);
+    assert.match(text, /Do NOT re-prompt/);
+    assert.match(text, /session \.jsonl/);
+    assert.match(text, /herdr_pane action=send_keys pane=wC5:pF2 keys=\["enter"\]/);
+    assert.match(text, /never herdr_agent send_keys/);
+
+    const unfiredEntries = run.session.entries.filter((entry) => entry.data?.unfired);
+    assert.equal(unfiredEntries.length, 1);
+    assert.deepEqual(unfiredEntries[0].data.unfired, { target: "wC5:pF2", state: "idle" });
+
+    const warnings = run.session.notices.filter((notice) => notice.level === "warning");
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0].text, /no keys sent/);
+  });
+
+  it("a named (non-pane) target gets a <paneId> placeholder in the recovery hint", async () => {
+    const herdr = fakeHerdr({ states: ["idle"], fresh: [false] });
+    const run = await dispatchPrompt({ deps: herdr.deps, target: "worker-a" });
+    assert.match(run.session.textOf(run.content), /pane=<paneId>/);
+    assertNoKeysSent(herdr, run.session);
+  });
+
+  it("done, blocked and unknown never receive keys; fresh write on blocked is not proof", async () => {
+    for (const [state, fresh] of [
+      ["done", false],
+      ["blocked", false],
+      ["blocked", true],
+      ["unknown", false],
+    ]) {
+      const herdr = fakeHerdr({ states: [state], fresh: [fresh] });
       const run = await dispatchPrompt({ deps: herdr.deps });
 
-      assert.equal(herdr.callsTo("send-keys").length, 0, `${state}: no Enter`);
-      assert.equal(herdr.calls.length, 3, `${state}: three bounded probes`);
-      assert.deepEqual(herdr.sleeps, [4000, 5000, 5000]);
+      assert.equal(herdr.callsTo("get").length, 2, `${state}: two bounded probes`);
+      assert.deepEqual(herdr.sleeps, [4000, 5000]);
+      assertNoKeysSent(herdr, run.session);
 
       const text = run.session.textOf(run.content);
       assert.match(text, /WARNING/);
       assert.ok(text.includes(`state=${state}`), `${state}: warning names the state`);
-      assert.equal(run.session.entries.filter((entry) => entry.data?.autoEnter).length, 0);
+      assert.match(text, /no keys sent/);
+      assert.equal(run.session.entries.filter((entry) => entry.data?.unfired).length, 0);
+      assert.equal(run.session.notices.filter((n) => n.level === "warning").length, 0);
     }
   });
 
-  it("still idle after the one Enter: one Enter total, warning, warning notify, unconfirmed entry", async () => {
-    const herdr = fakeHerdr({ states: ["idle"], fresh: [false] });
+  it("an exec that throws on probe is caught: bounded probes, no keys, diagnostic note", async () => {
+    const herdr = fakeHerdr({ getFail: new Error("herdr exploded") });
     const run = await dispatchPrompt({ deps: herdr.deps });
 
-    assert.equal(herdr.callsTo("send-keys").length, 1);
-    assert.equal(herdr.callsTo("get").length, 3);
-    assert.deepEqual(herdr.sleeps, [4000, 5000, 5000]);
+    assert.equal(herdr.callsTo("get").length, 2);
+    assert.deepEqual(herdr.sleeps, [4000, 5000]);
+    assertNoKeysSent(herdr, run.session);
 
     const text = run.session.textOf(run.content);
-    assert.match(text, /WARNING prompt still unfired for worker-a after one Enter/);
-    assert.match(text, /do NOT re-prompt/);
-    assert.match(text, /state=idle/);
-
-    const warnings = run.session.notices.filter((notice) => notice.level === "warning");
-    assert.equal(warnings.length, 1);
-    assert.match(warnings[0].text, /prompt still unfired/);
-
-    const autoEntries = run.session.entries.filter((entry) => entry.data?.autoEnter);
-    assert.equal(autoEntries.length, 1);
-    assert.deepEqual(autoEntries[0].data.autoEnter, {
-      target: "worker-a",
-      fired: true,
-      confirmed: false,
-    });
+    assert.match(text, /probe failed for worker-a/);
+    assert.match(text, /herdr exploded/);
+    assert.match(text, /no keys sent/);
+    assert.equal(run.session.entries.filter((entry) => entry.data?.unfired).length, 0);
   });
 
-  it("a failing send-keys command still caps at one attempt and warns", async () => {
+  it("a non-zero probe exit is caught the same way", async () => {
     const herdr = fakeHerdr({
-      states: ["idle"],
-      fresh: [false],
-      sendKeys: [{ code: 1, stdout: "", stderr: "agent not found" }],
+      getFail: {
+        code: 1,
+        stdout: '{"error":{"code":"agent_not_found","message":"agent target worker-a not found"}}',
+        stderr: "",
+      },
     });
     const run = await dispatchPrompt({ deps: herdr.deps });
 
-    assert.equal(herdr.callsTo("send-keys").length, 1);
+    assert.equal(herdr.callsTo("get").length, 2);
+    assertNoKeysSent(herdr, run.session);
     const text = run.session.textOf(run.content);
-    assert.match(text, /WARNING prompt still unfired/);
-    assert.match(text, /do NOT re-prompt/);
-    assert.match(text, /send-keys exit 1/);
-  });
-});
-
-describe("the tool_result hook leaves everything else alone", () => {
-  it("`wait: settle` returns passthrough and makes no exec calls", async () => {
-    const herdr = fakeHerdr();
-    const session = standIn({ deps: herdr.deps });
-    const executed = await session.call(
-      "herdr_agent",
-      { action: "prompt", target: "worker-a", prompt: "block on this", wait: "settle" },
-      { toolCallId: "settle-1" },
-    );
-    const out = await session.result("herdr_agent", executed, undefined, { toolCallId: "settle-1" });
-
-    assert.equal(out.changed, false);
-    assert.equal(herdr.calls.length, 0);
-    assert.deepEqual(session.entries, []);
+    assert.match(text, /probe failed for worker-a/);
+    assert.match(text, /agent get exit 1/);
   });
 
   it("non-prompt actions, other tools and error results pass through with no exec calls", async () => {
@@ -475,17 +490,19 @@ describe("the tool_result hook leaves everything else alone", () => {
       ["herdr_agent", { action: "read", target: "worker-a", lines: 20 }, false],
       ["bash", { command: "npm test" }, false],
       ["herdr_agent", { action: "prompt", target: "worker-a", prompt: "go", wait: false }, true],
+      ["herdr_agent", { action: "prompt", target: "worker-a", prompt: "go" }, true],
     ];
     for (const [toolName, input, isError] of cases) {
       const herdr = fakeHerdr();
       const session = standIn({ deps: herdr.deps });
       const label = `${toolName} ${input.action ?? "call"}`;
-      const toolCallId = `passthrough-${toolName}-${input.action ?? "call"}`;
+      const toolCallId = `passthrough-${toolName}-${input.action ?? "call"}-${isError}`;
       const executed = await session.call(toolName, input, { toolCallId });
       const out = await session.result(toolName, executed, undefined, { toolCallId, isError });
 
       assert.equal(out.changed, false, `${label}: unchanged`);
       assert.equal(herdr.calls.length, 0, `${label}: no exec`);
+      assertNoKeysSent(herdr, session);
     }
   });
 
@@ -501,36 +518,6 @@ describe("the tool_result hook leaves everything else alone", () => {
 
     assert.equal(out.changed, false);
     assert.equal(herdr.calls.length, 0);
-  });
-
-  it("an exec that throws on probe is caught: bounded probes, no Enter, diagnostic note", async () => {
-    const herdr = fakeHerdr({ getFail: new Error("herdr exploded") });
-    const run = await dispatchPrompt({ deps: herdr.deps });
-
-    assert.equal(herdr.callsTo("get").length, 3);
-    assert.equal(herdr.callsTo("send-keys").length, 0);
-    assert.deepEqual(herdr.sleeps, [4000, 5000, 5000]);
-
-    const text = run.session.textOf(run.content);
-    assert.match(text, /probe failed for worker-a/);
-    assert.match(text, /herdr exploded/);
-    assert.equal(run.session.entries.filter((entry) => entry.data?.autoEnter).length, 0);
-  });
-
-  it("a non-zero probe exit is caught the same way", async () => {
-    const herdr = fakeHerdr({
-      getFail: {
-        code: 1,
-        stdout: '{"error":{"code":"agent_not_found","message":"agent target worker-a not found"}}',
-        stderr: "",
-      },
-    });
-    const run = await dispatchPrompt({ deps: herdr.deps });
-
-    assert.equal(herdr.callsTo("get").length, 3);
-    assert.equal(herdr.callsTo("send-keys").length, 0);
-    const text = run.session.textOf(run.content);
-    assert.match(text, /probe failed for worker-a/);
-    assert.match(text, /agent get exit 1/);
+    assertNoKeysSent(herdr, session);
   });
 });
