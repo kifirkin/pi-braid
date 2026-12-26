@@ -15,6 +15,8 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { CHAT_MODES, MAX_INPUT_CHARS } from "./conversation.mjs";
+
 export const SESSION_COOKIE = "controller_session";
 export const MAX_BODY_BYTES = 65536;
 export const TOKEN_FILE = "daemon.token";
@@ -366,6 +368,7 @@ export function createApiHandler({
   clientQueue = 256,
   deskDir = DEFAULT_DESK_DIR,
   bodyLimitBytes = MAX_BODY_BYTES,
+  conversation = null,
   now = Date.now,
 } = {}) {
   if (!daemon) throw new Error("api: daemon surface is required");
@@ -377,6 +380,7 @@ export function createApiHandler({
       ? heartbeatMs
       : SSE_HEARTBEAT_MS;
   const sseClients = new Set();
+  const chatHandler = conversation ?? null;
 
   function closeSseClients() {
     for (const client of [...sseClients]) {
@@ -566,6 +570,67 @@ export function createApiHandler({
           serveEvents(req, res, url);
           return;
         }
+        if (pathname === "/v1/chat" && req.method === "GET") {
+          if (!chatHandler || typeof chatHandler.snapshot !== "function") {
+            sendJson(res, 503, { ok: false, reason: "chat_unavailable" });
+            return;
+          }
+          sendJson(res, 200, { ok: true, chat: chatHandler.snapshot() });
+          return;
+        }
+        if (pathname === "/v1/chat" && req.method === "POST") {
+          if (!chatHandler || typeof chatHandler.handle !== "function") {
+            sendJson(res, 503, { ok: false, reason: "chat_unavailable" });
+            return;
+          }
+          if (!isJsonContentType(req.headers["content-type"])) {
+            sendJson(res, 415, { ok: false, reason: "unsupported_media_type" });
+            return;
+          }
+          const parsed = await readJsonBody(req, bodyLimitBytes);
+          if (parsed.tooLarge) {
+            sendTooLarge(req, res);
+            return;
+          }
+          if (parsed.parseError) {
+            sendJson(res, 400, { ok: false, reason: "invalid_json" });
+            return;
+          }
+          const body = parsed.body;
+          const text = typeof body.text === "string" ? body.text.trim() : "";
+          if (!text) {
+            sendJson(res, 400, { ok: false, reason: "text_required" });
+            return;
+          }
+          if (text.length > MAX_INPUT_CHARS) {
+            sendJson(res, 400, { ok: false, reason: "text_too_long" });
+            return;
+          }
+          const mode = body.mode === undefined ? "auto" : body.mode;
+          if (typeof mode !== "string" || !CHAT_MODES.includes(mode)) {
+            sendJson(res, 400, { ok: false, reason: "invalid_mode" });
+            return;
+          }
+          let result;
+          try {
+            result = await chatHandler.handle({ text, mode });
+          } catch {
+            sendJson(res, 500, { ok: false, reason: "chat_failed" });
+            return;
+          }
+          const snapshot =
+            typeof chatHandler.snapshot === "function"
+              ? chatHandler.snapshot()
+              : { messages: [] };
+          sendJson(res, 200, {
+            ok: true,
+            result,
+            messages: Array.isArray(snapshot?.messages)
+              ? snapshot.messages
+              : [],
+          });
+          return;
+        }
         if (pathname === "/v1/goals" && req.method === "POST") {
           if (!isJsonContentType(req.headers["content-type"])) {
             sendJson(res, 415, { ok: false, reason: "unsupported_media_type" });
@@ -607,7 +672,8 @@ export function createApiHandler({
           pathname === "/v1/status" ||
           pathname === "/v1/events" ||
           pathname === "/v1/goals" ||
-          pathname === "/v1/confirm";
+          pathname === "/v1/confirm" ||
+          pathname === "/v1/chat";
         sendJson(res, known ? 405 : 404, {
           ok: false,
           reason: known ? "method_not_allowed" : "not_found",

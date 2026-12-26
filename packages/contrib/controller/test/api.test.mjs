@@ -1,14 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { request as httpRequest } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { createApiHandler } from "../api.mjs";
 import { defaultConfig } from "../config.mjs";
 import { createControllerDaemon } from "../daemon.mjs";
 import { writePending } from "../confirm-channel.mjs";
-import { MAX_EVENTS, createInitialState, reduce } from "../desk/reducer.mjs";
+import {
+  MAX_CHAT_MESSAGES,
+  MAX_EVENTS,
+  createInitialState,
+  reduce,
+} from "../desk/reducer.mjs";
 
 function tempDir(t, prefix = "jev-api-") {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -929,4 +935,381 @@ test("stop closes open SSE clients and releases the lock", async (t) => {
   assert.equal(await sse.waitClosed(1500), true);
   assert.equal(daemon.statusSnapshot().daemon.clients, 0);
   assert.equal(existsSync(join(stateDir, "daemon.lock")), false);
+});
+
+function makeChatAnswer(record = []) {
+  return async (request) => {
+    record.push(request);
+    return { ok: true, text: `reply: ${request.text}` };
+  };
+}
+
+test("chat endpoints enforce auth, origin, content type and validation and expose history", async (t) => {
+  const chatRequests = [];
+  const { port, token, stateDir } = await startDaemon(t, {
+    daemonOverrides: { chatAnswer: makeChatAnswer(chatRequests) },
+  });
+
+  const unauthGet = await apiFetch(port, "/v1/chat");
+  assert.equal(unauthGet.status, 401);
+  const unauthPost = await apiFetch(port, "/v1/chat", {
+    method: "POST",
+    body: { text: "hi", mode: "chat" },
+  });
+  assert.equal(unauthPost.status, 401);
+
+  const evilOrigin = await rawRequest(port, {
+    method: "POST",
+    path: "/v1/chat",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Origin: "http://evil.example",
+      "Content-Type": "application/json",
+      Host: `127.0.0.1:${port}`,
+    },
+    body: JSON.stringify({ text: "hi", mode: "chat" }),
+  });
+  assert.equal(evilOrigin.status, 403);
+  assert.equal(JSON.parse(evilOrigin.text).reason, "forbidden_origin");
+
+  const wrongType = await apiFetch(port, "/v1/chat", {
+    token,
+    method: "POST",
+    body: { text: "hi", mode: "chat" },
+    headers: { "Content-Type": "text/plain" },
+  });
+  assert.equal(wrongType.status, 415);
+
+  const badJson = await apiFetch(port, "/v1/chat", {
+    token,
+    method: "POST",
+    body: "{not json",
+    headers: { "Content-Type": "application/json" },
+  });
+  assert.equal(badJson.status, 400);
+  assert.equal((await badJson.json()).reason, "invalid_json");
+
+  const emptyText = await apiFetch(port, "/v1/chat", {
+    token,
+    method: "POST",
+    body: { text: "   ", mode: "chat" },
+  });
+  assert.equal(emptyText.status, 400);
+  assert.equal((await emptyText.json()).reason, "text_required");
+
+  const longText = await apiFetch(port, "/v1/chat", {
+    token,
+    method: "POST",
+    body: { text: "x".repeat(4001), mode: "chat" },
+  });
+  assert.equal(longText.status, 400);
+  assert.equal((await longText.json()).reason, "text_too_long");
+
+  const bigBody = JSON.stringify({ text: "x".repeat(70000), mode: "chat" });
+  const tooLarge = await rawRequest(port, {
+    method: "POST",
+    path: "/v1/chat",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      Host: `127.0.0.1:${port}`,
+    },
+    body: bigBody,
+  });
+  assert.equal(tooLarge.status, 413);
+  assert.equal(JSON.parse(tooLarge.text).reason, "payload_too_large");
+
+  const badMode = await apiFetch(port, "/v1/chat", {
+    token,
+    method: "POST",
+    body: { text: "hi", mode: "bogus" },
+  });
+  assert.equal(badMode.status, 400);
+  assert.equal((await badMode.json()).reason, "invalid_mode");
+
+  const methodNotAllowed = await apiFetch(port, "/v1/chat", {
+    token,
+    method: "DELETE",
+  });
+  assert.equal(methodNotAllowed.status, 405);
+
+  const ok = await apiFetch(port, "/v1/chat", {
+    token,
+    method: "POST",
+    body: { text: "привет", mode: "chat" },
+  });
+  assert.equal(ok.status, 200);
+  const payload = await ok.json();
+  assert.equal(payload.ok, true);
+  assert.equal(payload.result.ok, true);
+  assert.equal(payload.result.kind, "reply");
+  assert.equal(payload.result.text, "reply: привет");
+  assert.ok(Array.isArray(payload.messages));
+  assert.equal(payload.messages.length, 2);
+  assert.equal(payload.messages[0].role, "user");
+  assert.equal(payload.messages[0].text, "привет");
+  assert.equal(payload.messages[1].role, "assistant");
+  assert.equal(payload.messages[1].text, "reply: привет");
+  assert.equal(chatRequests.length, 1);
+  assert.equal(chatRequests[0].text, "привет");
+  assert.deepEqual(chatRequests[0].history, []);
+  assert.deepEqual(chatRequests[0].goalStatus, { activeRun: null, queue: [] });
+
+  const historyResponse = await apiFetch(port, "/v1/chat", { token });
+  assert.equal(historyResponse.status, 200);
+  const historyBody = await historyResponse.json();
+  assert.equal(historyBody.ok, true);
+  assert.deepEqual(
+    historyBody.chat.messages.map((message) => message.id),
+    ["m1", "m2"],
+  );
+  assert.deepEqual(historyBody.chat.activeSession, {
+    activeRun: null,
+    queue: [],
+  });
+
+  const snapshotResponse = await apiFetch(port, "/v1/snapshot", { token });
+  const snapshot = await snapshotResponse.json();
+  assert.equal(snapshot.chat.messages.length, 2);
+
+  // The cookie session from /v1/session authorizes chat identically.
+  const session = await apiFetch(port, "/v1/session", {
+    method: "POST",
+    body: { token },
+  });
+  const cookieHeader = session.headers.get("set-cookie").split(";")[0];
+  const viaCookie = await apiFetch(port, "/v1/chat", {
+    method: "POST",
+    body: { text: "hello again", mode: "chat" },
+    headers: { Cookie: cookieHeader },
+  });
+  assert.equal(viaCookie.status, 200);
+  const viaCookieBody = await viaCookie.json();
+  assert.equal(viaCookieBody.result.text, "reply: hello again");
+  assert.equal(viaCookieBody.messages.length, 4);
+  assert.ok(existsSync(join(stateDir, "daemon.token")));
+});
+
+test("chat.message events stream over SSE and replay by since", async (t) => {
+  const { port, token } = await startDaemon(t, {
+    daemonOverrides: { chatAnswer: makeChatAnswer() },
+  });
+  const sse = await openSse(port, { token });
+
+  const response = await apiFetch(port, "/v1/chat", {
+    token,
+    method: "POST",
+    body: { text: "привет", mode: "chat" },
+  });
+  assert.equal(response.status, 200);
+
+  const first = await sse.nextEvent();
+  assert.equal(first.envelope.type, "chat.message");
+  assert.equal(first.envelope.payload.id, "m1");
+  assert.equal(first.envelope.payload.role, "user");
+  assert.equal(first.envelope.payload.kind, "chat");
+  assert.equal(first.envelope.payload.text, "привет");
+  assert.equal(first.frame.id, first.envelope.seq);
+
+  const second = await sse.nextEvent();
+  assert.equal(second.envelope.type, "chat.message");
+  assert.equal(second.envelope.payload.id, "m2");
+  assert.equal(second.envelope.payload.role, "assistant");
+  assert.equal(second.envelope.payload.kind, "reply");
+  assert.equal(second.envelope.payload.text, "reply: привет");
+  assert.ok(second.envelope.seq > first.envelope.seq);
+  sse.close();
+
+  const replay = await openSse(port, {
+    token,
+    query: `?since=${first.envelope.seq - 1}`,
+  });
+  const replayedFirst = await replay.nextEvent();
+  assert.equal(replayedFirst.envelope.type, "chat.message");
+  assert.equal(replayedFirst.envelope.seq, first.envelope.seq);
+  assert.equal(replayedFirst.envelope.payload.id, "m1");
+  const replayedSecond = await replay.nextEvent();
+  assert.equal(replayedSecond.envelope.seq, second.envelope.seq);
+  assert.equal(replayedSecond.envelope.payload.id, "m2");
+  replay.close();
+});
+
+test("chat routes answer 503 chat_unavailable when the handler has no conversation", async (t) => {
+  const daemon = {
+    snapshot: () => ({ activeRun: null, queue: [] }),
+    statusSnapshot: () => ({ daemon: {} }),
+    submitGoal: async () => ({ status: 200, body: {} }),
+    answerConfirm: async () => ({ status: 200, body: {} }),
+  };
+  const api = createApiHandler({ daemon, token: "test-token" });
+  const server = createServer(api.handle);
+  await new Promise((resolveListen) =>
+    server.listen(0, "127.0.0.1", resolveListen),
+  );
+  t.after(() => new Promise((resolveClose) => server.close(resolveClose)));
+  const port = server.address().port;
+  const auth = { Authorization: "Bearer test-token" };
+
+  const get = await fetch(`http://127.0.0.1:${port}/v1/chat`, {
+    headers: auth,
+  });
+  assert.equal(get.status, 503);
+  assert.deepEqual(await get.json(), {
+    ok: false,
+    reason: "chat_unavailable",
+  });
+
+  const post = await fetch(`http://127.0.0.1:${port}/v1/chat`, {
+    method: "POST",
+    headers: { ...auth, "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "hi", mode: "chat" }),
+  });
+  assert.equal(post.status, 503);
+  assert.equal((await post.json()).reason, "chat_unavailable");
+});
+
+test("Desk reducer handles chat messages, dedup, optimistic rows, snapshot replace and the chat bound", () => {
+  let state = createInitialState();
+  assert.deepEqual(state.chat, []);
+
+  state = reduce(state, {
+    type: "snapshot",
+    snapshot: {
+      eventsCursor: { lastSeq: 1, oldestSeq: 1 },
+      queue: [],
+      chat: {
+        messages: [
+          { id: "m1", role: "user", kind: "chat", text: "hello", at: 10 },
+          {
+            id: "m2",
+            role: "assistant",
+            kind: "reply",
+            text: "<b>not markup</b>",
+            at: 11,
+          },
+          { id: "m2", role: "assistant", kind: "reply", text: "dup", at: 12 },
+        ],
+        activeSession: { activeRun: null, queue: [] },
+      },
+    },
+  });
+  assert.deepEqual(
+    state.chat.map((message) => message.id),
+    ["m1", "m2"],
+  );
+  assert.equal(state.chat[1].text, "<b>not markup</b>");
+
+  const event = (seq, type, payload) =>
+    reduce(state, {
+      type: "event",
+      envelope: { v: 1, seq, at: 100 + seq, runId: null, type, payload },
+    });
+
+  state = event(2, "chat.message", {
+    id: "m3",
+    role: "assistant",
+    kind: "reply",
+    text: "live",
+    at: 13,
+  });
+  assert.deepEqual(
+    state.chat.map((message) => message.id),
+    ["m1", "m2", "m3"],
+  );
+  // Same id arriving twice never double-renders.
+  state = event(3, "chat.message", {
+    id: "m3",
+    role: "assistant",
+    kind: "reply",
+    text: "live",
+    at: 13,
+  });
+  assert.deepEqual(
+    state.chat.map((message) => message.id),
+    ["m1", "m2", "m3"],
+  );
+
+  state = reduce(state, {
+    type: "chat.pending",
+    message: {
+      id: "pending-1",
+      role: "user",
+      kind: "pending",
+      text: "optimistic",
+      at: 14,
+    },
+  });
+  assert.equal(state.chat.length, 4);
+  assert.equal(state.chat[3].pending, true);
+  // The server's user message replaces the optimistic row and its id dedups.
+  state = event(4, "chat.message", {
+    id: "m4",
+    role: "user",
+    kind: "chat",
+    text: "optimistic",
+    at: 15,
+  });
+  assert.equal(state.chat.length, 4);
+  assert.equal(state.chat[3].id, "m4");
+  assert.equal(state.chat[3].pending, undefined);
+
+  state = reduce(state, {
+    type: "chat.pending",
+    message: {
+      id: "pending-2",
+      role: "user",
+      kind: "pending",
+      text: "x",
+      at: 16,
+    },
+  });
+  state = reduce(state, { type: "chat.clear-pending" });
+  assert.equal(
+    state.chat.some((message) => message.pending === true),
+    false,
+  );
+
+  // A fresh snapshot replaces the list instead of appending to it.
+  state = reduce(state, {
+    type: "snapshot",
+    snapshot: {
+      eventsCursor: { lastSeq: 4, oldestSeq: 1 },
+      queue: [],
+      chat: {
+        messages: [
+          { id: "m9", role: "assistant", kind: "reply", text: "fresh", at: 20 },
+        ],
+      },
+    },
+  });
+  assert.deepEqual(
+    state.chat.map((message) => message.id),
+    ["m9"],
+  );
+
+  for (let i = 0; i < MAX_CHAT_MESSAGES + 5; i++) {
+    state = reduce(state, {
+      type: "event",
+      envelope: {
+        v: 1,
+        seq: 10 + i,
+        at: 200 + i,
+        runId: null,
+        type: "chat.message",
+        payload: {
+          id: `x${i}`,
+          role: i % 2 === 0 ? "user" : "assistant",
+          kind: "reply",
+          text: `t${i}`,
+          at: 200 + i,
+        },
+      },
+    });
+  }
+  assert.equal(state.chat.length, MAX_CHAT_MESSAGES);
+  assert.equal(
+    state.chat[0].id,
+    `x${MAX_CHAT_MESSAGES + 4 - (MAX_CHAT_MESSAGES - 1)}`,
+  );
+  assert.equal(state.chat.at(-1).id, `x${MAX_CHAT_MESSAGES + 4}`);
 });

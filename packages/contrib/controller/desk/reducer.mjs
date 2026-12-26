@@ -2,6 +2,7 @@
 // or network access so node tests can drive every transition directly and the
 // browser app stays a thin render layer over reduce().
 export const MAX_EVENTS = 100;
+export const MAX_CHAT_MESSAGES = 200;
 
 export function createInitialState() {
   return {
@@ -12,6 +13,7 @@ export function createInitialState() {
     queue: [],
     pendingConfirm: null,
     voice: null,
+    chat: [],
     eventsCursor: { lastSeq: 0, oldestSeq: 1 },
     events: [],
     needsSnapshot: false,
@@ -38,6 +40,74 @@ function normalizeQueue(queue) {
 function appendEvent(events, envelope) {
   const next = [...events, envelope];
   return next.length > MAX_EVENTS ? next.slice(-MAX_EVENTS) : next;
+}
+
+function normalizeMessage(raw) {
+  if (!isObject(raw)) return null;
+  if (typeof raw.id !== "string" || !raw.id) return null;
+  const role =
+    raw.role === "user" || raw.role === "assistant" || raw.role === "system"
+      ? raw.role
+      : "system";
+  const message = {
+    id: raw.id,
+    role,
+    kind: typeof raw.kind === "string" ? raw.kind : "reply",
+    text: typeof raw.text === "string" ? raw.text : "",
+    at: typeof raw.at === "number" && Number.isFinite(raw.at) ? raw.at : null,
+  };
+  if (typeof raw.mode === "string") message.mode = raw.mode;
+  if (raw.pending === true) message.pending = true;
+  return message;
+}
+
+function normalizeChatList(rawMessages) {
+  if (!Array.isArray(rawMessages)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of rawMessages) {
+    const message = normalizeMessage(raw);
+    if (!message || seen.has(message.id)) continue;
+    seen.add(message.id);
+    out.push(message);
+  }
+  return out.length > MAX_CHAT_MESSAGES ? out.slice(-MAX_CHAT_MESSAGES) : out;
+}
+
+function appendChatMessage(chat, raw) {
+  const message = normalizeMessage(raw);
+  if (!message) return chat;
+  const existingIndex = chat.findIndex((item) => item.id === message.id);
+  if (existingIndex >= 0) {
+    const next = [...chat];
+    next[existingIndex] = {
+      ...next[existingIndex],
+      ...message,
+      pending: false,
+    };
+    if (next[existingIndex].pending === false)
+      delete next[existingIndex].pending;
+    return next;
+  }
+  if (message.role === "user") {
+    const pendingIndex = chat.findIndex(
+      (item) =>
+        item.pending === true &&
+        item.role === "user" &&
+        item.text === message.text,
+    );
+    if (pendingIndex >= 0) {
+      const next = [...chat];
+      next[pendingIndex] = message;
+      return next.length > MAX_CHAT_MESSAGES
+        ? next.slice(-MAX_CHAT_MESSAGES)
+        : next;
+    }
+  }
+  const next = [...chat, message];
+  return next.length > MAX_CHAT_MESSAGES
+    ? next.slice(-MAX_CHAT_MESSAGES)
+    : next;
 }
 
 function applyRunEvent(state, envelope) {
@@ -140,6 +210,10 @@ function applyRunEvent(state, envelope) {
   if (type === "daemon.stopping") {
     return { ...state, connection: "offline" };
   }
+  if (type === "chat.message") {
+    const message = isObject(payload.message) ? payload.message : payload;
+    return { ...state, chat: appendChatMessage(state.chat, message) };
+  }
   return state;
 }
 
@@ -148,6 +222,9 @@ export function reduce(state, action) {
   if (action.type === "snapshot") {
     const snapshot = isObject(action.snapshot) ? action.snapshot : {};
     const cursor = isObject(snapshot.eventsCursor) ? snapshot.eventsCursor : {};
+    const chatSnapshot = isObject(snapshot.chat)
+      ? normalizeChatList(snapshot.chat.messages)
+      : null;
     return {
       ...state,
       connection: "connected",
@@ -157,12 +234,29 @@ export function reduce(state, action) {
       queue: normalizeQueue(snapshot.queue),
       pendingConfirm: snapshot.pendingConfirm ?? null,
       voice: snapshot.voice ?? null,
+      chat: chatSnapshot === null ? state.chat : chatSnapshot,
       eventsCursor: {
         lastSeq: Number.isInteger(cursor.lastSeq) ? cursor.lastSeq : 0,
         oldestSeq: Number.isInteger(cursor.oldestSeq) ? cursor.oldestSeq : 1,
       },
       needsSnapshot: false,
       error: null,
+    };
+  }
+  if (action.type === "chat.snapshot") {
+    return { ...state, chat: normalizeChatList(action.messages) };
+  }
+  if (action.type === "chat.pending") {
+    const message = isObject(action.message) ? action.message : {};
+    return {
+      ...state,
+      chat: appendChatMessage(state.chat, { ...message, pending: true }),
+    };
+  }
+  if (action.type === "chat.clear-pending") {
+    return {
+      ...state,
+      chat: state.chat.filter((message) => message.pending !== true),
     };
   }
   if (action.type === "sse.open") {
