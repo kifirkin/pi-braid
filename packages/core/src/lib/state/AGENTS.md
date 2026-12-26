@@ -150,8 +150,8 @@ code with no ctx threading.
 
 ### H. Scratchpad write queue (debounced, process-global)
 
-| File                          | Symbol                                     | Justification                                                                                                                                                                                                             |
-| ----------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| File                          | Symbol                                      | Justification                                                                                                                                                                                |
+| ----------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `scratchpad/utils.ts:289-291` | `_pendingPads`, `_flushTimer`, `_lastError` | Debounced scratchpad write queue. Process-global by design: `_pendingPads` maps each pad (project slug + session id) to its pending write, so rapid mutations batch without mixing sessions. |
 
 ### I. Search backend cache (process-global, no ctx during tool exec)
