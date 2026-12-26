@@ -71,6 +71,28 @@ registered. Settings are read at extension load: restart the agent after changin
 - No skills. The skill catalog ships with `pi-braid`; the on-demand set is the `pi-braid-skills`
   package.
 
+## Release 0.12.1 notes
+
+Fixes for live controller input helpers:
+
+- Fixed a crash (SIGSEGV masked as input_failed_1) in the compiled input
+  helper on every click_element carrying an axTarget for a live application.
+  Prevalidation called isForbiddenApp from top-level code above the
+  forbiddenAppNames global initializer, reading uninitialised Set storage.
+  The deny list is now a computed property with no stored backing storage, so it
+  is safe from any call order.
+- focus_window no longer fails with raise_failed on windows that reject
+  AXRaise (such as Calculator returning kAXErrorFailure) while accepting
+  focus attributes. It now applies AXFocusedWindow and AXMain fallback
+  attributes after AXRaise, verifies focus, and reports the actual method in
+  its JSON output (method: "ax_raise" or method: "ax_focus_attributes",
+  plus raiseOk). Permission-denied (.apiDisabled) still refuses with
+  accessibility_not_granted.
+- Live sender failures now surface helper crash signals as
+  input*signal*<SIG> (for example input_signal_SIGSEGV) and include
+  non-JSON helper stderr detail in the returned error field instead of
+  hiding a signal exit behind a generic input_failed_1.
+
 ## Release 0.12.0 notes
 
 Controller Desk and chat routing update:
