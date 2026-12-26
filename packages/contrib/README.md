@@ -71,6 +71,38 @@ registered. Settings are read at extension load: restart the agent after changin
 - No skills. The skill catalog ships with `pi-braid`; the on-demand set is the `pi-braid-skills`
   package.
 
+## Release 0.13.0 notes
+
+Controller real-time DOSBox game play end to end:
+
+- New games module (discoverGames, matchGame, buildDosboxConfig, launchGame,
+  stopGame in games.mjs) discovers games under a configurable games.dir folder
+  (curated exe and aliases, game.json override, heuristic fallback), copies the
+  game directory into an isolated temporary run copy so originals stay
+  untouched, writes a DOSBox-X configuration with quit warning disabled so exit
+  never raises a confirmation modal, and stops the launched process cleanly on
+  session exit.
+- New CLI surface: `cli.mjs games` lists discovered games and
+  `cli.mjs run --live --game <name>` runs the full launch, perceive, Jev decide,
+  scoped input, verify and close loop in autopilot without external scripts.
+  Voice sessions classified as game kind use the same game launch, autopilot
+  loop and scoped close.
+- Window-scoped capture (`capture --pid` or `--app`) captures only the target
+  window via ScreenCaptureKit and returns its global window bounds; `perceiveLive`
+  maps OCR elements into global points and records window coordinate scope, and
+  click_point on window-scoped states resolves to global screen points. Game
+  captures default to max edge 640 so the window image fits the decision gateway's
+  proven 640x400 token budget.
+- Key input now supports bounded holdMs durations with guaranteed release of all
+  held modifiers and keys, and a duration choice question in game autopilot mode
+  plus a minimum hold floor for directional arrow keys so characters walk instead
+  of turning in place.
+- Input helper safety: every acting event kind refuses with screen_locked when
+  the macOS console session is locked or inactive; scoped key, click and type
+  intents verify (or briefly focus and re-verify) the target pid is frontmost
+  right before events post; game autopilot blocks cmd chords and never parks on
+  owner confirmation prompts.
+
 ## Release 0.12.1 notes
 
 Fixes for live controller input helpers:
