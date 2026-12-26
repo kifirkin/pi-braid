@@ -21,8 +21,8 @@
   "scripts": {
     "build": "npm run build -w packages/core && npm run build -w packages/telegram",
     "typecheck": "npm run typecheck -w packages/core -w packages/providers -w pi-braid-contrib -w pi-braid-telegram",
-    "test": "npm run test -w packages/core",
-    "clean": "npm run clean -w packages/core",
+    "test": "npm run build -w packages/telegram && npm run test -w packages/core",
+    "clean": "npm run clean -w packages/core && npm run clean -w packages/telegram",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint \"packages/core/src/**/*.ts\" \"packages/providers/**/*.ts\" \"packages/contrib/**/*.ts\" \"packages/telegram/src/**/*.ts\" \"packages/*/test/**/*.mjs\" \"packages/*/scripts/**/*.mjs\" \"scripts/**/*.mjs\" --max-warnings 0 --no-error-on-unmatched-pattern",

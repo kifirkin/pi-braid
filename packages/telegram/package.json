@@ -31,7 +31,9 @@
   "scripts": {
     "prepublishOnly": "npm run typecheck",
     "typecheck": "tsc --noEmit",
+    "prebuild": "npm run clean",
     "build": "tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist",
     "test": "node test/run-tests.mjs",
     "check:doc-index": "node ../../packages/core/scripts/check-doc-index.mjs",
     "publish:local": "node ../../packages/core/scripts/publish-local.mjs telegram",
