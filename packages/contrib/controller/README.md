@@ -253,7 +253,8 @@ node packages/contrib/controller/cli.mjs run --live --game "Prince of Persia" --
 ```
 
 `games` lists games discovered under the `games.dir` config folder (default
-`~/projects/dosbox`). `run --live --game <name>` (also implies `--live`) runs an
+points at `projects/dosbox` under the user home directory; set `games.dir` or
+pass `--dir` to point at another games library). `run --live --game <name>` (also implies `--live`) runs an
 end-to-end game session owned by the controller: it resolves `<name>` with
 `matchGame`, launches `dosbox-x` on an isolated temporary copy of the game
 directory (`quit warning = false` so exit never opens a quit modal; `--no-sound`

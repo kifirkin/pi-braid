@@ -946,7 +946,7 @@
       }
     },
     "pi-braid-contrib@0.13.0": {
-      "released_from": "1477c7b44187fe09648655188e2fc4e23d9c433b",
+      "released_from": "281ddf1cd4382c8bd256cd96fe0f0f6b4b16bb17",
       "source": "tree",
       "files": {
         "AGENTS.md": "aaf2435ea84c085aee601907df60fb323cbbae7b3f983941bc05a4debdfd78d1",
@@ -979,7 +979,7 @@
         "codebase/types.ts": "aea733c6bee283d7f1db464dc7d9be279fa82cc36cddcd51e919fc6e3b042748",
         "codebase/walk.ts": "86d27e0efd8fd324fba190dad4c1ff795ed0d85047c773c3d074db22df9d98cf",
         "controller/DESIGN.md": "951c34fd8edeebe509c14c15dc18e73685de1a29b66381025a1af339a0923757",
-        "controller/README.md": "c06bdaf7d639c33cdcc60e9d294df789d23fe301b529452f425b53c7e43c2684",
+        "controller/README.md": "a4d4214c7b3ca0fee267b980f92c66627653991953899f91f5f935015f5b88ea",
         "controller/adapters.mjs": "77964f54ded47bcdb6cf5f6ed2f62c9df992ef6471c41db898117dcd03b113d4",
         "controller/adapters/ax.swift": "b551f3ab251bd0a8b1c2243e98e5f947689f1465dfdb0dfd575b3c2b2af1961d",
         "controller/adapters/capture.swift": "9247d640bf14f92f382149c5db4b6871c1e72ed96d449a273e4475ebc7dc1772",
