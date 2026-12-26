@@ -5,6 +5,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -17,7 +18,12 @@ import { fileURLToPath } from "node:url";
 
 import { defaultConfig } from "../config.mjs";
 import { ocrBinaryPath } from "../perception/perception.mjs";
-import { buildControllerStatus, providerHost } from "../status.mjs";
+import {
+  STATUS_FILE,
+  buildControllerStatus,
+  providerHost,
+  writeControllerStatusFile,
+} from "../status.mjs";
 
 const CONTROLLER_DIR = fileURLToPath(new URL("../", import.meta.url));
 const CLI = join(CONTROLLER_DIR, "cli.mjs");
@@ -649,5 +655,36 @@ test("cli status --json exits 0 and prints a parsable snapshot; human table exit
     assert.match(human.stdout, /witnesses/);
     assert.match(human.stdout, /helpers/);
     assert.equal(JSON.parse(jsonRun.stdout) !== null, true);
+  });
+});
+
+test("status writer writes status.json atomically at 0600 and buildControllerStatus keeps its exact keys", () => {
+  withTempDir((root) => {
+    const snapshot = buildControllerStatus({
+      env: baseEnv(root),
+      runsDir: join(root, "runs"),
+      zshenvText: "",
+      swiftcPathEnv: "",
+      ocrCacheRoot: join(root, "cache"),
+    });
+    assert.deepEqual(Object.keys(snapshot).sort(), [
+      "confirm",
+      "controller",
+      "generatedAt",
+      "helpers",
+      "runs",
+    ]);
+    assert.equal("daemon" in snapshot, false);
+    const stateDir = join(root, "state");
+    const file = writeControllerStatusFile(stateDir, snapshot);
+    assert.equal(file, join(stateDir, STATUS_FILE));
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal(statSync(stateDir).mode & 0o777, 0o700);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), snapshot);
+
+    const updated = { ...snapshot, generatedAt: 999 };
+    writeControllerStatusFile(stateDir, updated);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), updated);
+    assert.throws(() => writeControllerStatusFile("", snapshot), /stateDir/);
   });
 });

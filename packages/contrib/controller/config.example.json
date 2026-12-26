@@ -109,5 +109,17 @@
     "axMaxDepth": 8,
     "axMaxNodes": 200,
     "ocrFallbackBelow": 5
+  },
+  "daemon": {
+    "enabled": false,
+    "host": "127.0.0.1",
+    "port": 8792,
+    "tokenFile": null
+  },
+  "events": {
+    "ring": 2000,
+    "maxBytes": 4194304,
+    "clientQueue": 256,
+    "heartbeatMs": 15000
   }
 }

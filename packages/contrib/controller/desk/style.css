@@ -1,0 +1,380 @@
+.root,
+:root {
+  --canvas: #f5f5f7;
+  --surface: #ffffff;
+  --surface-container: #e5e5ea;
+  --separator: #d1d1d6;
+  --on-surface: #1d1d1f;
+  --on-surface-muted: #5f5f65;
+  --primary: #0062cc;
+  --primary-hover: #0056b3;
+  --on-primary: #ffffff;
+  --primary-container: #d6e8ff;
+  --on-primary-container: #003e80;
+  --secondary: #17803d;
+  --secondary-container: #d7f5e0;
+  --on-secondary-container: #0b4f26;
+  --warning: #9a4f00;
+  --warning-container: #ffe8cc;
+  --on-warning-container: #5a2c00;
+  --error: #c42b2b;
+  --error-hover: #a82222;
+  --on-error: #ffffff;
+  --error-container: #fce4e2;
+  --on-error-container: #7a1410;
+  --focus: #0062cc;
+  --scrim: rgba(0, 0, 0, 0.32);
+  --chrome: rgba(245, 245, 247, 0.88);
+  --chrome-strong: rgba(245, 245, 247, 0.92);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-sheet: 0 12px 32px rgba(0, 0, 0, 0.14);
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--canvas);
+  color: var(--on-surface);
+  font-family:
+    -apple-system, "SF Pro Text", "SF Pro Display", BlinkMacSystemFont,
+    "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 20px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.header h1 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+}
+
+.header-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--separator);
+  background: var(--surface);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--on-surface);
+}
+
+.pill-connected,
+.pill-ok {
+  background: var(--secondary-container);
+  border-color: var(--secondary);
+  color: var(--on-secondary-container);
+}
+
+.pill-reconnecting,
+.pill-warn {
+  background: var(--warning-container);
+  border-color: var(--warning);
+  color: var(--on-warning-container);
+}
+
+.pill-offline,
+.pill-error {
+  background: var(--error-container);
+  border-color: var(--error);
+  color: var(--on-error-container);
+}
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  box-shadow: var(--shadow-card);
+  padding: 16px;
+  min-width: 0;
+}
+
+.panel h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+}
+
+.panel h3 {
+  margin: 16px 0 8px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+.muted {
+  color: var(--on-surface-muted);
+}
+
+.error-text {
+  margin: 8px 0 0;
+  min-height: 20px;
+  color: var(--error);
+  font-size: 13px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+input,
+select,
+button {
+  font: inherit;
+  min-height: 44px;
+  border-radius: 8px;
+}
+
+input,
+select {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--separator);
+  background: var(--surface);
+  color: var(--on-surface);
+}
+
+button {
+  padding: 8px 16px;
+  border: 1px solid var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button:hover {
+  background: var(--primary-hover);
+}
+
+button.secondary {
+  background: var(--surface);
+  color: var(--on-surface);
+  border-color: var(--separator);
+}
+
+button.danger {
+  background: var(--error);
+  border-color: var(--error);
+}
+
+button.danger:hover {
+  background: var(--error-hover);
+}
+
+input:focus-visible,
+select:focus-visible,
+button:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.row,
+.composer-row {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.row input {
+  flex: 1 1 auto;
+}
+
+.composer-row {
+  flex-wrap: wrap;
+}
+
+.composer-row input {
+  flex: 1 1 240px;
+}
+
+.composer-row select {
+  flex: 0 1 120px;
+}
+
+.composer-row button {
+  flex: 0 0 auto;
+}
+
+.login-panel {
+  border-color: var(--primary);
+  background: var(--primary-container);
+  color: var(--on-primary-container);
+}
+
+.login-panel .muted {
+  color: var(--on-primary-container);
+}
+
+.confirm-card {
+  border-color: var(--warning);
+  background: var(--warning-container);
+  color: var(--on-warning-container);
+}
+
+.confirm-card .muted {
+  color: var(--on-warning-container);
+}
+
+.confirm-summary {
+  margin: 0 0 8px;
+  font-weight: 600;
+}
+
+.confirm-details {
+  display: grid;
+  grid-template-columns: minmax(0, 120px) minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0 0 8px;
+}
+
+.confirm-details dt {
+  font-weight: 600;
+}
+
+.confirm-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.confirm-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.confirm-card .primary {
+  background: var(--on-primary-container);
+  border-color: var(--on-primary-container);
+  color: var(--on-primary);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+@media (min-width: 960px) {
+  .grid {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  }
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: minmax(0, 110px) minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.facts dt {
+  color: var(--on-surface-muted);
+  font-weight: 600;
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.queue-list,
+.event-list {
+  margin: 0;
+  padding-left: 20px;
+  max-height: 420px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.queue-list li,
+.event-list li {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--surface-container);
+}
+
+.event-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+}
+
+.event-time {
+  color: var(--on-surface-muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+.event-type {
+  font-weight: 600;
+  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--primary-container);
+  color: var(--on-primary-container);
+}
+
+.event-detail {
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

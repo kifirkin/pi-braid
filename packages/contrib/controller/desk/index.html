@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Controller Desk</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="header">
+        <h1>Controller Desk</h1>
+        <div class="header-pills">
+          <span id="connection-pill" class="pill pill-neutral">connecting</span>
+          <span id="run-status-pill" class="pill pill-neutral"
+            >no active run</span
+          >
+          <span id="queue-pill" class="pill pill-neutral">queue 0</span>
+          <span id="voice-pill" class="pill pill-neutral">voice offline</span>
+        </div>
+      </header>
+
+      <section id="login-panel" class="panel login-panel" hidden>
+        <h2>Sign in to the controller</h2>
+        <p class="muted">
+          Paste the daemon token from the controller state directory. The token
+          is kept in an HttpOnly session cookie, never in browser storage.
+        </p>
+        <form id="login-form" class="row">
+          <label class="visually-hidden" for="token-input">Daemon token</label>
+          <input
+            id="token-input"
+            name="token"
+            type="password"
+            autocomplete="off"
+            placeholder="daemon token"
+            required
+          />
+          <button type="submit">Sign in</button>
+        </form>
+        <p id="login-error" class="error-text" role="alert"></p>
+      </section>
+
+      <section class="panel composer-panel">
+        <form id="goal-form" class="composer">
+          <label for="goal-input">Goal or steering note</label>
+          <div class="composer-row">
+            <input
+              id="goal-input"
+              name="goal"
+              type="text"
+              autocomplete="off"
+              placeholder="Type a goal, e.g. turn on dark mode"
+            />
+            <label class="visually-hidden" for="mode-select">Mode</label>
+            <select id="mode-select" name="mode">
+              <option value="new">new</option>
+              <option value="steer">steer</option>
+              <option value="pause">pause</option>
+              <option value="resume">resume</option>
+              <option value="stop">stop</option>
+            </select>
+            <button type="submit">Send</button>
+          </div>
+        </form>
+        <p id="goal-error" class="error-text" role="alert"></p>
+      </section>
+
+      <section id="confirm-card" class="panel confirm-card" hidden>
+        <h2>Pending confirmation</h2>
+        <p id="confirm-summary" class="confirm-summary"></p>
+        <dl id="confirm-details" class="confirm-details"></dl>
+        <p id="confirm-expiry" class="muted"></p>
+        <div class="confirm-actions">
+          <button id="confirm-allow" type="button" class="primary">
+            Allow
+          </button>
+          <button id="confirm-deny" type="button" class="danger">Deny</button>
+        </div>
+        <p id="confirm-error" class="error-text" role="alert"></p>
+      </section>
+
+      <div class="grid">
+        <section class="panel live-panel" aria-labelledby="live-heading">
+          <h2 id="live-heading">Live status</h2>
+          <dl class="facts">
+            <dt>Run</dt>
+            <dd id="live-run-state">idle</dd>
+            <dt>Goal</dt>
+            <dd id="live-goal">-</dd>
+            <dt>Steps</dt>
+            <dd id="live-steps">0</dd>
+            <dt>Last action</dt>
+            <dd id="live-action">-</dd>
+            <dt>Last reply</dt>
+            <dd id="live-reply">-</dd>
+          </dl>
+          <h3>Queue</h3>
+          <ol id="queue-list" class="queue-list"></ol>
+        </section>
+
+        <section class="panel events-panel" aria-labelledby="events-heading">
+          <h2 id="events-heading">Event stream</h2>
+          <ol id="event-list" class="event-list"></ol>
+        </section>
+      </div>
+    </main>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

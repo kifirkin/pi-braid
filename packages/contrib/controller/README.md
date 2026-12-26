@@ -23,8 +23,13 @@ a pi extension.
 | `vision-transport.mjs`                                                           | System One and vision-chat transports for the vision arm (image data URI path)                                                                                                                                                                                   |
 | `perception/perception.mjs`, `perception/ocr.swift`, `perception/ocr-helper.mjs` | Vision OCR helper wrapper (single image, warm `--batch` and framed request protocol, resident runner), and `buildState` compaction from AX nodes and OCR lines                                                                                                   |
 | `adapters.mjs`, `adapters/*.swift`                                               | live capture, accessibility tree and input helpers compiled with `swiftc`, adapters, the gated live sender and `perceiveLive`                                                                                                                                    |
-| `cli.mjs`                                                                        | one CLI entry: `perceive`, `decide`, `replay`, `run`, `confirm`, `voice`, `bench`, `status`, `config check`, `probe`                                                                                                                                             |
-| `status.mjs`                                                                     | `buildControllerStatus` snapshot over the effective config, provider key presence, runs dir counts, helper availability and the confirm mailbox pending state                                                                                                    |
+| `cli.mjs`                                                                        | one CLI entry: `perceive`, `decide`, `replay`, `run`, `confirm`, `voice`, `bench`, `status`, `config check`, `probe`, `daemon start`, `daemon status`                                                                                                            |
+| `status.mjs`                                                                     | `buildControllerStatus` snapshot over the effective config, provider key presence, runs dir counts, helper availability and the confirm mailbox pending state; `writeControllerStatusFile` atomic `status.json` writer                                           |
+| `daemon.mjs`                                                                     | loopback daemon: single-instance lock, crash recovery, HTTP server wiring, goal submission, mailbox events, atomic `daemon-state.json` / `status.json`                                                                                                           |
+| `runner.mjs`                                                                     | `createRunSupervisor`: one active session at a time, bounded FIFO goal queue, `new/steer/pause/resume/stop` directives and `run.*` lifecycle events                                                                                                              |
+| `events.mjs`                                                                     | event bus: `{ v, seq, at, runId, type, payload }` envelopes, in-memory ring, append-only `events.jsonl` with `.1` rotation, bounded payloads, `since` replay, `resync` notices, slow-subscriber policy                                                           |
+| `api.mjs`                                                                        | transport: loopback Host/Origin checks, bearer token and HttpOnly session cookie auth, body caps, `/v1/*` routes, SSE frames and heartbeats, static Desk assets with traversal refusal                                                                           |
+| `desk/`                                                                          | standalone Desk page (`index.html`, `style.css`, `app.js`) and its pure reducers (`reducer.mjs`), served by the daemon at `/`                                                                                                                                    |
 | `fixtures/`, `perception/fixtures/`                                              | traces, synthetic images and screens with manifests                                                                                                                                                                                                              |
 | `test/`                                                                          | node:test suites; `node --test packages/contrib/controller/test/*.test.mjs`                                                                                                                                                                                      |
 | `DESIGN.md`                                                                      | full design contract, measured facts, latency budget, open items                                                                                                                                                                                                 |
@@ -87,7 +92,20 @@ a pi extension.
   `createLiveSender`, `perceiveLive`, `mapAxNode`, `ensureAdapterBinary`,
   `adapterBinaryPath`, `LiveAdapterError`.
 - `status.mjs`: `buildControllerStatus`, `formatStatusTable`, `runStatus`,
-  `providerHost`, `executableOnPath`, `ocrBinaryCached`, `parseStatusArgs`.
+  `writeControllerStatusFile`, `STATUS_FILE`, `providerHost`, `executableOnPath`,
+  `ocrBinaryCached`, `parseStatusArgs`.
+- `daemon.mjs`: `createControllerDaemon`, `readDaemonLock`, `lockPathFor`,
+  `isPidAlive`, `resolveDaemonStateDir`, `resolveDaemonRunsDir`, `LOCK_FILE`,
+  `STATE_FILE`, `GOAL_MODES`, `CONFIRM_DECISIONS`, `MAX_GOAL_QUEUE`.
+- `runner.mjs`: `createRunSupervisor`, `GOAL_MODES`, `MAX_GOAL_QUEUE`.
+- `events.mjs`: `createEventBus`, `EVENT_ENVELOPE_VERSION`, `EVENTS_FILE`,
+  `EVENTS_ROTATED_FILE`, `RESYNC_EVENT_TYPE`, `DEFAULT_MAX_EVENT_BYTES`.
+- `api.mjs`: `createApiHandler`, `loadOrCreateDaemonToken`, `readDaemonToken`,
+  `resolveTokenPath`, `tokensEqual`, `requestAuthorized`, `requestOriginAllowed`,
+  `parseAuthority`, `MAX_BODY_BYTES`, `TOKEN_FILE`, `SESSION_COOKIE`,
+  `SSE_HEARTBEAT_MS`, `DEFAULT_DESK_DIR`.
+- `desk/reducer.mjs`: `createInitialState`, `reduce`, `MAX_EVENTS`.
+- `cli.mjs`: `runDaemon`, `runDaemonStatus`, plus the existing command functions.
 
 ## Action space
 
@@ -174,6 +192,9 @@ node packages/contrib/controller/cli.mjs status --runs-dir ~/.pi/agent/braid/con
 node packages/contrib/controller/cli.mjs probe --live --json
 node packages/contrib/controller/cli.mjs live status
 node packages/contrib/controller/cli.mjs live transform --input packages/contrib/controller/perception/fixtures/dense-1280x800.png --out /tmp/frame.jpg
+node packages/contrib/controller/cli.mjs daemon start --config ~/.pi/agent/braid/controller/config.json
+node packages/contrib/controller/cli.mjs daemon status --state-dir ~/.pi/agent/braid/controller
+node packages/contrib/controller/cli.mjs run --live --goal "turn on dark mode" --standalone
 ```
 
 `decide` without `--live` prints the dry-run request preview (including
@@ -198,7 +219,20 @@ helpers, the routed decision client and the live sender; `--text <text>` passes 
 explicit `typedText` override ahead of goal or guidance extraction; it refuses `live_disabled`
 unless the config or `--enable` opts in, then refuses with the helper preflight code
 before the loop or any request starts. `run` exits 0 for every loop status and 1 for
-a live refusal. `voice --dry-run [--json]` validates the config, resolves the voice
+a live refusal. `daemon start [--state-dir <dir>] [--config <path>]` runs the
+daemon in the foreground: it prints one JSON line
+`{"event":"daemon_listening", port, pid}` when the loopback socket is bound and
+stays until SIGINT/SIGTERM, which path aborts the active session, closes SSE
+clients and the server, releases its own lock and exits 0; a live lock prints a
+structured `already_running` JSON line to stderr and exits 1, and a foreign
+listener on the configured port refuses `port_busy` the same way. `daemon status
+[--state-dir <dir>] [--config <path>]` reads `daemon.lock` and `GET /v1/status`
+with the local token file, printing `{ running, pid, port, status? }` and exiting
+0; with no live lock it prints `{ running: false }` and exits 1. `run --live` with
+`daemon.enabled` true and a live lock posts the goal to `POST /v1/goals` and
+prints the daemon's response instead of starting a second in-process loop;
+`--standalone` forces the legacy in-process path, and `daemon.enabled` false
+keeps `run --live` unchanged. `voice --dry-run [--json]` validates the config, resolves the voice
 client path, voice/state/runs directories and key presence (boolean only, never the key)
 and prints the plan without spawning a child or touching the network, exiting 0 even
 without a key. `voice --enable` (or `live.enabled` in the config) starts the driver: it
@@ -221,6 +255,60 @@ object read from the confirm state dir (`--state-dir <dir>` overrides it); `--js
 without it a short human table, exiting 0 even when the config or runs dir is missing.
 Keys are never printed.
 
+## Daemon
+
+`daemon.mjs` hosts one loopback service (default `127.0.0.1:8792`, config `daemon`
+block) that owns the active controller run, a bounded FIFO goal queue (cap 20), the
+confirmation mailbox events, the shared event bus and the standalone Desk.
+State lives in the controller state dir (default `<braid home>/controller`, mode
+0700): `daemon.lock`, `daemon.token`, `daemon-state.json`, `events.jsonl` (with one
+`.1` rotation), and the daemon-written `status.json` next to the existing mailbox
+and `voice-status.json` files. `voice-status.json` is read-only to the daemon.
+
+Auth and sign-in: the bearer token is read from `daemon.tokenFile` (relative paths
+resolve against the state dir) or `<stateDir>/daemon.token`; the daemon generates 32
+random hex bytes at 0600 on first start. Scripts and curl send
+`Authorization: Bearer <token>`. The Desk signs in by posting the token to
+`POST /v1/session` `{ token }`, which answers `200` with an HttpOnly,
+SameSite=Strict `controller_session` cookie (or `401`); the browser then relies on
+the cookie for `GET /v1/snapshot` and `EventSource('/v1/events')`, and no token is
+stored in localStorage or put in the URL by the page. `GET /?token=<token>` is
+also accepted for scripted sign-in and redirects `302` to `/` stripping the token
+while setting the cookie. Every request must carry a loopback `Host`; a present
+`Origin` must be loopback on the daemon's port. Token values are never logged or
+echoed into error bodies.
+
+Endpoints (`/v1/*` except `POST /v1/session` require bearer or cookie):
+
+| method and path    | purpose                                                                                                                   |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/snapshot` | status, activeRun, queue, pendingConfirm, voice, `eventsCursor: { lastSeq, oldestSeq }`                                   |
+| `GET /v1/events`   | SSE envelopes; `?since=<seq>` or `Last-Event-ID` replay; `resync` notices; heartbeat comment every 15 s                   |
+| `POST /v1/goals`   | `{ text, mode, source }` with mode `new`, `steer`, `pause`, `resume` or `stop`; `new` queues (`202`) when a run is active |
+| `POST /v1/confirm` | `{ confirmId?, decision: "allow" \| "deny" }` through `answerConfirm`; refusals answer `409` with the reason              |
+| `GET /v1/status`   | status snapshot with the additive `daemon` block                                                                          |
+| `POST /v1/session` | token in body, sets the HttpOnly session cookie                                                                           |
+| `GET /` + assets   | static Desk (`/app.js`, `/style.css`, `/reducer.mjs`, `/desk/*`), no data access                                          |
+
+Events carry the fixed envelope `{ v: 1, seq, at, runId, type, payload }`. `seq` is
+monotonic across daemon restarts. SSE frames are default message events (`id: <seq>`
+
+- `data: <envelope JSON>`), so `EventSource.onmessage` receives everything. A slow
+  subscriber (queue over `events.clientQueue`) has its queue reset, its drops counted
+  and one `resync` envelope (`reason: "slow_client"`) queued; a cursor behind the
+  retention floor or ahead of the daemon gets one `resync` envelope
+  (`reason: "replay_gap"`) whose `seq` equals the current head and which is never
+  appended to the log. The client answers a `resync`
+  by re-fetching `GET /v1/snapshot`; replay never fabricates missed deltas.
+
+Crash recovery: on start a persisted active run in `running` or
+`awaiting_confirmation` is marked interrupted (`run.interrupted`, reason
+`daemon_restart`) and never replayed; a pending question left in the mailbox is
+cleared with `confirm.expired` (`daemon_restart`) and never auto-answered. The
+desktop actions and confirmations therefore keep one invariant: an action whose
+effect was never verified is not executed again, and a question asked before a
+restart is never auto-resolved.
+
 ## Configuration
 
 The effective config is `<braid home>/controller/config.json` (default
@@ -239,11 +327,18 @@ and the executor section (`enabled`, `confirmationTtlMs`,
 "controller"`, resolved under the braid home), and the `live` section (`enabled
 false`, `captureMaxEdge 640`, `jpegQuality 60`, `axMaxDepth`, `axMaxNodes`,
 `ocrFallbackBelow`, disabled by default; 640x400 is the proven capture size
-because larger captures hit the upstream token budget and return HTTP 400). Unknown keys warn;
+because larger captures hit the upstream token budget and return HTTP 400), the `daemon`
+section (`enabled false`, `host "127.0.0.1"`, `port 8792`, `tokenFile null`; `host`
+accepts only `127.0.0.1` or `::1` and every other host fails validation) and the
+`events` section (`ring 2000`, `maxBytes 4194304`, `clientQueue 256`,
+`heartbeatMs 15000`). Unknown keys warn;
 wrong types or out-of-range values fail naming the key path. `JEV_CONTROLLER_*`
 environment variables override thresholds, timeouts, OCR mode/languages/persistent, the
-provider pin, `JEV_CONTROLLER_LIVE_ENABLED` and `JEV_CONTROLLER_LOOP_MAX_STEPS`. See
-`DESIGN.md` for the full table.
+provider pin, `JEV_CONTROLLER_LIVE_ENABLED`, `JEV_CONTROLLER_LOOP_MAX_STEPS`,
+`JEV_CONTROLLER_DAEMON_ENABLED`, `JEV_CONTROLLER_DAEMON_HOST`,
+`JEV_CONTROLLER_DAEMON_PORT`, `JEV_CONTROLLER_DAEMON_TOKEN_FILE` and the
+`JEV_CONTROLLER_EVENTS_RING` / `_MAX_BYTES` / `_CLIENT_QUEUE` / `_HEARTBEAT_MS`
+fields. See `DESIGN.md` for the full table.
 
 ## Tests
 
@@ -269,5 +364,13 @@ pollAnswer timers/expiry/abort, loop wait mode, confirm CLI paths, status pendin
 planted tamper controls), the general action space (`click_point` grid mapping,
 chords against `input.swift`'s key table, text extraction sources, scroll pulses,
 `focus_window` titles, confirmation carry-through and planted tamper controls),
-and the CLI commands. No test touches
+the CLI commands, the daemon (single-instance lock including stale and port-busy
+classification, crash recovery of interrupted runs and pending confirms, FIFO goal
+queue and directive modes, mailbox events, `status.json` writing), the event bus
+(envelope shape, restart recovery, replay and `resync`, `.1` rotation, payload
+bounding, slow-subscriber queue), the HTTP API (auth failures, session cookie and
+redirect, Host/Origin checks, content type and size caps, static traversal refusal,
+SSE replay via `since` and `Last-Event-ID`, action checks, `resync` on ahead
+cursors, heartbeats) and the Desk reducer. Daemon tests inject a fake session
+runner and use temporary state dirs and port 0. No test touches
 the network, a real screen or a live input event.
