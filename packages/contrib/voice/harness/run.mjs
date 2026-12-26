@@ -30,6 +30,10 @@ import {
 
 export const RUN_DIR_PREFIX = "voice-harness-";
 
+// The controller bridge the harness stands in for sets its speaker-id minimum
+// duration from VOICE_SPEAKER_MIN_DURATION_DEFAULT_SEC (0.8 s).
+const SPEAKER_MIN_DURATION_SEC = 0.8;
+
 /** Deterministic stand-in for the Jev decision call; never touches a network. */
 export function defaultJevStub({ callerText } = {}) {
   const addressed = hasAddressCue(callerText);
@@ -167,6 +171,7 @@ export async function runScenario(scenario, { voiceDir, jev } = {}) {
       model: join(dir, "speaker-model.onnx"),
       cosineThreshold: config.speaker.cosineThreshold,
       marginThreshold: config.speaker.marginThreshold,
+      minDurationSec: SPEAKER_MIN_DURATION_SEC,
     });
     speakerId.loadCentroids(memory.people());
 
