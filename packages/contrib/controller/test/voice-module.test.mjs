@@ -2302,6 +2302,10 @@ test("driver: child env defaults FISH_VOICE_IDLE_DISCONNECT_MS to 45000 and resp
   assert.equal(seenEnv1.FISH_VOICE_IDLE_DISCONNECT_MS, "45000");
   assert.equal(seenEnv1.FISH_VOICE_SPK_MIN_DURATION_SEC, "0.8");
   assert.equal(seenEnv1.FISH_API_KEY, "test-key");
+  assert.equal(seenEnv1.FISH_VOICE_CREDIT_GUARD, "on");
+  assert.equal(seenEnv1.FISH_VOICE_MIN_CREDIT_USD, "0.50");
+  assert.equal(seenEnv1.FISH_VOICE_MAX_SESSION_SEC, "180");
+  assert.equal(seenEnv1.FISH_VOICE_DAILY_MAX_SPEND_USD, "1.00");
 
   const child2 = new FakeVoiceChild();
   let seenEnv2 = null;
@@ -2312,6 +2316,10 @@ test("driver: child env defaults FISH_VOICE_IDLE_DISCONNECT_MS to 45000 and resp
       env: minimalEnv(root2, {
         FISH_API_KEY: "test-key",
         FISH_VOICE_IDLE_DISCONNECT_MS: "0",
+        FISH_VOICE_CREDIT_GUARD: "off",
+        FISH_VOICE_MIN_CREDIT_USD: "2",
+        FISH_VOICE_MAX_SESSION_SEC: "60",
+        FISH_VOICE_DAILY_MAX_SPEND_USD: "3.5",
       }),
       childFactory: (opts) => {
         seenEnv2 = opts.env;
@@ -2320,4 +2328,72 @@ test("driver: child env defaults FISH_VOICE_IDLE_DISCONNECT_MS to 45000 and resp
     },
   });
   assert.equal(seenEnv2.FISH_VOICE_IDLE_DISCONNECT_MS, "0");
+  assert.equal(seenEnv2.FISH_VOICE_CREDIT_GUARD, "off");
+  assert.equal(seenEnv2.FISH_VOICE_MIN_CREDIT_USD, "2");
+  assert.equal(seenEnv2.FISH_VOICE_MAX_SESSION_SEC, "60");
+  assert.equal(seenEnv2.FISH_VOICE_DAILY_MAX_SPEND_USD, "3.5");
+});
+
+test("driver: guard IPC surfaces credit pause on Desk lastReply once per transition and keeps the 9-key status shape", async (t) => {
+  const h = startDriver(t);
+  h.child.emitRaw(
+    `${JSON.stringify({ type: "listening", listening: true, connection: "idle", reason: "credit_floor" })}\n`,
+  );
+  await waitFor(
+    () => h.readStatus().listening === true,
+    "listening true under guard block",
+  );
+
+  const pausedMessage =
+    "Voice paused: Fish credit below $0.50 floor (available $0.20)";
+  h.child.emitRaw(
+    `${JSON.stringify({ type: "guard", phase: "blocked", reason: "credit_floor", message: pausedMessage })}\n`,
+  );
+  await waitFor(
+    () => h.readStatus().lastReply?.text === pausedMessage,
+    "guard pause surfaced in lastReply",
+  );
+  const listed = h.readStatus();
+  assert.deepEqual(Object.keys(listed), [
+    "running",
+    "listening",
+    "pid",
+    "startedAt",
+    "updatedAt",
+    "lastAsk",
+    "lastReply",
+    "activeSession",
+    "pendingConfirmId",
+  ]);
+  assert.equal(
+    listed.listening,
+    true,
+    "local listening stays true while cloud paused",
+  );
+  assert.equal(JSON.stringify(listed).includes("test-key"), false);
+
+  const stamp = listed.lastReply.at;
+  h.child.emitRaw(
+    `${JSON.stringify({ type: "guard", phase: "blocked", reason: "credit_floor", message: pausedMessage })}\n`,
+  );
+  await sleep(30);
+  assert.equal(
+    h.readStatus().lastReply.at,
+    stamp,
+    "duplicate pause does not rewrite lastReply",
+  );
+
+  h.child.emitRaw(
+    `${JSON.stringify({ type: "guard", phase: "resumed", reason: "credit_floor", message: "Voice resumed: Fish credit check passed" })}\n`,
+  );
+  await waitFor(
+    () =>
+      h.readStatus().lastReply?.text ===
+      "Voice resumed: Fish credit check passed",
+    "resume replaces the pause note",
+  );
+  const last = h.events("voice_guard").at(-1);
+  assert.equal(last.data.phase, "resumed");
+  assert.equal(last.data.reason, "credit_floor");
+  assert.equal(h.events("voice_guard").length, 3);
 });

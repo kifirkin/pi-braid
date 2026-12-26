@@ -1143,6 +1143,17 @@ export function createVoiceDriver({
         ? String(env.FISH_VOICE_SPK_MIN_DURATION_SEC)
         : String(VOICE_SPEAKER_MIN_DURATION_DEFAULT_SEC),
   };
+  const creditGuardDefaults = {
+    FISH_VOICE_CREDIT_GUARD: "on",
+    FISH_VOICE_MIN_CREDIT_USD: "0.50",
+    FISH_VOICE_MAX_SESSION_SEC: "180",
+    FISH_VOICE_DAILY_MAX_SPEND_USD: "1.00",
+  };
+  for (const [name, fallback] of Object.entries(creditGuardDefaults)) {
+    if (env[name] === undefined || String(env[name]).trim() === "") {
+      childEnv[name] = fallback;
+    }
+  }
   if (!childEnv.FISH_API_KEY) childEnv.FISH_API_KEY = resolvedKey.key;
   const clientPath = voiceClientPath || defaultVoiceClientPath({ env });
   const child = childFactory({
@@ -1745,6 +1756,25 @@ export function createVoiceDriver({
             ? clipText(String(msg.connection), 40)
             : null,
         });
+        writeStatus();
+      }
+      return;
+    }
+    if (msg.type === "guard") {
+      const phase = msg.phase === "resumed" ? "resumed" : "blocked";
+      const reason = msg.reason ? clipText(String(msg.reason), 80) : null;
+      const message = clipText(String(msg.message ?? ""), STATUS_TEXT_MAX);
+      emitLog("voice_guard", { phase, reason, message });
+      const currentText = status.lastReply?.text ?? "";
+      const writeGuardReply =
+        phase === "blocked"
+          ? currentText !== message
+          : currentText.startsWith("Voice paused:") && currentText !== message;
+      if (writeGuardReply) {
+        status.lastReply = {
+          text: message,
+          at: new Date(now()).toISOString(),
+        };
         writeStatus();
       }
       return;

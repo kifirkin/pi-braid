@@ -22,6 +22,7 @@ import {
   loadAddresseeConfig,
 } from "./addressee.mjs";
 import { loadVoiceConfig } from "./config.mjs";
+import { createCreditGuard, parseCreditGuardConfig } from "./credit-guard.mjs";
 import { claimSingleInstance } from "./instance-guard.mjs";
 import { ensureMicCaptureBinary, micCaptureArgs } from "./mic-capture.mjs";
 import { createObserver } from "./observe.mjs";
@@ -245,6 +246,26 @@ function ipc(message) {
     process.stdout.write(JSON.stringify(message) + "\n");
   } catch {}
 }
+
+const CREDIT_CONFIG = parseCreditGuardConfig(process.env, { wsUrl: FISH_URL });
+const creditGuard = createCreditGuard({
+  ...CREDIT_CONFIG,
+  apiKey: key,
+  stateFile: CREDIT_CONFIG.stateFile || join(VOICE_DIR, "credit-guard.json"),
+  log,
+});
+log("credit_guard_config", {
+  enabled: creditGuard.enabled,
+  bypassed: CREDIT_CONFIG.bypassed,
+  min_credit_usd: creditGuard.minCreditUsd,
+  max_session_sec: creditGuard.maxSessionSec,
+  session_cooldown_sec: creditGuard.sessionCooldownSec,
+  daily_max_spend_usd: creditGuard.dailyMaxSpendUsd,
+  poll_ms: creditGuard.pollMs,
+  recheck_ms: creditGuard.recheckMs,
+  fail_limit: creditGuard.failLimit,
+  state_file: creditGuard.stateFile ?? null,
+});
 
 // ---------------------------------------------------------------------------
 // Transcript: the shared memory of the voice link. Every caller turn, every
@@ -924,6 +945,18 @@ let listeningReportTimer = null;
 let lastListeningReportKey = null;
 let lastListeningReportAt = 0;
 let idleDisconnected = false;
+let blockedReason = null;
+let blockedUntil = 0;
+let blockedTimer = null;
+let resumeInFlight = false;
+let lastResumeAttemptAt = 0;
+let creditPollTimer = null;
+let creditPollInFlight = false;
+let maxSessionTimer = null;
+let maxSessionGraceTimer = null;
+let sessionCapReached = false;
+let connectPending = false;
+const MAX_SESSION_GRACE_MS = 5000;
 let wakeConnecting = false;
 let wakeStartedAt = null;
 let wakeAudioChunks = [];
@@ -1152,17 +1185,20 @@ function currentMicListening() {
 
 function emitListeningState({ force = false, reason = null } = {}) {
   const listening = currentMicListening();
-  const connection = idleDisconnected ? "idle" : connectionState;
+  const connection =
+    idleDisconnected || blockedReason ? "idle" : connectionState;
   const effectiveReason = listening
-    ? null
+    ? (blockedReason ?? null)
     : (reason ??
       (micFailurePending
         ? "mic_restart"
-        : idleDisconnected
-          ? "idle_sleep"
-          : lastMicChunkAt === null
-            ? "mic_starting"
-            : "mic_stale"));
+        : blockedReason
+          ? blockedReason
+          : idleDisconnected
+            ? "idle_sleep"
+            : lastMicChunkAt === null
+              ? "mic_starting"
+              : "mic_stale"));
   const nowMs = Date.now();
   const key = `${listening}|${connection}|${effectiveReason ?? ""}`;
   if (
@@ -1192,6 +1228,16 @@ function onMicChunk(chunk) {
   emitAudio(chunk);
   emitListeningState();
 
+  if (blockedReason) {
+    bufferWakeAudio(chunk);
+    for (const event of wakeTracker.push(chunk)) {
+      if (event.type === "turn_start") {
+        onSpeechWhileBlocked();
+        break;
+      }
+    }
+    return;
+  }
   if (idleDisconnected || (wakeConnecting && !sessionReady)) {
     bufferWakeAudio(chunk);
     if (idleDisconnected) {
@@ -1218,6 +1264,7 @@ function bufferWakeAudio(chunk) {
 }
 
 function feedSessionAudio(chunk) {
+  if (sessionCapReached) return;
   const ready = sessionAcceptsInput();
   const gated = (ECHO_GATE && Date.now() < playbackMuteUntil) || replyHold;
   if (MANUAL_TURNS) {
@@ -2930,10 +2977,12 @@ function handleEvent(raw) {
       message: event.error?.message ?? null,
     });
   }
+  if (sessionCapReached) maybeCloseCappedSession();
 }
 
 function scheduleReconnect(reason) {
-  if (shuttingDown || idleDisconnected || reconnectTimer) return;
+  if (shuttingDown || idleDisconnected || blockedReason || reconnectTimer)
+    return;
   reconnectAttempt += 1;
   const delay =
     Math.min(15000, 500 * 2 ** Math.min(6, reconnectAttempt - 1)) +
@@ -2952,6 +3001,9 @@ function scheduleReconnect(reason) {
 function enterIdleDisconnect() {
   if (shuttingDown || idleDisconnected || IDLE_DISCONNECT_MS <= 0) return;
   if (!sessionReady || !ws || ws.readyState !== WebSocket.OPEN) return;
+  stopCreditPoll();
+  clearMaxSessionTimers();
+  sessionCapReached = false;
   idleDisconnected = true;
   sessionReady = false;
   wakeConnecting = false;
@@ -2980,7 +3032,7 @@ function enterIdleDisconnect() {
 }
 
 function wakeFromIdle(reason) {
-  if (shuttingDown) return false;
+  if (shuttingDown || blockedReason) return false;
   noteSessionActivity();
   if (
     !idleDisconnected &&
@@ -3007,7 +3059,7 @@ function wakeFromIdle(reason) {
 }
 
 function checkIdleGuard() {
-  if (shuttingDown || IDLE_DISCONNECT_MS <= 0) return;
+  if (shuttingDown || blockedReason || IDLE_DISCONNECT_MS <= 0) return;
   if (
     wakeConnecting &&
     wakeStartedAt !== null &&
@@ -3066,8 +3118,364 @@ function checkIdleGuard() {
   }
 }
 
-function connect() {
+// ---------------------------------------------------------------------------
+// Credit guard: local listening stays live while the paid WebSocket is paused
+// by a credit floor, daily spend ceiling, session cap cooldown, or a failed
+// credit check. Every pause closes the socket with code 1000 and rejoins the
+// existing wake path so buffered speech replays on reconnect.
+// ---------------------------------------------------------------------------
+
+function guardMessage(phase, reason, detail = {}) {
+  if (phase === "resumed") {
+    if (reason === "max_session") {
+      return "Voice resumed: session cooldown finished";
+    }
+    return "Voice resumed: Fish credit check passed";
+  }
+  if (reason === "credit_floor") {
+    const minCredit = Number(
+      detail.minCreditUsd ?? creditGuard.minCreditUsd,
+    ).toFixed(2);
+    const remaining = Number.isFinite(detail.credit)
+      ? ` (available $${Number(detail.credit).toFixed(2)})`
+      : "";
+    return `Voice paused: Fish credit below $${minCredit} floor${remaining}`;
+  }
+  if (reason === "daily_budget") {
+    const maxSpend = Number(
+      detail.dailyMaxSpendUsd ?? creditGuard.dailyMaxSpendUsd,
+    ).toFixed(2);
+    return `Voice paused: daily Fish spend cap $${maxSpend} reached`;
+  }
+  if (reason === "max_session") {
+    return `Voice paused: session cap ${Math.round(creditGuard.maxSessionSec)}s reached, cooldown ${Math.round(creditGuard.sessionCooldownSec)}s`;
+  }
+  return "Voice paused: Fish credit check unavailable";
+}
+
+function emitGuardEvent(phase, reason, detail = {}) {
+  ipc({
+    type: "guard",
+    phase,
+    reason,
+    message: guardMessage(phase, reason, detail),
+    at: new Date().toISOString(),
+  });
+}
+
+function logBlockEntry(reason, detail = {}) {
+  if (reason === "credit_floor") {
+    log("credit_floor", {
+      ...detail,
+      min_credit_usd: creditGuard.minCreditUsd,
+    });
+  } else if (reason === "daily_budget") {
+    log("daily_budget", {
+      ...detail,
+      daily_max_spend_usd: creditGuard.dailyMaxSpendUsd,
+    });
+  } else if (reason === "credit_check_unavailable") {
+    log("credit_check_unavailable", { ...detail });
+  }
+}
+
+function scheduleBlockedTimer(delayMs) {
+  if (blockedTimer) clearTimeout(blockedTimer);
+  blockedTimer = setTimeout(
+    () => {
+      blockedTimer = null;
+      void onBlockedTimer();
+    },
+    Math.max(1, delayMs),
+  );
+  blockedTimer.unref?.();
+}
+
+function clearBlockedTimer() {
+  if (blockedTimer) {
+    clearTimeout(blockedTimer);
+    blockedTimer = null;
+  }
+}
+
+function stopCreditPoll() {
+  if (creditPollTimer) {
+    clearInterval(creditPollTimer);
+    creditPollTimer = null;
+  }
+}
+
+function clearMaxSessionTimers() {
+  if (maxSessionTimer) {
+    clearTimeout(maxSessionTimer);
+    maxSessionTimer = null;
+  }
+  if (maxSessionGraceTimer) {
+    clearTimeout(maxSessionGraceTimer);
+    maxSessionGraceTimer = null;
+  }
+}
+
+function enterBlocked(reason, detail = {}) {
   if (shuttingDown) return;
+  const changed = blockedReason !== reason;
+  blockedReason = reason;
+  wakeConnecting = false;
+  wakeStartedAt = null;
+  sessionReady = false;
+  responseActive = false;
+  awaitingFollowup = false;
+  callerSpeaking = false;
+  activeAudioRid = null;
+  suppressed.clear();
+  connectionState = "closed";
+  stopCreditPoll();
+  clearMaxSessionTimers();
+  sessionCapReached = false;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  wakeAudioChunks = [];
+  wakeAudioBytes = 0;
+  wakeTracker.drop();
+  turnTracker.drop();
+  emitState();
+  if (changed) {
+    logBlockEntry(reason, detail);
+    emitGuardEvent("blocked", reason, detail);
+  }
+  clearBlockedTimer();
+  if (reason === "max_session") {
+    const cooldownMs = Math.max(0, creditGuard.sessionCooldownSec * 1000);
+    blockedUntil = Date.now() + cooldownMs;
+    log("max_session_block", { cooldown_ms: cooldownMs });
+    scheduleBlockedTimer(cooldownMs);
+  } else {
+    blockedUntil = 0;
+    scheduleBlockedTimer(Math.max(100, creditGuard.recheckMs));
+  }
+  emitListeningState({ force: true, reason });
+}
+
+function closeSessionForBlock(reason, detail = {}) {
+  if (shuttingDown) return;
+  const openSocket = ws;
+  ws = null;
+  enterBlocked(reason, detail);
+  if (openSocket) {
+    try {
+      openSocket.close(1000, reason);
+    } catch {}
+  }
+}
+
+function onSpeechWhileBlocked() {
+  if (!blockedReason) return;
+  log("block_speech_queued", { reason: blockedReason });
+  if (blockedReason === "max_session") {
+    const remaining = blockedUntil - Date.now();
+    if (remaining <= 0) {
+      void attemptResumeFromBlock("local_speech");
+    } else {
+      scheduleBlockedTimer(remaining);
+    }
+    return;
+  }
+  void attemptResumeFromBlock("local_speech");
+}
+
+function resumeFromBlock(trigger, gate) {
+  if (!blockedReason || shuttingDown) return;
+  const previous = blockedReason;
+  clearBlockedTimer();
+  blockedReason = null;
+  blockedUntil = 0;
+  log("block_resume", {
+    reason: previous,
+    trigger,
+    credit: gate.credit ?? null,
+  });
+  emitGuardEvent("resumed", previous, gate);
+  wakeConnecting = true;
+  wakeStartedAt = Date.now();
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  emitListeningState({ force: true });
+  void connect();
+}
+
+async function attemptResumeFromBlock(trigger) {
+  if (!blockedReason || shuttingDown || resumeInFlight) return;
+  if (blockedReason === "max_session" && Date.now() < blockedUntil) {
+    scheduleBlockedTimer(blockedUntil - Date.now());
+    return;
+  }
+  if (trigger === "local_speech" && Date.now() - lastResumeAttemptAt < 1000) {
+    return;
+  }
+  lastResumeAttemptAt = Date.now();
+  resumeInFlight = true;
+  try {
+    const forceRefresh = trigger === "recheck" || trigger === "local_speech";
+    const gate = await creditGuard.beforeConnect({ forceRefresh });
+    if (!blockedReason || shuttingDown) return;
+    if (!gate.ok) {
+      const nextReason = gate.reason ?? "credit_check_unavailable";
+      if (nextReason !== blockedReason) {
+        enterBlocked(nextReason, { ...gate });
+      } else {
+        scheduleBlockedTimer(Math.max(100, creditGuard.recheckMs));
+      }
+      return;
+    }
+    resumeFromBlock(trigger, gate);
+  } finally {
+    resumeInFlight = false;
+  }
+}
+
+async function onBlockedTimer() {
+  if (!blockedReason || shuttingDown) return;
+  await attemptResumeFromBlock(
+    blockedReason === "max_session" ? "cooldown_elapsed" : "recheck",
+  );
+}
+
+function startCreditPoll() {
+  stopCreditPoll();
+  if (!creditGuard.enabled) return;
+  creditPollTimer = setInterval(
+    () => {
+      void runCreditPoll();
+    },
+    Math.max(50, creditGuard.pollMs),
+  );
+  creditPollTimer.unref?.();
+}
+
+async function runCreditPoll() {
+  if (shuttingDown || blockedReason || creditPollInFlight) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  creditPollInFlight = true;
+  try {
+    const result = await creditGuard.pollWhileOpen();
+    if (shuttingDown || blockedReason) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (result.close === "credit_floor") {
+      log("credit_floor_close", {
+        remaining_credit: result.credit,
+        min_credit_usd: creditGuard.minCreditUsd,
+        spent_today_usd: result.spentTodayUsd,
+      });
+      closeSessionForBlock("credit_floor", result);
+    } else if (result.close === "daily_budget") {
+      log("daily_budget_close", {
+        spent_today_usd: result.spentTodayUsd,
+        daily_max_spend_usd: creditGuard.dailyMaxSpendUsd,
+      });
+      closeSessionForBlock("daily_budget", result);
+    } else if (result.close === "credit_check_unavailable") {
+      closeSessionForBlock("credit_check_unavailable", result);
+    } else if (result.failures > 0) {
+      log("credit_poll_failed", {
+        failures: result.failures,
+        error: result.error ?? null,
+      });
+    }
+  } finally {
+    creditPollInFlight = false;
+  }
+}
+
+function startMaxSessionTimer() {
+  if (maxSessionTimer) {
+    clearTimeout(maxSessionTimer);
+    maxSessionTimer = null;
+  }
+  if (!creditGuard.enabled || !(creditGuard.maxSessionSec > 0)) return;
+  maxSessionTimer = setTimeout(
+    () => {
+      maxSessionTimer = null;
+      onMaxSessionCap();
+    },
+    Math.max(10, creditGuard.maxSessionSec * 1000),
+  );
+  maxSessionTimer.unref?.();
+}
+
+function sessionWorkInFlight() {
+  return Boolean(
+    responseActive ||
+    awaitingCommitResponse ||
+    pendingTurnItemId !== null ||
+    deferredTurnItemId !== null ||
+    activeAudioRid !== null,
+  );
+}
+
+function onMaxSessionCap() {
+  if (shuttingDown || blockedReason || sessionCapReached) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  sessionCapReached = true;
+  log("max_session_cap", { max_session_sec: creditGuard.maxSessionSec });
+  maybeCloseCappedSession();
+}
+
+function maybeCloseCappedSession() {
+  if (!sessionCapReached || shuttingDown || blockedReason || !ws) return;
+  if (sessionWorkInFlight()) {
+    if (!maxSessionGraceTimer) {
+      maxSessionGraceTimer = setTimeout(() => {
+        maxSessionGraceTimer = null;
+        closeForMaxSession();
+      }, MAX_SESSION_GRACE_MS);
+      maxSessionGraceTimer.unref?.();
+    }
+    return;
+  }
+  closeForMaxSession();
+}
+
+function closeForMaxSession() {
+  if (!sessionCapReached || shuttingDown || blockedReason) return;
+  sessionCapReached = false;
+  if (maxSessionGraceTimer) {
+    clearTimeout(maxSessionGraceTimer);
+    maxSessionGraceTimer = null;
+  }
+  log("max_session_close", {
+    max_session_sec: creditGuard.maxSessionSec,
+    cooldown_sec: creditGuard.sessionCooldownSec,
+  });
+  closeSessionForBlock("max_session", {
+    max_session_sec: creditGuard.maxSessionSec,
+    cooldown_sec: creditGuard.sessionCooldownSec,
+  });
+}
+
+async function connect() {
+  if (shuttingDown || blockedReason) return;
+  if (
+    ws &&
+    (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)
+  )
+    return;
+  if (connectPending) return;
+  connectPending = true;
+  let gate;
+  try {
+    gate = await creditGuard.beforeConnect();
+  } finally {
+    connectPending = false;
+  }
+  if (shuttingDown || blockedReason) return;
+  if (!gate.ok) {
+    enterBlocked(gate.reason, { ...gate });
+    return;
+  }
   if (
     ws &&
     (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)
@@ -3123,6 +3531,9 @@ function connect() {
   traceByResponse.clear();
   responseT0.clear();
   responseFirstTokenAt.clear();
+  stopCreditPoll();
+  clearMaxSessionTimers();
+  sessionCapReached = false;
   connectionState = "connecting";
   emitState();
   const sock = new WebSocket(FISH_URL, {
@@ -3142,6 +3553,8 @@ function connect() {
     log("ws_open");
     connectionState = "open";
     emitState();
+    startCreditPoll();
+    startMaxSessionTimer();
     // session.update carries the language, so re-read config.json before it is
     // sent: a change made while disconnected applies to this connection.
     currentAddresseeConfig();
@@ -3212,12 +3625,20 @@ function connect() {
     callerSpeaking = false;
     activeAudioRid = null;
     suppressed.clear();
+    stopCreditPoll();
+    clearMaxSessionTimers();
+    sessionCapReached = false;
     if (ws === null) {
       connectionState = "closed";
       emitState();
     }
     if (shuttingDown) return;
     if (idleDisconnected) {
+      connectionState = "closed";
+      emitState();
+      return;
+    }
+    if (blockedReason) {
       connectionState = "closed";
       emitState();
       return;
@@ -3272,6 +3693,9 @@ function shutdown(reason, exitCode = 0) {
   if (idleGuardTimer) clearInterval(idleGuardTimer);
   if (listeningReportTimer) clearInterval(listeningReportTimer);
   if (reconnectTimer) clearTimeout(reconnectTimer);
+  if (blockedTimer) clearTimeout(blockedTimer);
+  stopCreditPoll();
+  clearMaxSessionTimers();
   if (followupRetryTimer) clearTimeout(followupRetryTimer);
   if (replyHoldTimer) clearTimeout(replyHoldTimer);
   replyHold = false;
@@ -3525,7 +3949,7 @@ const existingCandidates = unknownSpeakers.candidates();
 if (existingCandidates.length > 0) {
   ipc({ type: "speaker_candidates", candidates: existingCandidates });
 }
-connect();
+void connect();
 micWatchdogTimer = setInterval(checkMicWatchdog, 1000);
 micWatchdogTimer.unref?.();
 listeningReportTimer = setInterval(() => emitListeningState(), 5000);
@@ -3549,6 +3973,13 @@ setInterval(() => {
     turn_mode: TURN_MODE,
     listening: currentMicListening(),
     idle_sleeping: idleDisconnected,
+    blocked_reason: blockedReason,
+    spent_today_usd: creditGuard.enabled
+      ? (creditGuard.snapshot()?.spentTodayUsd ?? null)
+      : null,
+    credit_remaining_usd: creditGuard.enabled
+      ? (creditGuard.snapshot()?.lastCredit ?? null)
+      : null,
     mic_backend: micBackend,
     mic_bytes: micBytesTotal - heartbeatMicBytes,
     appended_bytes: appendedBytes - heartbeatAppendedBytes,
