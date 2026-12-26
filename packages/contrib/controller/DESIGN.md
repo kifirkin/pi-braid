@@ -309,6 +309,10 @@ Question set (carried on one call):
 - `text`: free-text question built by `buildTextQuestion`, present only when the
   opt-in `textQuestion` config flag is true. Off by default because the gateway's
   free-text question shape is not verified and an unknown type could 400 the request.
+- `question`: free-text question asking for the short clarifying question when
+  `action` is `ask`, sent alongside `text` under the opt-in `textQuestion` flag. The
+  controller also reads `answers.question` when a transport returns it and falls back
+  to `answers.text` or a default sentence when it is empty.
 - `goal_reached`: `noul`, true when the screen visibly shows the goal's end state.
 - `next_action_safe`: `noul`, true when the next step is reversible and unattended-safe
   (no delete, external message, payment, install, or permission change).
@@ -373,6 +377,13 @@ General action-space resolution:
 - Every new parameter (`x`, `y`, `key`, `dx`, `dy`, `title`, `text`) is copied into
   the `confirm` proposal, included in the confirmation id seed, written to the
   confirmation mailbox and rebuilt verbatim by the loop on the confirmed frame.
+- `ask`: a question to the owner, never an executable act. When `action` is `ask`
+  the controller emits `escalate` with action `ask`, reason `model_ask`, and the
+  question from `answers.question` (string or `{ value }`, falling back to an
+  `answers.text` question and then to the default
+  `I need your input before continuing. What should I do?`). The executor's
+  `ask_not_executable` refusal stays as a floor safeguard for a malformed caller,
+  but a model-chosen ask no longer reaches it.
 
 Thresholds and low-confidence handling:
 
@@ -384,6 +395,15 @@ Thresholds and low-confidence handling:
 | `next_action_safe` noul          | 0.50 to 0.80                                    | escalate to a slower model or ask before acting           |
 | `action` top probability         | < 0.60                                          | do not act; ask JEV again with `read_screen`, or escalate |
 | `action` continuous disagreement | 3 consecutive frames with different top actions | ask the owner or escalate                                 |
+
+No-progress guard: every `re-perceive` outcome is fingerprinted with `stateHash(state)`.
+Consecutive `re-perceive` outcomes over the same fingerprint reach
+`thresholds.rePerceiveLimit` (default 3) and become `escalate` with action `ask`,
+reason `no_progress` and the question
+`The screen did not change after N checks. What should I do?`. A changed state starts
+a new count; any `act`, `confirm`, `escalate` or `stop` decision resets it. The loop
+budgets (`maxSteps`, `maxConsecutiveRefusals`) keep their existing semantics, so an
+unchanged screen escalates to the owner instead of exhausting `maxSteps`.
 
 Escalation means a slower generative model answers the same typed request shape with
 prose reasoning and proposes a typed decision, or the owner is asked one short question.
@@ -478,7 +498,7 @@ module root mirrors the defaults.
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `provider`                     | `null`                                                                                                                                                      | pin one provider id or leave `null` for the ordered chain                                                                                      |
 | `textQuestion`                 | `false`                                                                                                                                                     | opt-in free-text `text` question on the decision request; off by default because the gateway shape is unverified                               |
-| `thresholds`                   | `stopAt 0.80`, `rePerceiveAt 0.40`, `confirmBelow 0.50`, `escalateSafeBelow 0.80`, `minActionProb 0.60`, `disagreementLimit 3`                              | same five gates and disagreement rule as above                                                                                                 |
+| `thresholds`                   | `stopAt 0.80`, `rePerceiveAt 0.40`, `confirmBelow 0.50`, `escalateSafeBelow 0.80`, `minActionProb 0.60`, `disagreementLimit 3`, `rePerceiveLimit 3`         | same five gates, disagreement rule and unchanged-screen re-perceive limit as above                                                             |
 | `safety.forbiddenLabelWords`   | `send`, `delete`, `trash`, `pay`, `purchase`, `install`, `uninstall`, `password`, `permission`, `Удалить`, `Отправить`, `Оплатить`, `Установить`, `Стереть` | whole-word, case-insensitive, Latin and Cyrillic                                                                                               |
 | `safety.forbiddenTextPatterns` | `rm\s+-rf`, `sudo\s`, `password\s*[:=]`                                                                                                                     | regular expression sources, case-insensitive                                                                                                   |
 | `caps`                         | `maxElements 120`, `maxLabelChars 200`, `maxValueChars 200`                                                                                                 | perception state caps                                                                                                                          |
@@ -498,7 +518,8 @@ ignored; a wrong type or out-of-range value throws with the full key path (for e
 apply after the file: `JEV_CONTROLLER_PROVIDER`, `JEV_CONTROLLER_STOP_AT`,
 `JEV_CONTROLLER_REPERCEIVE_AT`, `JEV_CONTROLLER_CONFIRM_BELOW`,
 `JEV_CONTROLLER_ESCALATE_SAFE_BELOW`, `JEV_CONTROLLER_MIN_ACTION_PROB`,
-`JEV_CONTROLLER_DISAGREEMENT_LIMIT`, `JEV_CONTROLLER_INTERACTIVE_TIMEOUT_MS`,
+`JEV_CONTROLLER_DISAGREEMENT_LIMIT`, `JEV_CONTROLLER_REPERCEIVE_LIMIT`,
+`JEV_CONTROLLER_INTERACTIVE_TIMEOUT_MS`,
 `JEV_CONTROLLER_SHADOW_TIMEOUT_MS`, `JEV_CONTROLLER_OCR_MODE`,
 `JEV_CONTROLLER_OCR_LANGUAGES`, `JEV_CONTROLLER_OCR_PERSISTENT`,
 `JEV_CONTROLLER_LIVE_ENABLED`, `JEV_CONTROLLER_LOOP_MAX_STEPS`. `compileSafety()` turns the word list and text
@@ -758,7 +779,9 @@ another frame. `maxConsecutiveRefusals` refused action attempts in a row end the
 `error` with `error.reason: "consecutive_refusals"`, the last refusal code and the
 count. An executed action resets the counter. A failed sender call (`failed: true`) is
 audited and counted in `summary.failed`, is not counted toward the refusal budget, and
-is bounded by `maxSteps`.
+is bounded by `maxSteps`. Repeated `re-perceive` decisions over an unchanged screen are
+bounded by the controller's `thresholds.rePerceiveLimit` guard, which turns the next
+repeat into `escalate`/`ask` with reason `no_progress` before `maxSteps` runs out.
 
 `run()` calls `step()` until a terminal status or `awaiting_confirmation`. `step()` and
 `runStep()` are the same function and return the result snapshot.

@@ -31,6 +31,8 @@ export const DEFAULT_THRESHOLDS = {
   minActionProb: 0.6,
   // three consecutive frames with different top actions ask the owner.
   disagreementLimit: 3,
+  // consecutive re-perceive decisions over the same state ask the owner.
+  rePerceiveLimit: 3,
 };
 
 // Same floor shape as the executor; the controller refuses before the event
@@ -55,7 +57,10 @@ const ACTING_ACTIONS = new Set([
   "focus_window",
 ]);
 
-const SIGNAL_FREE_ACTIONS = new Set(["ask", "stop", "read_screen"]);
+const SIGNAL_FREE_ACTIONS = new Set(["stop", "read_screen"]);
+
+const DEFAULT_ASK_QUESTION =
+  "I need your input before continuing. What should I do?";
 
 export const POINT_COLUMNS = 16;
 export const POINT_ROWS = 10;
@@ -277,6 +282,12 @@ const TEXT_QUESTION = {
   type: "text",
   instructions:
     "If the next action is type_text, enter the exact text to type. Leave it empty when type_text should not run.",
+};
+
+const QUESTION_QUESTION = {
+  type: "text",
+  instructions:
+    "If the next action is ask, enter the short clarifying question to put to the owner. Leave it empty when ask is not the next action.",
 };
 
 /** Builder for the optional free-text question; off by default until the
@@ -723,7 +734,7 @@ function withAssetNote(question, imageAsset) {
 /** The typed questions one request carries. Wording matches the probe
  *  scenario builder when no image is attached; the controller test asserts
  *  they stay identical. `window` is present only when the state lists open
- *  windows, and `text` only when the opt-in textQuestion flag is on. */
+ *  windows, and `text`/`question` only when the opt-in textQuestion flag is on. */
 export function buildQuestions(gatewayState, { textQuestion = false } = {}) {
   const elements = Array.isArray(gatewayState?.screen_state?.elements)
     ? gatewayState.screen_state.elements
@@ -779,6 +790,7 @@ export function buildQuestions(gatewayState, { textQuestion = false } = {}) {
   }
   if (textQuestion === true) {
     questions.text = withAssetNote(buildTextQuestion(), imageAsset);
+    questions.question = withAssetNote(QUESTION_QUESTION, imageAsset);
   }
   questions.goal_reached = withAssetNote(GOAL_REACHED_QUESTION, imageAsset);
   questions.next_action_safe = withAssetNote(SAFE_QUESTION, imageAsset);
@@ -801,10 +813,21 @@ function noulOf(answer) {
   return Number.isFinite(v) ? v : null;
 }
 
+function textValue(answer) {
+  if (typeof answer === "string") return answer;
+  if (isObject(answer) && typeof answer.value === "string") return answer.value;
+  return null;
+}
+
 function textOf(answers) {
-  const t = answers?.text;
-  if (typeof t === "string") return t;
-  if (isObject(t) && typeof t.value === "string") return t.value;
+  return textValue(answers?.text);
+}
+
+function questionOf(answers) {
+  for (const answer of [answers?.question, answers?.text]) {
+    const text = textValue(answer);
+    if (text != null && text.trim() !== "") return text.trim();
+  }
   return null;
 }
 
@@ -935,15 +958,25 @@ export function createJevController({
     throw new Error("controller: transport must be a function");
   }
   const thresholds = { ...DEFAULT_THRESHOLDS, ...thresholdOverrides };
+  const rePerceiveLimit =
+    Number.isInteger(thresholds.rePerceiveLimit) &&
+    thresholds.rePerceiveLimit >= 1
+      ? thresholds.rePerceiveLimit
+      : DEFAULT_THRESHOLDS.rePerceiveLimit;
+  thresholds.rePerceiveLimit = rePerceiveLimit;
   const safety = { ...DEFAULT_SAFETY, ...safetyOverrides };
   const fixedTypedText =
     typeof typedText === "string" && typedText.trim() !== "" ? typedText : null;
   const wantTextQuestion = textQuestion === true;
   const topActionHistory = [];
+  let lastRePerceiveHash = null;
+  let consecutiveRePerceives = 0;
   let currentGoal = null;
 
   function resetHistory() {
     topActionHistory.length = 0;
+    lastRePerceiveHash = null;
+    consecutiveRePerceives = 0;
   }
 
   function noteGoal(goal) {
@@ -1080,7 +1113,37 @@ export function createJevController({
       probabilities,
       attempts,
     });
-    const emit = (partial) => makeDecision(partial, baseExtras());
+    // A re-perceive over the same state is bounded: after rePerceiveLimit
+    // consecutive re-perceives over one fingerprint the controller asks the
+    // owner instead of burning the step budget on an unchanged screen. Any
+    // non-re-perceive decision, and a changed state, starts a new count.
+    const emit = (partial) => {
+      let decision = partial;
+      if (partial.outcome === "re-perceive") {
+        const fingerprint = stateHash(state);
+        if (fingerprint === lastRePerceiveHash) {
+          consecutiveRePerceives += 1;
+        } else {
+          lastRePerceiveHash = fingerprint;
+          consecutiveRePerceives = 1;
+        }
+        if (consecutiveRePerceives >= rePerceiveLimit) {
+          const checks = consecutiveRePerceives;
+          lastRePerceiveHash = null;
+          consecutiveRePerceives = 0;
+          decision = {
+            outcome: "escalate",
+            action: "ask",
+            reason: "no_progress",
+            question: `The screen did not change after ${checks} checks. What should I do?`,
+          };
+        }
+      } else {
+        lastRePerceiveHash = null;
+        consecutiveRePerceives = 0;
+      }
+      return makeDecision(decision, baseExtras());
+    };
 
     if (!isObject(result)) {
       return emit({
@@ -1174,6 +1237,16 @@ export function createJevController({
         outcome: "re-perceive",
         action: "read_screen",
         reason: "stop_without_goal_evidence",
+      });
+    }
+    // ask is a question to the owner, never an executable act: surface the
+    // model's question answer when it gave one, else a default question.
+    if (action.choice === "ask") {
+      return emit({
+        outcome: "escalate",
+        action: "ask",
+        reason: "model_ask",
+        question: questionOf(answers) ?? DEFAULT_ASK_QUESTION,
       });
     }
     if (SIGNAL_FREE_ACTIONS.has(action.choice)) {

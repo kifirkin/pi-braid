@@ -29,6 +29,7 @@ export const DEFAULT_THRESHOLDS = {
   escalateSafeBelow: 0.8,
   minActionProb: 0.6,
   disagreementLimit: 3,
+  rePerceiveLimit: 3,
 };
 
 export const DEFAULT_CAPS = {
@@ -228,7 +229,7 @@ function validateThresholds(user, path, warnings) {
       continue;
     }
     const value = user[key];
-    if (key === "disagreementLimit") {
+    if (key === "disagreementLimit" || key === "rePerceiveLimit") {
       expectFiniteNumber(value, at, { integer: true, min: 1 });
     } else {
       expectFiniteNumber(value, at, { min: 0, max: 1 });
@@ -709,6 +710,12 @@ export function applyEnvOverrides(config, { env = process.env } = {}) {
       "JEV_CONTROLLER_DISAGREEMENT_LIMIT",
       "thresholds",
       "disagreementLimit",
+      { integer: true, min: 1 },
+    ],
+    [
+      "JEV_CONTROLLER_REPERCEIVE_LIMIT",
+      "thresholds",
+      "rePerceiveLimit",
       { integer: true, min: 1 },
     ],
     [
