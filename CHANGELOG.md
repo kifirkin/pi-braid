@@ -53,6 +53,21 @@ record; the tag scheme above applies unchanged.
 
 ---
 
+## Core 0.55.5: dispatch guard verifies prompts without blind Enter (2026-12-26)
+
+`examples/dispatch-guard/` keeps forcing `wait: false` on `herdr_agent prompt`
+dispatches, but its `tool_result` hook now only observes and warns: two bounded
+probes (`herdr agent get` plus session-file mtime) confirm a running turn or append
+a `no keys sent` warning with manual pane-level Enter recovery steps. Automatic
+agent-level `send-keys` is removed because it does not submit pi's TUI composer,
+can fire on stale `idle` labels, and risks submitting foreign editor content. The
+`pane-topology` and `subagent-orchestration` skills and the `workers.mjs` legend
+now document the verified sequence: short pointer prompt (at most ~900 characters
+naming a brief file), one sequential `herdr_pane` `send_keys` Enter on the pane ID,
+and confirmation through the session `.jsonl` rather than a lone `idle` label.
+
+---
+
 ## Contrib 0.11.0: AX-scoped controller actions, text chat lane, and controller voice brain (2026-12-26)
 
 Controller perception can target one running application by `--pid` or `--app`
