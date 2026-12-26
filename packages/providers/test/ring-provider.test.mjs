@@ -14,9 +14,10 @@
  * Covered:
  *   1. `keyRingAuth` resolves the ring's active key on every call.
  *   2. A spent key walks the ring on the NEXT call (the rotation proof).
- *   3. Every key in backoff resolves the transient-exhaustion sentinel, not
- *      undefined — the config-mislabel regression (`Provider is not
- *      configured`) stays fixed for a ring-backed provider.
+ *   3. Every key in backoff makes `keyRingAuth.resolve` reject with a local
+ *      retryable provider error (retryable by pi-ai, NOT key-rotation) instead
+ *      of handing out a fake bearer; no outbound request is made while the
+ *      ring is exhausted, and the real key returns once the backoff elapses.
  *   4. A ring with no keys at all resolves undefined (a genuine config error
  *      stays accurate), and a stored credential is honoured instead — the
  *      `/login` path must survive being re-pointed at a ring.
@@ -30,6 +31,9 @@
  *      provider name and id as fallbacks — this module invents no name.
  *   9. End to end through the provider object: the wrapped provider's own
  *      `auth.apiKey.resolve` serves key 0, then key 1 once key 0 is exhausted.
+ *  10. Innocent-key protection: a local ring-exhaustion refusal and a failure
+ *      whose active slot rotated since auth resolution leave healthy keys
+ *      untouched; a genuine 401 on the served key still exhausts that slot.
  *
  * Harness: the real modules (ring-provider, ring-lifecycle, key-ring, log) are
  * compiled with the package's local tsc (CJS emit) into
@@ -46,6 +50,7 @@ import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isRetryableAssistantError, lazyStream } from "@earendil-works/pi-ai";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(here, "..");
@@ -127,11 +132,20 @@ const { ringProvider, keyRing, ringLifecycle } = loadModules();
 const { keyRingAuth, withKeyRingAuth } = ringProvider;
 
 /** A fresh ring over this suite's keys, with its own state file. */
-function makeRing(suffix, prefix = PREFIX) {
+function makeRing(suffix, prefix = PREFIX, options = {}) {
   return keyRing.createKeyRing({
     prefix,
     stateFile: `ring-provider-test-${suffix}`,
+    ...options,
   });
+}
+
+/** Exhaust every key in a ring with a known backoff clock. */
+function exhaustAll(ring) {
+  for (let i = 0; i < KEYS.length; i++) {
+    assert.equal(ring.getActiveKey(), KEYS[i]);
+    ring.exhaustActiveKey();
+  }
 }
 
 /** A pi-ai-shaped provider definition: identity, auth, models, dispatch. */
@@ -179,27 +193,137 @@ test("a spent key walks the ring on the next call", async () => {
   assert.notEqual(next.auth.apiKey, KEYS[0]);
 });
 
-test("a ring whose keys are all in backoff resolves the transient sentinel", async () => {
-  const ring = makeRing("transient");
+test("a fully exhausted ring rejects locally with a retryable error, never a sentinel key", async () => {
+  let now = 1_000_000;
+  const ring = makeRing("transient", PREFIX, {
+    initialBackoffMs: 500,
+    now: () => now,
+  });
   const auth = keyRingAuth("Test API key", ring);
   // Serve-then-spend, the production sequence: exhaustActiveKey marks the key
   // getActiveKey() just served, so each key has to be served before it is spent.
-  for (let i = 0; i < KEYS.length; i++) {
-    assert.equal(ring.getActiveKey(), KEYS[i]);
-    ring.exhaustActiveKey();
-  }
+  exhaustAll(ring);
   assert.equal(ring.isFullyExhausted(), true);
 
-  const resolution = await auth.resolve({});
+  let thrown;
+  await assert.rejects(auth.resolve({}), (err) => {
+    thrown = err;
+    return true;
+  });
+  assert.ok(thrown instanceof Error, "the local refusal is an Error");
   assert.ok(
-    resolution,
-    "a transiently exhausted ring must not resolve undefined",
+    !thrown.message.includes(ringLifecycle.TRANSIENT_EXHAUSTION_API_KEY),
+    "the legacy sentinel value must never be handed out",
+  );
+  assert.match(
+    thrown.message,
+    /Provider returned error: key ring temporarily exhausted/,
+    "error text carries pi-ai's retryable provider-error phrase",
+  );
+  assert.match(
+    thrown.message,
+    /retry in 1000ms/,
+    "error text carries the next backoff estimate (500ms * 2^1)",
   );
   assert.equal(
-    resolution.auth.apiKey,
-    ringLifecycle.TRANSIENT_EXHAUSTION_API_KEY,
+    ringLifecycle.isKeyRotationError(thrown.message.toLowerCase()),
+    false,
+    "local refusal must not classify as a credential/key failure",
+  );
+  assert.equal(
+    isRetryableAssistantError({
+      stopReason: "error",
+      errorMessage: thrown.message,
+    }),
+    true,
+    "pi-ai's real retry classifier retries the raw local refusal",
+  );
+  const modelsErrorForm = `API key auth failed for provider route-x: ${thrown.message}`;
+  assert.equal(
+    isRetryableAssistantError({
+      stopReason: "error",
+      errorMessage: modelsErrorForm,
+    }),
+    true,
+    "pi-ai's wrapped ModelsError form stays retryable",
   );
   assert.equal(ring.health().total, KEYS.length);
+});
+
+test("a fully exhausted ring heals once its backoff elapses and serves the real key again", async () => {
+  let now = 2_000_000;
+  const ring = makeRing("selfheal", PREFIX, {
+    initialBackoffMs: 500,
+    now: () => now,
+  });
+  const auth = keyRingAuth("Test API key", ring);
+  exhaustAll(ring);
+  await assert.rejects(auth.resolve({}), /retry in 1000ms/);
+
+  now += 1001; // past the 500ms * 2^1 backoff of every exhausted key
+  const healed = await auth.resolve({});
+  assert.ok(healed, "once the backoff elapses a real key resolves again");
+  assert.ok(KEYS.includes(healed.auth.apiKey));
+  assert.notEqual(
+    healed.auth.apiKey,
+    ringLifecycle.TRANSIENT_EXHAUSTION_API_KEY,
+  );
+  assert.equal(healed.source, "key-ring");
+});
+
+test("exhausted ring fails before any outbound request: zero sentinel wire calls, retryable turn error", async () => {
+  const ring = makeRing("wire", PREFIX, { initialBackoffMs: 500 });
+  const wrapped = withKeyRingAuth(makeDefinition(), ring);
+  exhaustAll(ring);
+  assert.equal(ring.isFullyExhausted(), true);
+
+  let fetchCalls = 0;
+  const fakeFetch = async () => {
+    fetchCalls += 1;
+    return new Response("{}", { status: 200 });
+  };
+  const model = {
+    id: "model-a",
+    provider: "route-x",
+    api: "openai-completions",
+  };
+  // Mirrors pi-ai's lazyStream setup path: auth resolves before any provider
+  // stream/fetch is started, and setup failures become a retryable assistant
+  // error message. The ceiling is reachable: at most one local refusal per
+  // request and a maximum of zero sentinel-bearing network calls.
+  const stream = lazyStream(model, async () => {
+    const served = await wrapped.auth.apiKey.resolve({});
+    await fakeFetch("https://route-x.example/v1/chat/completions", {
+      headers: { Authorization: `Bearer ${served.auth.apiKey}` },
+    });
+    throw new Error(
+      "unreachable: no request may be sent while the ring is exhausted",
+    );
+  });
+  const result = await stream.result();
+
+  assert.equal(
+    fetchCalls,
+    0,
+    "zero outbound fetch calls while the ring is exhausted",
+  );
+  assert.equal(result.stopReason, "error");
+  assert.ok(
+    isRetryableAssistantError(result),
+    `the turn error must be retryable by pi-ai: ${result.errorMessage}`,
+  );
+  assert.equal(
+    ringLifecycle.isKeyRotationError(String(result.errorMessage).toLowerCase()),
+    false,
+    "the local refusal is not key-rotation",
+  );
+  assert.match(String(result.errorMessage), /retry in \d+ms/i);
+  assert.ok(
+    !String(result.errorMessage).includes(
+      ringLifecycle.TRANSIENT_EXHAUSTION_API_KEY,
+    ),
+    "the sentinel token appears nowhere in the failure",
+  );
 });
 
 test("a ring with no keys resolves undefined, and a stored credential serves instead", async () => {
@@ -304,4 +428,121 @@ test("end to end: the wrapped provider's own resolve walks the ring", async () =
   assert.equal(afterSpend.auth.apiKey, KEYS[1]);
   // The definition the wrapper replaced is still untouched.
   assert.equal(definition.auth.apiKey.resolve, undefined);
+});
+
+test("message_end: local ring-exhaustion failure charges no key and keeps backoff state", async () => {
+  let now = 3_000_000;
+  const ring = makeRing("innocent-local", PREFIX, {
+    initialBackoffMs: 500,
+    now: () => now,
+  });
+  const providerId = "route-local-exhaustion";
+  const modelId = "local-model-a";
+  ringLifecycle.registerRoute({
+    providerId,
+    keys: PREFIX,
+    modelIds: [modelId],
+    ring,
+  });
+  exhaustAll(ring);
+  const auth = keyRingAuth("Local API key", ring);
+  const localError = await auth.resolve({}).catch((err) => err);
+  assert.ok(localError instanceof Error);
+  const before = ring.getStatus();
+
+  const result = ringLifecycle.handleMessageEnd({
+    message: {
+      provider: providerId,
+      model: modelId,
+      stopReason: "error",
+      errorMessage: localError.message,
+    },
+  });
+  assert.equal(result, undefined, "no marker rewrite for a local refusal");
+  assert.deepEqual(
+    ring.getStatus(),
+    before,
+    "no key retryCount/backoff changed and no key was exhausted again",
+  );
+  assert.equal(ring.getStatus().usable, 0);
+});
+
+test("message_end: failure after the active slot rotated leaves the unrelated key untouched", async () => {
+  let now = 4_000_000;
+  const ring = makeRing("innocent-rotate", PREFIX, {
+    initialBackoffMs: 500,
+    now: () => now,
+  });
+  const providerId = "route-active-rotated";
+  const modelId = "rotated-model-a";
+  ringLifecycle.registerRoute({
+    providerId,
+    keys: PREFIX,
+    modelIds: [modelId],
+    ring,
+  });
+  const auth = keyRingAuth("Rotate API key", ring);
+  const first = await auth.resolve({});
+  assert.equal(first.auth.apiKey, KEYS[0], "request start served slot 0");
+
+  // Another turn's failure spends slot 0 and the ring's active slot moves to
+  // slot 1 before the first request's failure event arrives.
+  ring.exhaustActiveKey();
+  assert.equal(ring.getActiveKey(), KEYS[1]);
+  assert.equal(ring.health().activeIndex, 1);
+  const before = ring.getStatus();
+
+  ringLifecycle.handleMessageEnd({
+    message: {
+      provider: providerId,
+      model: modelId,
+      stopReason: "error",
+      errorMessage: "401 invalid api key",
+    },
+  });
+  assert.equal(
+    ring.getStatus().usable,
+    before.usable,
+    "the unrelated healthy slot 1 was NOT exhausted",
+  );
+  assert.deepEqual(ring.getStatus(), before);
+  assert.equal(ring.getActiveKey(), KEYS[1], "slot 1 still serves requests");
+});
+
+test("message_end: a genuine 401 on the served key still exhausts that slot", async () => {
+  let now = 5_000_000;
+  const ring = makeRing("genuine-401", PREFIX, {
+    initialBackoffMs: 500,
+    now: () => now,
+  });
+  const providerId = "route-genuine-401";
+  const modelId = "genuine-model-a";
+  ringLifecycle.registerRoute({
+    providerId,
+    keys: PREFIX,
+    modelIds: [modelId],
+    ring,
+  });
+  const auth = keyRingAuth("Genuine API key", ring);
+  const served = await auth.resolve({});
+  assert.equal(served.auth.apiKey, KEYS[0]);
+
+  ringLifecycle.handleMessageEnd({
+    message: {
+      provider: providerId,
+      model: modelId,
+      stopReason: "error",
+      errorMessage: "401 invalid api key",
+    },
+  });
+  assert.equal(
+    ring.getStatus().usable,
+    KEYS.length - 1,
+    "the served slot was exhausted as before",
+  );
+  assert.equal(
+    ring.getActiveKey(),
+    KEYS[1],
+    "the next request walks to the next key",
+  );
 });

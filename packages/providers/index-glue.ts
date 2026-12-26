@@ -200,7 +200,15 @@ export function buildRotationProbeDeps(
       const modelObj = ctx?.modelRegistry?.find(source, modelId);
       if (!modelObj) return false; // primary model vanished from the registry
       const ring = resolveRingForMessage(source, modelId);
-      const auth = ring ? resolveKeyRingAuth(source, ring) : undefined;
+      let auth: ReturnType<typeof resolveKeyRingAuth>;
+      try {
+        auth = ring ? resolveKeyRingAuth(source, ring) : undefined;
+      } catch {
+        // A fully exhausted ring refuses locally before any request is sent
+        // (resolveKeyRingAuth). The probe cannot succeed and must not leak a
+        // rejection into the fail-back cadence; report it as still failing.
+        return false;
+      }
       try {
         const msg = await completeSimple(
           modelObj,

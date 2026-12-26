@@ -67,9 +67,10 @@ export interface RingProvider {
  * key exhausted by a 401/403/429 walks the ring on the next request with no
  * reload. The two null-key states stay distinct (see `resolveKeyRingAuth`): a
  * ring with no keys at all is genuinely unconfigured, while a ring whose keys
- * are all momentarily in backoff resolves the transient-exhaustion sentinel so
- * the provider's real error reaches the ring's backoff/rotation instead of
- * being mislabelled as a config error.
+ * are all momentarily in backoff rejects with a local retryable
+ * provider-error (KeyRingExhaustedError) BEFORE any request is sent — never a
+ * fake credential on the wire — so pi-core retries the turn after its normal
+ * backoff and the ring's next key serves it once the window elapses.
  *
  * A ring with no keys configured falls back to the stored credential — the
  * `/login` path pi-ai already reads — and then to nothing. The ring owns the

@@ -78,6 +78,31 @@ export function isWafBlockError(errText: string): boolean {
 }
 
 /**
+ * Prefix of the local transient-exhaustion refusal the auth resolver raises
+ * when every key in a ring is inside its backoff window. No request was sent,
+ * so no credential was tested — the phrase "Provider returned error" is
+ * pi-ai's retryable-provider-error idiom (utils/retry.js
+ * RETRYABLE_PROVIDER_ERROR_PATTERN), which makes pi-core retry the turn after
+ * its normal backoff; the rest of the sentence avoids every non-retryable
+ * limit token. The marker lets classification recognize the local refusal
+ * without matching any upstream response body.
+ */
+export const LOCAL_RING_EXHAUSTION_PREFIX =
+  "Provider returned error: key ring temporarily exhausted";
+
+/**
+ * True when error text is the local auth-resolution refusal for a fully
+ * exhausted ring. The key ring already recorded that state; the failure is not
+ * a credential verdict and must never rotate or exhaust a key.
+ */
+export function isLocalRingExhaustionError(errText: string): boolean {
+  if (!errText) return false;
+  return errText
+    .toLowerCase()
+    .includes(LOCAL_RING_EXHAUSTION_PREFIX.toLowerCase());
+}
+
+/**
  * Classifies a non-2xx status as key-rotation style (quota/auth/429) for
  * diagnostics in handleAfterProviderResponse. Actual rotation happens in
  * handleMessageEnd, where the request's own model is available.
@@ -161,6 +186,10 @@ export function isKeyRotationError(errText: string): boolean {
   // 403/402 status on an HTML edge page and must not exhaust a healthy key.
   // Check first so the 403 arm below can't fire on an edge page.
   if (isWafBlockError(errText)) return false;
+  // A local ring-exhaustion refusal is raised before any request is sent: no
+  // credential was tested, so it is never key-rotation. Guarded first so a
+  // number in the retry hint (e.g. "40200ms") cannot reach the quota arm.
+  if (isLocalRingExhaustionError(errText)) return false;
   // A capacity refusal is a statement about the serving cell. No key rotation
   // changes how full it is, so whatever status (`403`, `402`) or quota idiom
   // rides along with the sentence, the key is innocent.
