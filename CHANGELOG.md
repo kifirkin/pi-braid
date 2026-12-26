@@ -66,6 +66,11 @@ now document the verified sequence: short pointer prompt (at most ~900 character
 naming a brief file), one sequential `herdr_pane` `send_keys` Enter on the pane ID,
 and confirmation through the session `.jsonl` rather than a lone `idle` label.
 
+The cross-process owner-token lock (`owner-lock`) now serializes acquire,
+stale reclaim, release and heartbeat inside an atomic `mkdir` guard directory
+and publishes whole records via hard link, closing a stale-reclaim race where
+moving a fresh winner's lock aside let a second contender acquire.
+
 ---
 
 ## Contrib 0.11.0: AX-scoped controller actions, text chat lane, and controller voice brain (2026-12-26)
