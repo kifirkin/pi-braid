@@ -116,8 +116,8 @@ A missing ASR, VAD or TTS file makes the child exit 2 with one machine-readable
 `{"type":"fatal","code":"models_missing","missing":[...]}` line on stdout and a
 plain line on stderr. The speaker model is optional: when it is absent speaker
 gating is off and the turn gate commits unlabelled. `piper` defaults to
-`~/.local/bin/piper` when present, else `piper` from PATH (`LOCAL_VOICE_PIPER_BIN`
-overrides).
+a user-local piper install when present, else `piper` from PATH
+(`LOCAL_VOICE_PIPER_BIN` overrides).
 
 ### Settings
 

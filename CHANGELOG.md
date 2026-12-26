@@ -53,6 +53,31 @@ record; the tag scheme above applies unchanged.
 
 ---
 
+## Contrib 0.10.0: controller daemon and Desk, loop recovery, and a local RU+EN voice child (2026-12-26)
+
+The controller gained a loopback daemon, an event bus and a standalone Desk console;
+the voice seat gained a local non-Fish child (`packages/contrib/voice/local-voice-client.mjs`,
+sherpa-onnx Whisper + silero VAD + resident piper, spoken over the existing child IPC)
+and no longer requires `FISH_API_KEY` when `FISH_VOICE_CLIENT` names a local client. The
+controller loop escalates instead of re-perceiving an unchanged screen until `maxSteps`
+(new `thresholds.rePerceiveLimit` setting, default 3), and a model-chosen `ask` becomes
+a real escalation carrying its question instead of an `ask_not_executable` refusal.
+Voice capture, speaker identity and the Fish credit guard were hardened.
+
+## Providers 1.1.8: an exhausted ring fails retryably (2026-12-26)
+
+An exhausted key ring now returns a retryable failure without a sentinel key entry
+instead of a hard error.
+
+## Core 0.55.3: atomic guards for shared state, owner-scoped timers, bounded archive retries (2026-12-26)
+
+Shared state paths that raced under long-running seats now serialize behind one owner-lock
+guard (chain-lock mutations, memory/state stores, worker close/crud/lock paths). Babysit
+timer records are owner-scoped and pruned; scratchpad state and learnings whispers are
+isolated per session; the chunked archive summarizer retries and bounds a failed chunk
+instead of dropping the whole range, and its recovery helpers moved into their own module
+(`compaction-chunked-recovery.ts`) to stay under the file-size cap.
+
 ## Core 0.53.2: the seat named itself from the one file that already knew (2026-12-02)
 
 Every message this process sends over Telegram opened with `unknown role`, and had since the field was
