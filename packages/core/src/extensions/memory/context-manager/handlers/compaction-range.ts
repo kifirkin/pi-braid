@@ -10,7 +10,11 @@ import {
   withCarriedSummary,
   buildDeterministicCut,
 } from "./compaction-boundary.js";
-import { summarizeSpanInChunks } from "./compaction-chunked.js";
+import {
+  buildDeterministicChunkExtract,
+  CHUNK_DETERMINISTIC_MIN_MESSAGES,
+  summarizeSpanInChunks,
+} from "./compaction-chunked.js";
 import { armSummarizerThinkingOff } from "./compaction-state.js";
 
 /** Sentinel: the range branch handled the cycle and the handler returns nothing. */
@@ -154,8 +158,42 @@ export async function resolveRangeArchiveCompaction(
       }
       return { cancel: true };
     }
+    // Non-cap failure: a bounded path's failure must stay bounded. Handing a
+    // large span to pi-core's default full-span summarizer is the one recovery
+    // that cannot work for the class that made the bounded path necessary, so
+    // an unrecoverable chunk failure (or any non-cap failure on a span large
+    // enough to need chunking) lands a complete deterministic archive result
+    // covering the declared range instead of falling through.
+    const largeSpan = spanMessages.length > CHUNK_DETERMINISTIC_MIN_MESSAGES;
+    if (chunked.failureClass === "chunk-unrecoverable" || largeSpan) {
+      const extract = buildDeterministicChunkExtract(spanMessages);
+      log.error(
+        `[context-manager] Range archive chunked summary failed (${chunked.error}) - ` +
+          `bounded deterministic archive fallback covers the ${spanMessages.length}-message span ` +
+          `(no fall-through to pi-core's default summarization)`,
+      );
+      getCmState(ctx).pendingRangeArchive = undefined;
+      return {
+        compaction: {
+          summary: withCarriedSummary(
+            [
+              `Bounded chunked summarization failed (${chunked.error}); the declared archive ` +
+                "range is covered by a deterministic extract below.",
+              extract,
+              "[note: the model could not summarize this span within the bounded chunked path, " +
+                "so a bounded deterministic extract of key user asks and file/tool identifiers " +
+                "covers it. The full text stays in the append-only session file.]",
+            ].join("\n\n"),
+            carriedSummary,
+          ),
+          firstKeptEntryId: (prep as any).firstKeptEntryId,
+          tokensBefore: typeof prep.tokensBefore === "number" ? prep.tokensBefore : 0,
+          details: { readFiles: [], modifiedFiles: [] },
+        },
+      };
+    }
     log.error(
-      `[context-manager] Range archive chunked summary failed (${chunked.error}) — ` +
+      `[context-manager] Range archive chunked summary failed (${chunked.error}) - ` +
         `falling through to pi-core's default summarization`,
     );
     // Fall through: the span stays replaced; pi-core summarizes it. That
