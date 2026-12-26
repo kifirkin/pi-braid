@@ -245,6 +245,54 @@ describe("babysit fire-time predicate", () => {
     harness.emit("session_shutdown", {}, ctx);
   });
 
+  it("narrows the delivered reason when part of the named fleet has closed", async () => {
+    const repo = scratchProject();
+    const ctx = sessionCtx("sess-fire-narrow", () => true);
+    const harness = makeHarness();
+    harness.emit("session_start", {}, ctx);
+    await admit(harness, ctx, repo, "w-narrow-a");
+    await admit(harness, ctx, repo, "w-narrow-b");
+
+    withSettleDelay(SETTLE_DELAY_MS, () => harness.emit("turn_end", {}, ctx));
+    const [cadence] = babysitTimers("sess-fire-narrow");
+    assert.ok(cadence, "pre-condition: the settle armed a cadence");
+    assert.match(cadence.reason, /babysit w-narrow-a, w-narrow-b:/, "naming both workers");
+
+    // One of the two named workers closes before the fire lands: the armed
+    // sentence now names a worker that is gone, so it may not be delivered.
+    await run(harness, ctx, {
+      action: "close-worker",
+      workerId: "w-narrow-a",
+      outcome: "closed",
+      cwd: repo,
+    });
+
+    await sleep(SETTLE_DELAY_MS + 50);
+    harness.emit("tool_execution_end", {}, ctx);
+    await flushDeferred();
+
+    assert.equal(harness.sent.length, 0, "the stale sentence is withheld, not delivered");
+    assert.match(timerLines(), /fire withheld/, "the withheld fire is logged, not silent");
+    const [narrowed] = babysitTimers("sess-fire-narrow");
+    assert.ok(narrowed, "the still-needed subset is re-armed in the stale cadence's place");
+    assert.match(narrowed.reason, /babysit w-narrow-b:/, "the fresh reason names only the open worker");
+    assert.doesNotMatch(narrowed.reason, /w-narrow-a/, "the closed worker is not named again");
+    assert.equal(narrowed.firesAt <= Date.now(), true, "the narrowed cadence is due at once");
+
+    // The narrowed cadence fires on the next tick: now its sentence is true,
+    // so the wake lands naming only the worker that is still open.
+    harness.emit("tool_execution_end", {}, ctx);
+    await flushDeferred();
+
+    assert.equal(harness.sent.length, 1, "the narrowed cadence delivers exactly one wake");
+    const text = harness.sent[0].params.content[0].text;
+    assert.match(text, /babysit w-narrow-b:/, "the delivered reason names the open worker");
+    assert.doesNotMatch(text, /w-narrow-a/, "and never the worker that closed");
+    assert.equal(harness.sent[0].options.triggerTurn, true, "it still wakes the seat");
+    assert.equal(listTimers("sess-fire-narrow").length, 0, "the fire leaves nothing behind");
+    harness.emit("session_shutdown", {}, ctx);
+  });
+
   it("withholds a parked fire's late delivery when a naming timer appears meanwhile", async () => {
     const repo = scratchProject();
     let idle = false; // busy: no wake can be sent inline

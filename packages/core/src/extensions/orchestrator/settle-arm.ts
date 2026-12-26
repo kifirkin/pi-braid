@@ -21,6 +21,7 @@ import {
   type ScheduledTimer,
 } from "../scheduling/timer/index.js";
 import { readWorkers } from "../../lib/orchestrator/index.js";
+import { ENV_SESSION_ROLE } from "./caller-identity.js";
 
 /** The knobs, all read at the turn end so a change lands without a rebuild. */
 interface SettleArmConfig {
@@ -97,6 +98,13 @@ function loadSettleArmConfig(): SettleArmConfig {
  */
 interface SettleState {
   projectKeys: Set<string>;
+  /**
+   * Worker ids this session named on its own orchestrate calls. The registry
+   * holds who runs a row (pane, workerSession) and who closed it (closedBy,
+   * stamped only on a closed row), never who dispatched it, so the session's
+   * own statement is the only evidence that a live row belongs to it.
+   */
+  ownedWorkers: Set<string>;
 }
 
 /** The session's settle state, or null when there is no session to key it on. */
@@ -105,6 +113,7 @@ function settleState(ctx: unknown): SettleState | null {
   try {
     return getExtensionState<SettleState>(ctx as ExtensionContext, "orchestrator.settle", () => ({
       projectKeys: new Set<string>(),
+      ownedWorkers: new Set<string>(),
     }));
   } catch {
     return null;
@@ -123,6 +132,22 @@ export function noteProjectKey(ctx: unknown, key: string | undefined): void {
     settleState(ctx)?.projectKeys.add(key);
   } catch {
     // Recording where the session worked is bookkeeping; it never fails a call.
+  }
+}
+
+/**
+ * Note that this session acted on `workerId` through the orchestrate tool
+ * (admitted it, updated it, checked it, closed it). Every action naming a
+ * worker is the session's own statement that the row is its to watch; a row
+ * in the same registry that no call of this session ever named is another
+ * session's fleet.
+ */
+export function noteOwnedWorker(ctx: unknown, workerId: string | undefined): void {
+  if (!workerId) return;
+  try {
+    settleState(ctx)?.ownedWorkers.add(workerId);
+  } catch {
+    // Recording which rows the session touched is bookkeeping; it never fails a call.
   }
 }
 
@@ -162,14 +187,36 @@ function workersInBabysitReason(reason: string): string[] | null {
 }
 
 /** The worker ids the registries hold open across `keys`. */
-function liveWorkerIds(keys: string[]): Set<string> {
-  const live = new Set<string>();
+function openWorkerIds(keys: string[]): Set<string> {
+  const open = new Set<string>();
   for (const key of keys) {
     for (const entry of Object.values(readWorkers(key).workers)) {
-      if (!entry.closedAt) live.add(entry.workerId);
+      if (!entry.closedAt) open.add(entry.workerId);
     }
   }
-  return live;
+  return open;
+}
+
+/**
+ * The open workers this session owns: the rows its own orchestrate calls
+ * named, plus the workers a standing babysit timer of this session already
+ * names.
+ *
+ * Ownership is decided here, not inherited from the registry: two seats in the
+ * same project read one fleet, and a registry that holds a live row says
+ * nothing about which session dispatched it. The cadence's own named set stays
+ * in scope so the withdrawal below can still see the workers its timer names.
+ */
+function ownedOpenWorkerIds(state: SettleState, sessionId: string, open: Set<string>): Set<string> {
+  const owned = new Set<string>();
+  for (const id of open) if (state.ownedWorkers.has(id)) owned.add(id);
+  for (const timer of listTimers(sessionId)) {
+    if (timer.tag !== BABYSIT_TAG) continue;
+    for (const id of workersInBabysitReason(timer.reason) ?? []) {
+      if (open.has(id)) owned.add(id);
+    }
+  }
+  return owned;
 }
 
 /**
@@ -194,16 +241,25 @@ function uncoveredOf(
 }
 
 /**
- * Whether a standing cadence still has something to say when it fires: one of
- * the workers its reason names is still open and still has no standing timer
- * naming it.
+ * Whether a standing cadence still has something to say when it fires, and
+ * whether its sentence still names only workers the claim is true of.
  *
  * The arm measures coverage at the turn end and the fire lands minutes later,
  * by which time the seat has usually armed its own timer naming the same
- * worker. The reason is then a statement about a fleet that no longer exists,
- * and delivering it costs a turn with nothing to do. This re-derives the same
- * coverage at delivery time; a reason that is not this device's shape fires,
- * because suppression may only withdraw a claim it can prove false.
+ * worker, or closed the worker altogether. The sentence the timer carries is
+ * then partly or wholly false, and delivering it costs a turn about a fleet
+ * that no longer exists. This re-derives the same coverage at delivery time:
+ *
+ *   - nothing left uncovered: withhold the wake;
+ *   - every named worker still uncovered: the sentence is accurate, deliver it;
+ *   - a proper subset still uncovered: the sentence names workers that have
+ *     closed or gained a timer, so it may not be delivered. The fire is
+ *     withdrawn and the still-needed subset is armed as a fresh timer in its
+ *     place, so what lands names only the workers the claim holds for. The
+ *     subset strictly shrinks on each re-arm, so the narrowing terminates.
+ *
+ * A reason that is not this device's shape fires, because suppression may
+ * only withdraw a claim it can prove false.
  */
 function babysitCadenceStillNeeded(
   state: SettleState,
@@ -212,8 +268,21 @@ function babysitCadenceStillNeeded(
 ): boolean {
   const named = workersInBabysitReason(timer.reason);
   if (!named) return true;
-  const live = liveWorkerIds([...state.projectKeys]);
-  return uncoveredOf(live, listTimers(sessionId), named, timer.id).length > 0;
+  const live = ownedOpenWorkerIds(state, sessionId, openWorkerIds([...state.projectKeys]));
+  const needed = uncoveredOf(live, listTimers(sessionId), named, timer.id);
+  if (needed.length === 0) return false;
+  if (needed.length === named.length) return true;
+  scheduleTimer(
+    sessionId,
+    0,
+    babysitReason(needed),
+    BABYSIT_TAG,
+    true,
+    undefined,
+    undefined,
+    (next) => babysitCadenceStillNeeded(state, sessionId, next),
+  );
+  return false;
 }
 
 /**
@@ -242,6 +311,11 @@ function babysitCadenceStillNeeded(
  * fire could not be attributed to; no project this session orchestrated in.
  */
 export function armMissingWorkerTimers(ctx: unknown): string | null {
+  // A session launched as a worker is not a seat: the fleet it would arm for
+  // belongs to whoever spawned it, and the fire would wake the worker to
+  // babysit workers it never dispatched. The marker is the same launch-time
+  // fact the close path attributes; anything else is a seat.
+  if (process.env[ENV_SESSION_ROLE]?.trim().toLowerCase() === "worker") return null;
   const config = loadSettleArmConfig();
   if (config.mode === "off") return null;
 
@@ -258,8 +332,9 @@ export function armMissingWorkerTimers(ctx: unknown): string | null {
   if (!state || state.projectKeys.size === 0) return null;
 
   // A `Set`: the same id can be live in two project registries, and a reason
-  // that names it twice reads as two workers.
-  const live = liveWorkerIds([...state.projectKeys]);
+  // that names it twice reads as two workers. Only the session's own rows
+  // count: a live row another session dispatched sits in the same registry.
+  const live = ownedOpenWorkerIds(state, sessionId, openWorkerIds([...state.projectKeys]));
 
   // Residue: a timer this device armed whose reason names no worker the
   // registry still holds open. The tag is the device's own mark and every

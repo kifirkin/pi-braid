@@ -11,8 +11,8 @@ All exported from `./index.ts`:
 | Function                                                                        | Purpose                                                                                                                                                                                                                                             |
 | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `scheduleTimer(delayMs, reason, tag?, wake?, intervalMs?, count?, shouldFire?)` | Schedule a timer. Returns timer ID. `wake=true` makes the fire whisper auto-resume the agent. `intervalMs` makes it recur (see below); `count` bounds a recurring timer to N total fires; `shouldFire` gates the delivery at fire time (see below). |
-| `cancelTimer(id)`                                                               | Cancel a timer by ID.                                                                                                                                                                                                                               |
-| `cancelTimersByTag(tag)`                                                        | Cancel all timers matching a tag. Returns count cancelled.                                                                                                                                                                                          |
+| `cancelTimer(id)`                                                               | Cancel a timer by ID; prunes its stored record.                                                                                                                                                                                                     |
+| `cancelTimersByTag(tag)`                                                        | Cancel all timers matching a tag. Returns count cancelled; prunes their stored records.                                                                                                                                                             |
 | `onTimerFire(handler)`                                                          | Subscribe to fire events. Returns unsubscribe function.                                                                                                                                                                                             |
 
 ## Recurring timers (`intervalMs`)
@@ -30,7 +30,12 @@ attached to the NEXT user turn, stacking overnight); pass `wake: false`
 for a silent advisory reminder (baby-sit/heartbeat cadences). `cancelTimer`/
 `cancelTimersByTag` stop the recurrence (the timer leaves the map + disk)
 and retire the fire: no redelivery or armed wake ladder outlives a cancel
-(see Failed-wake retry below).
+(see Failed-wake retry below). The stored record goes with the cancel on every
+cancel path: `cancelTimer` prunes its one id, `cancelTimersByTag` and
+`clearSessionTimers` prune every id they dropped (`removeTimersFromDisk`), so a
+cancelled cadence cannot come back on the next reload. The `session_shutdown`
+handler is the one exception - it clears the in-memory map only, because a
+timer is meant to outlive a restart and be recovered from the store.
 Persisted recurrence survives a reload: `recoverPersistedTimers` threads
 `intervalMs` through `restoreTimer`.
 
@@ -83,7 +88,11 @@ land minutes after the first attempt and the fact can move in between.
   after a restart carries none and fires as an unarmed timer does.
 - The orchestrator's babysit cadence is the first user: its predicate re-derives
   whether any worker its reason names is still open and still has no standing
-  timer naming it.
+  timer naming it. When only a proper subset of the named workers still needs
+  watching, the predicate returns `false` for this fire and arms the narrowed
+  reason as a fresh due-now timer, so a delivered reason never names a worker
+  that has closed or gained a naming timer. The subset strictly shrinks per
+  re-arm, so the narrowing terminates.
 
 ## Failed-wake retry + recovered-fire deferral
 
@@ -171,7 +180,12 @@ session was busy for 5m; delivered late]`), and a log line distinguishes
    (`deferRecoveredFire`); `flushRecoveredFires()` delivers post-settle from
    the timer extension's `agent_settled` handler (prompt-builder registers an
    idempotent fallback listener), where a `wake:true` fire safely starts its
-   own turn.
+   own turn. The flush is owner-scoped too
+   (`flushRecoveredFires(pi, ctx, currentSessionId)`): a parked fire whose
+   `sessionId` differs from the current one goes back on the parked list
+   instead of being delivered. No session id (the direct test surface) or the
+   unknown-session sentinel "?" flushes everything, because an unknown
+   identity is not evidence of a foreign owner.
 3. **Owning-session scoping**: the per-project store is shared by every
    session in that project CWD, so `recoverPersistedTimers` processes only
    records whose `sessionId` matches the caller's current session (passed
@@ -185,6 +199,21 @@ session was busy for 5m; delivered late]`), and a log line distinguishes
   direct test surface), the legacy unscoped sweep applies; an unresolvable
   session id (`getSessionIdSafe` sentinel "?") scopes to nothing - every
   record goes inert, the safe direction.
+
+**Store hygiene**: a record leaves the store on three events, so a dead
+session's entries cannot accumulate forever:
+
+- **fire** - the fire path removes a one-shot's record, and re-arms (or
+  removes, when its `count` is spent) a recurring one's;
+- **cancel** - `cancelTimer`, `cancelTimersByTag` and `clearSessionTimers`
+  prune the ids they dropped;
+- **retention sweep** - `sweepProjectStoresRetention` runs once per
+  `session_start` and walks every project store under `braidDir()`, dropping a
+  record only when the same two signals the foreign-zombie policy uses agree
+  its owner is gone (overdue beyond `FOREIGN_TIMER_PRUNE_OVERDUE_MS` AND the
+  owner's pi session file absent or silent beyond
+  `FOREIGN_TIMER_PRUNE_OWNER_INACTIVITY_MS`). The current session's own
+  records, unexpired records and unparsable lines are never touched.
 
 Retries drain on the SAME ticks that fire expired timers (poll tick +
 `fireExpired`), via the poller's optional `onDrainWakeRetries` callback -

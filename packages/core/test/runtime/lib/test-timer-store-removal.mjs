@@ -36,7 +36,7 @@ import { join, dirname } from "node:path";
 const BRAID_HOME = mkdtempSync(join(tmpdir(), "braid-timer-store-removal-home-"));
 process.env.BRAID_HOME = BRAID_HOME;
 
-const { scheduleTimer, cancelTimer } =
+const { scheduleTimer, cancelTimer, cancelTimersByTag, clearSessionTimers } =
   await import("../../../dist/extensions/scheduling/timer/index.js");
 const { recoverPersistedTimers, _setSessionsDirForTests, FOREIGN_TIMER_PRUNE_OVERDUE_MS } =
   await import("../../../dist/extensions/scheduling/timer/recovery.js");
@@ -134,5 +134,41 @@ describe("emptied timer store", () => {
       [second],
       "only the cancelled record is dropped",
     );
+  });
+
+  it("REGRESSION: cancelTimersByTag prunes the tag's records from the store", () => {
+    clearSessionTimers(SESSION);
+    const held = scheduleTimer(SESSION, 60_000, "hold the build", "hold-tag", true);
+    const other = scheduleTimer(SESSION, 60_000, "hold the deploy", "other-tag", true);
+    assert.equal(existsSync(storeFile), true, "pre-condition: both records are persisted");
+
+    assert.equal(cancelTimersByTag(SESSION, "hold-tag"), 1, "the tag's timer is cancelled");
+
+    const records = readFileSync(storeFile, "utf-8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.deepEqual(
+      records.map((r) => r.id),
+      [other],
+      "the cancelled timer's record is gone: a cancel that left it would re-arm on reload",
+    );
+    assert.equal(
+      records.some((r) => r.id === held),
+      false,
+      "the cancelled id is not in the store",
+    );
+  });
+
+  it("REGRESSION: clearSessionTimers prunes the session's records from the store", () => {
+    clearSessionTimers(SESSION);
+    scheduleTimer(SESSION, 60_000, "hold the build", undefined, true);
+    scheduleTimer(SESSION, 120_000, "hold the deploy", undefined, true);
+    assert.equal(existsSync(storeFile), true, "pre-condition: records are persisted");
+
+    assert.equal(clearSessionTimers(SESSION), 2, "both timers are cleared");
+
+    assert.equal(existsSync(storeFile), false, "the emptied store is removed with its records");
+    assert.equal(existsSync(storeDir), false, "and the project directory goes with it");
   });
 });

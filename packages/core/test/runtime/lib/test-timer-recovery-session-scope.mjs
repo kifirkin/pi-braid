@@ -35,8 +35,12 @@ const { recoverPersistedTimers, _setSessionsDirForTests } =
   await import("../../../dist/extensions/scheduling/timer/recovery.js");
 const { FOREIGN_TIMER_PRUNE_OVERDUE_MS, FOREIGN_TIMER_PRUNE_OWNER_INACTIVITY_MS } =
   await import("../../../dist/extensions/scheduling/timer/recovery.js");
-const { timerManager } = await import("../../../dist/extensions/scheduling/timer/index.js");
-const { wakeRetryQueue } = await import("../../../dist/extensions/scheduling/timer/wake-retry.js");
+const { timerManager, scheduleTimer } = await import(
+  "../../../dist/extensions/scheduling/timer/index.js"
+);
+const { wakeRetryQueue, flushRecoveredFires } = await import(
+  "../../../dist/extensions/scheduling/timer/wake-retry.js"
+);
 const { getTimerFilePath } = await import("../../../dist/lib/config/braid-paths.js");
 
 // ── Fixtures ───────────────────────────────────────────────────────────────
@@ -112,7 +116,14 @@ after(() => {
 
 afterEach(() => {
   wakeRetryQueue.resetForTests();
-  for (const sid of ["sess-current-fresh", "sess-ghost-old", "sess-sibling-live", "sess-legacy"]) {
+  for (const sid of [
+    "sess-current-fresh",
+    "sess-ghost-old",
+    "sess-sibling-live",
+    "sess-legacy",
+    "sess-shared-a",
+    "sess-shared-b",
+  ]) {
     timerManager.clearSession(sid);
   }
   _setSessionsDirForTests(null);
@@ -321,6 +332,68 @@ describe("owning-session scoping (recoverPersistedTimers with a session id)", ()
     const onDisk = readTimerFile();
     assert.equal(onDisk.length, 1, "young foreign one-shot stays on disk");
     assert.equal(onDisk[0].id, "t-legacy-foreign");
+  });
+
+  it("shared cwd: a second session's recovery neither restores nor delivers the first session's timer", () => {
+    process.chdir(tmp);
+    const a = "sess-shared-a";
+    const b = "sess-shared-b";
+    timerManager.clearSession(a);
+    timerManager.clearSession(b);
+    // Session A arms a live timer through the real API (which persists it), and
+    // the process then restarts: memory is empty, the shared store holds A's record.
+    scheduleTimer(a, 3_600_000, "session A cadence", "periodic-status", true);
+    timerManager.clearSession(a);
+    assert.equal(readTimerFile().length, 1, "the store holds one record for session A");
+    const pi = makeFakePi();
+
+    // Session B runs in the same project cwd: A's record is not B's to restore
+    // or deliver, and it stays on disk verbatim for its owner.
+    recoverPersistedTimers(pi, b);
+    assert.equal(timerManager.listTimers(b).length, 0, "nothing restored for B");
+    assert.equal(
+      timerManager.listTimers(a).length,
+      0,
+      "B's sweep restored nothing into A's bucket",
+    );
+    assert.equal(wakeRetryQueue.deferredRecoveredCount(), 0, "nothing parked for delivery into B");
+    assert.equal(pi.sent.length, 0, "no delivery either");
+    const kept = readTimerFile();
+    assert.equal(kept.length, 1, "A's record stays on disk for its owner");
+    assert.equal(kept[0].sessionId, a, "with its owner intact");
+
+    // Session A itself comes back: the record is restored into A's bucket.
+    recoverPersistedTimers(pi, a);
+    const live = timerManager.listTimers(a);
+    assert.equal(live.length, 1, "the owning session gets its timer back");
+    assert.equal(live[0].reason, "session A cadence", "and it is A's timer");
+    assert.equal(timerManager.listTimers(b).length, 0, "B still holds nothing of A's");
+  });
+
+  it("shared cwd: a parked fire owned by another session is not delivered by this session's flush", async () => {
+    const a = "sess-shared-a";
+    const b = "sess-shared-b";
+    const pi = makeFakePi();
+    wakeRetryQueue.deferRecoveredFire({
+      id: "t-parked-a",
+      sessionId: a,
+      reason: "session A cadence",
+      tag: "periodic-status",
+      createdAt: Date.now() - 1000,
+      firesAt: Date.now() - 500,
+      wake: true,
+    });
+
+    // Session B's settle flushes: the parked fire is A's, so it stays parked.
+    flushRecoveredFires(pi, undefined, b);
+    assert.equal(pi.sent.length, 0, "B delivers nothing of A's");
+    assert.equal(wakeRetryQueue.deferredRecoveredCount(), 1, "A's fire stays parked");
+
+    // Session A's settle delivers its own fire.
+    flushRecoveredFires(pi, undefined, a);
+    await new Promise((r) => setTimeout(r, 0)); // the triggerTurn send is deferred
+    assert.equal(pi.sent.length, 1, "A's own flush delivers once");
+    assert.equal(wakeRetryQueue.deferredRecoveredCount(), 0, "and drains the parked list");
   });
 
   it("legacy call signature (no session id) keeps the unscoped sweep", () => {

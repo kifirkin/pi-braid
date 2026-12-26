@@ -10,7 +10,7 @@ import { getSessionIdSafe } from "../../../lib/state/extension-state.js";
 import type { ScheduledTimer } from "../../../lib/events/timer-types.js";
 import { timerManager, type FireTimePredicate } from "./timer-manager.js";
 import { wakeRetryQueue } from "./wake-retry.js";
-import { persistTimerToDisk, removeTimerFromDisk } from "./timer-store.js";
+import { persistTimerToDisk, removeTimerFromDisk, removeTimersFromDisk } from "./timer-store.js";
 
 /**
  * Defensive sessionId extraction. Returns "anonymous" if the ctx is missing
@@ -145,15 +145,30 @@ export function listTimers(sessionId: string): ScheduledTimer[] {
  */
 export function cancelTimersByTag(sessionId: string, tag: string): number {
   wakeRetryQueue.retireTimersWhere((t) => t.sessionId === sessionId && t.tag === tag);
-  return timerManager.cancelTimersByTag(sessionId, tag);
+  // The persisted records go with the same decision: the store is the restart
+  // surface, and a line the cancel left behind re-arms the cadence it stopped.
+  const doomed = timerManager
+    .listTimers(sessionId)
+    .filter((t) => t.tag === tag)
+    .map((t) => t.id);
+  const cancelled = timerManager.cancelTimersByTag(sessionId, tag);
+  if (doomed.length > 0) removeTimersFromDisk(doomed);
+  return cancelled;
 }
 
-/** Clear all timers for a session. Used on session_shutdown to free memory.
+/** Clear all timers for a session. Used on explicit teardown to free memory and
+ *  drop the session's persisted records with it: a cleared timer that kept its
+ *  line would be recovered by the next session that resumes this id. The
+ *  session_shutdown handler clears the in-memory map only (a timer outlives a
+ *  restart on purpose), so the store keeps that path's timers for recovery.
  *  Also retires the session's wake fires: a shut-down session's timers can
  *  never fire again, and their armed ladders must not outlive the session
  *  (a lingering retry would otherwise redeliver into whatever session is
  *  live in this process next). */
 export function clearSessionTimers(sessionId: string): number {
   wakeRetryQueue.retireTimersWhere((t) => t.sessionId === sessionId);
-  return timerManager.clearSession(sessionId);
+  const doomed = timerManager.listTimers(sessionId).map((t) => t.id);
+  const cleared = timerManager.clearSession(sessionId);
+  if (doomed.length > 0) removeTimersFromDisk(doomed);
+  return cleared;
 }

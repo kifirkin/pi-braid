@@ -27,25 +27,27 @@
  * crash. It was run that way and the failure is quoted in the report.
  *
  * Hermetic: HOME and PI_CODING_AGENT_DIR are pinned into a scratch root and
- * BRAID_HOME is cleared before the dist imports, so every registry read, timer
- * write and settings read lands in the scratch tree. HERDR_ENV is cleared
- * because this device never speaks to herdr, and a test that inherits the live
- * one would be one accident away from it.
+ * BRAID_HOME is pinned inside it, so every registry read, timer write and
+ * settings read lands in the scratch tree and the live braid home is never
+ * touched (the scratch root and every project fixture are removed at the
+ * end). HERDR_ENV is cleared because this device never speaks to herdr, and a
+ * test that inherits the live one would be one accident away from it.
  *
  * Run: node packages/core/test/runtime/orchestrator/test-settle-arms-babysit-timer.mjs
  * (after npm run build)
  */
 
-import { describe, it } from "node:test";
+import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 const FAKE_HOME = mkdtempSync(join(tmpdir(), "settle-arm-"));
+const BRAID_HOME = join(FAKE_HOME, "braid-home");
 process.env.HOME = FAKE_HOME;
 process.env.PI_CODING_AGENT_DIR = join(FAKE_HOME, ".pi", "agent");
-delete process.env.BRAID_HOME;
+process.env.BRAID_HOME = BRAID_HOME;
 delete process.env.HERDR_ENV;
 delete process.env.HERDR_PANE_ID;
 // The role marker belongs to whatever process runs the suite; a seat driving a
@@ -100,7 +102,22 @@ const run = (ctx, params) =>
   orchestrateTool.execute("call-1", params, new AbortController().signal, undefined, ctx);
 
 /** A project directory with no registry of its own. */
-const scratchProject = () => mkdtempSync(join(tmpdir(), "settle-arm-project-"));
+const scratchProjects = [];
+const scratchProject = () => {
+  const dir = mkdtempSync(join(tmpdir(), "settle-arm-project-"));
+  scratchProjects.push(dir);
+  return dir;
+};
+
+after(() => {
+  for (const dir of [...scratchProjects, FAKE_HOME]) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* best-effort */
+    }
+  }
+});
 
 /** Admit one live row at `cwd` through the tool, which is also what claims the project. */
 const admit = (ctx, cwd, workerId) =>
@@ -199,6 +216,67 @@ describe("turn-end babysit arm", () => {
       0,
       "no timer is written into a store nothing polls",
     );
+  });
+
+  it("writes its timer store under the pinned braid home, never the live tree", () => {
+    const store = getTimerFilePath(process.cwd());
+    assert.ok(
+      store.startsWith(BRAID_HOME),
+      `the store must resolve under the pinned BRAID_HOME (${BRAID_HOME}), got ${store}`,
+    );
+  });
+
+  it("arms nothing inside a worker session", async () => {
+    const repo = scratchProject();
+    const ctx = sessionCtx("sess-worker-role");
+    await admit(ctx, repo, "w-for-worker");
+    assert.equal(listTimers("sess-worker-role").length, 0, "pre-condition: nothing armed yet");
+
+    // The launch-time role marker is what makes this process a worker: the
+    // fleet belongs to the session that spawned it, and a cadence armed here
+    // would wake the worker to babysit workers it never dispatched.
+    process.env.BRAID_SESSION_ROLE = "worker";
+    try {
+      turnEnd({}, ctx);
+    } finally {
+      delete process.env.BRAID_SESSION_ROLE;
+    }
+
+    assert.equal(
+      listTimers("sess-worker-role").length,
+      0,
+      "a worker session arms no seat cadence, even for a row it registered itself",
+    );
+
+    // Control: the same session as a seat arms, so the assertion above is
+    // about the role marker and not about an empty fleet.
+    turnEnd({}, ctx);
+    assert.equal(listTimers("sess-worker-role").length, 1, "the same session as a seat arms");
+  });
+
+  it("arms nothing for a live row another session admitted in the same registry", async () => {
+    const repo = scratchProject();
+    const owner = sessionCtx("sess-owner-a");
+    const other = sessionCtx("sess-other-b");
+    await admit(owner, repo, "w-owned-by-a");
+    // The other session reads the same project: it claims the project key by
+    // looking, and owns none of the rows the registry holds there.
+    await run(other, { action: "list-workers", cwd: repo });
+
+    turnEnd({}, other);
+
+    assert.equal(
+      listTimers("sess-other-b").length,
+      0,
+      "a live row another session admitted is not this session's fleet to watch",
+    );
+
+    // Control: the session that admitted the row arms for it, so the
+    // assertion above is about ownership and not about an unreadable registry.
+    turnEnd({}, owner);
+    const owned = listTimers("sess-owner-a");
+    assert.equal(owned.length, 1, "the session that admitted the row arms for it");
+    assert.match(owned[0].reason, /w-owned-by-a/, "and the arm names the row it owns");
   });
 
   it("completes the turn end when the timer store cannot be written", async () => {

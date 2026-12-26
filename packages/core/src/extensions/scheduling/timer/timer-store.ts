@@ -74,7 +74,20 @@ export function persistTimerToDisk(timer: PersistedTimer): void {
 }
 
 export function removeTimerFromDisk(id: string): void {
-  const timers = loadPendingTimers().filter((t) => t.id !== id);
+  removeTimersFromDisk([id]);
+}
+
+/**
+ * Remove every named record from the store in one read-modify-write. Used by
+ * the cancel paths, which drop a whole tag or a whole session at once: a
+ * record left behind by a cancel is a timer that comes back on the next
+ * reload, and the store is keyed by id across sessions, so a cancel has to
+ * reach the file and not only the in-memory map.
+ */
+export function removeTimersFromDisk(ids: string[]): void {
+  if (ids.length === 0) return;
+  const doomed = new Set(ids);
+  const timers = loadPendingTimers().filter((t) => !doomed.has(t.id));
   savePendingTimers(timers);
 }
 

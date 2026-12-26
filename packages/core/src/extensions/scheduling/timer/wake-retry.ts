@@ -181,12 +181,39 @@ export function isWakeRedeliveryInFlight(): boolean {
  * re-parks the fire — the next settle flushes it; never silently lost.
  * wake:false fires ride as advisory steers, as before. Every delivered wake
  * is tracked so a failed delivery retries with backoff.
+ *
+ * OWNING-SESSION SCOPING: when the caller names the current session, a parked
+ * fire whose `sessionId` differs is not delivered here - it goes back on the
+ * parked list. Recovery parks only the current session's records, so a
+ * mismatch means the fire belongs to another session sharing this project
+ * store, and the owning session is the one that may deliver its own cadence.
+ * Called WITHOUT a session id, or with the unknown-session sentinel `?` (the
+ * direct test surface and an unresolvable caller), every parked fire flushes
+ * as before: an unknown identity is not evidence of a foreign owner.
  */
-export function flushRecoveredFires(pi: ExtensionAPI, ctx?: unknown): void {
-  const fires = wakeRetryQueue.takeRecoveredFires();
+export function flushRecoveredFires(
+  pi: ExtensionAPI,
+  ctx?: unknown,
+  currentSessionId?: string,
+): void {
+  const taken = wakeRetryQueue.takeRecoveredFires();
   // Resolve any outstanding wake outcomes FIRST so the freshly-flushed fires
   // are never mis-attributed to the previous run's failure.
   wakeRetryQueue.onAgentSettled();
+  if (taken.length === 0) return;
+  const scope = currentSessionId && currentSessionId !== "?" ? currentSessionId : undefined;
+  const fires =
+    scope === undefined
+      ? taken
+      : taken.filter((t) => {
+          if (t.sessionId === scope) return true;
+          wakeRetryQueue.deferRecoveredFire(t);
+          log.info(
+            `[timer] recovered fire ${t.id} left parked: its record belongs to ` +
+              `session ${t.sessionId ?? "none"}, not ${scope}`,
+          );
+          return false;
+        });
   if (fires.length === 0) return;
   log.info(`[timer] flushing ${fires.length} recovered persisted fire(s) post-settle`);
   for (const t of fires) {
