@@ -154,7 +154,7 @@ as before, and a timer recovered after a restart carries no closure, so it fires
 as an unarmed timer does.
 
 **Device (`packages/core/src/extensions/orchestrator/index.ts`).** The arm-time
-coverage decision is factored into `liveWorkerIds` and `uncoveredOf`, and the
+coverage decision is factored into `openWorkerIds`, `ownedOpenWorkerIds` and `uncoveredOf`, and the
 same `uncoveredOf` is called by the fire-time predicate
 `babysitCadenceStillNeeded`. The predicate parses the worker ids back out of the
 reason it is handed (`workersInBabysitReason`), reads the registries fresh, and
