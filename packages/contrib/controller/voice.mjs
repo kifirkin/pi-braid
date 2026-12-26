@@ -54,6 +54,7 @@ export const VOICE_DRIVER_LOG = "voice-driver.log";
 export const DEFAULT_POLL_MS = 250;
 export const STATUS_HEARTBEAT_MS = 2000;
 export const VOICE_IDLE_DISCONNECT_DEFAULT_MS = 45000;
+export const VOICE_SPEAKER_MIN_DURATION_DEFAULT_SEC = 0.8;
 export const CHILD_LISTENING_STALE_MS = 10000;
 export const STATUS_TEXT_MAX = 200;
 export const DEFAULT_SETTLE_TIMEOUT_MS = 15000;
@@ -1136,6 +1137,11 @@ export function createVoiceDriver({
         ? idleValue
         : VOICE_IDLE_DISCONNECT_DEFAULT_MS,
     ),
+    FISH_VOICE_SPK_MIN_DURATION_SEC:
+      env.FISH_VOICE_SPK_MIN_DURATION_SEC !== undefined &&
+      String(env.FISH_VOICE_SPK_MIN_DURATION_SEC).trim() !== ""
+        ? String(env.FISH_VOICE_SPK_MIN_DURATION_SEC)
+        : String(VOICE_SPEAKER_MIN_DURATION_DEFAULT_SEC),
   };
   if (!childEnv.FISH_API_KEY) childEnv.FISH_API_KEY = resolvedKey.key;
   const clientPath = voiceClientPath || defaultVoiceClientPath({ env });

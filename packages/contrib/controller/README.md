@@ -209,7 +209,7 @@ controller session over the same boundaries as `run --live`, writes
 startedAt, updatedAt, lastAsk, lastReply, activeSession: {goal, steps, startedAt} |
 null, pendingConfirmId}`, text clipped to 200 chars, file 0600) and logs driver events to
 `<voice-dir>/voice-driver.log`; it refuses `live_disabled` and `missing_fish_api_key`
-before spawning any child (exit 1). `listening` in `voice-status.json` reflects child-reported mic flow (never static true) and expires to false if child liveness stops arriving; `FISH_VOICE_IDLE_DISCONNECT_MS` defaults to 45000 for the controller voice child so an idle paid Fish session closes while local mic capture keeps listening and wakes on speech; child `fatal` messages set `lastReply` to `Voice error: ...` on the Desk card and print a `voice_error` line in the pane. `--no-keep` closes a game-kind session target after
+before spawning any child (exit 1). `listening` in `voice-status.json` reflects child-reported mic flow (never static true) and expires to false if child liveness stops arriving; `FISH_VOICE_IDLE_DISCONNECT_MS` defaults to 45000 for the controller voice child so an idle paid Fish session closes while local mic capture keeps listening and wakes on speech; speaker matching uses `speakerPcm` without silence padding and `FISH_VOICE_SPK_MIN_DURATION_SEC` default 0.8; child `fatal` messages set `lastReply` to `Voice error: ...` on the Desk card and print a `voice_error` line in the pane. `--no-keep` closes a game-kind session target after
 a stop; the default leaves launched windows open. `live status` prints helper
 availability and permission booleans from preflight checks only; `live transform`
 runs the capture helper in file mode; `live capture`, `live ax`, `live send` and

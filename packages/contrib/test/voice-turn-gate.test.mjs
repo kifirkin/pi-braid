@@ -64,6 +64,42 @@ test("a permitted speaker's turn is committed after the silence threshold", () =
   assert.ok(end.pcm.length >= FRAME_BYTES * 50);
 });
 
+test("speaker resolver receives speech-span speakerPcm without pre-roll or trailing silence padding", () => {
+  let seenBytes = null;
+  const tracker = createTurnTracker({
+    resolveSpeaker: (pcm) => {
+      seenBytes = pcm.length;
+      return {
+        personId: "owner",
+        bestPerson: "owner",
+        confidence: 0.9,
+        margin: 0.9,
+        quality: { gateOk: true, reason: null },
+      };
+    },
+    canCommit: (id) => id === "owner",
+  });
+  feed(tracker, { silenceMs: 2000 });
+  const end = endEvent(feed(tracker, { speechMs: 1000, silenceMs: 1000 }));
+  assert.ok(end && end.decision === "commit");
+  assert.equal(end.speakerPcm.length, seenBytes);
+  assert.notEqual(end.speakerPcm.length, end.pcm.length);
+  assert.equal(
+    end.pcm.length,
+    FRAME_BYTES * 105,
+    "full pcm keeps pre-roll and silence tail for commit",
+  );
+  assert.ok(
+    seenBytes !== null && seenBytes < end.pcm.length,
+    "speaker PCM excludes padding",
+  );
+  const speakerSec = seenBytes / (24000 * 2);
+  assert.ok(
+    speakerSec >= 1.0 && speakerSec <= 1.25,
+    `speaker PCM duration should track speech span (~1.1s), got ${speakerSec.toFixed(3)}s`,
+  );
+});
+
 test("an unknown speaker's turn is cleared, never committed", () => {
   const tracker = createTurnTracker({
     resolveSpeaker: () => ({

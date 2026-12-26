@@ -523,6 +523,10 @@ function initSpeakerId() {
       threads: Number(process.env.FISH_VOICE_SPK_THREADS) || 2,
       cosineThreshold: VOICE_CONFIG.values.speakerCosineThreshold,
       marginThreshold: VOICE_CONFIG.values.speakerMarginThreshold,
+      minDurationSec: Math.max(
+        0.3,
+        envNumber("FISH_VOICE_SPK_MIN_DURATION_SEC", 1.5),
+      ),
     });
     const people = voiceMemory ? voiceMemory.people() : {};
     const loaded = active.loadCentroids(people);

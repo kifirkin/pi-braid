@@ -91,6 +91,23 @@ test("speaker-id matches enrolled centroids and gates short/quiet turns", () => 
   assert.equal(quiet.quality.reason, "too_quiet");
 });
 
+test("custom minDurationSec accepts speech-span clips down to the enrollment floor", () => {
+  const speaker = createSpeakerId({
+    sherpa: fakeSherpa(),
+    model: "fake.onnx",
+    minDurationSec: 0.8,
+    minRmsDb: -45,
+  });
+  speaker.loadCentroids({ owner: { centroid: [1, 0, 0, 0] } });
+  const oneSec = speaker.resolve({ samples: constantClip(1, 0.8).samples });
+  assert.equal(oneSec.personId, "owner");
+  assert.equal(oneSec.quality.reason, null);
+  assert.equal(oneSec.quality.durSec, 1);
+  const halfSec = speaker.resolve({ samples: constantClip(0.5, 0.8).samples });
+  assert.equal(halfSec.personId, "unknown");
+  assert.equal(halfSec.quality.reason, "too_short");
+});
+
 test("the default cosine threshold accepts the owner's live low scores and rejects a low impostor", () => {
   const resolveAt = (cosine, options = {}) => {
     const speaker = createSpeakerId({

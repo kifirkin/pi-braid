@@ -2300,6 +2300,7 @@ test("driver: child env defaults FISH_VOICE_IDLE_DISCONNECT_MS to 45000 and resp
     },
   });
   assert.equal(seenEnv1.FISH_VOICE_IDLE_DISCONNECT_MS, "45000");
+  assert.equal(seenEnv1.FISH_VOICE_SPK_MIN_DURATION_SEC, "0.8");
   assert.equal(seenEnv1.FISH_API_KEY, "test-key");
 
   const child2 = new FakeVoiceChild();

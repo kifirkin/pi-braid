@@ -57,12 +57,12 @@ export function createTurnTracker({
   let speechRun = 0;
   let lastOwnerAt = null;
 
-  function decide(pcm, speechMs) {
+  function decide(pcm, speechMs, speakerPcm = pcm) {
     const at = now();
     let speaker = null;
     if (resolveSpeaker) {
       try {
-        speaker = resolveSpeaker(pcm) ?? null;
+        speaker = resolveSpeaker(speakerPcm) ?? null;
       } catch {
         speaker = {
           personId: "unknown",
@@ -72,7 +72,7 @@ export function createTurnTracker({
         };
       }
     }
-    const base = { type: "turn_end", pcm, speechMs, speaker };
+    const base = { type: "turn_end", pcm, speakerPcm, speechMs, speaker };
     if (speechMs < cfg.minSpeechMs) {
       return { ...base, decision: "clear", reason: "too_short" };
     }
@@ -125,6 +125,11 @@ export function createTurnTracker({
           bytes: preRoll.length,
           speechFrames: speechRun,
           silenceFrames: 0,
+          speakerStartOffset: Math.max(
+            0,
+            preRoll.length - (speechRun + 2) * FRAME_BYTES,
+          ),
+          speakerEndOffset: preRoll.length,
         };
         preRoll = Buffer.alloc(0);
         speechRun = 0;
@@ -139,6 +144,7 @@ export function createTurnTracker({
     if (speech) {
       turn.speechFrames += 1;
       turn.silenceFrames = 0;
+      turn.speakerEndOffset = turn.bytes;
     } else {
       turn.silenceFrames += 1;
     }
@@ -146,8 +152,10 @@ export function createTurnTracker({
     const speechMs = turn.speechFrames * FRAME_MS;
     if (silenceMs >= cfg.silenceMs || turn.bytes >= maxTurnBytes) {
       const pcm = Buffer.concat(turn.chunks);
+      const start = Math.min(turn.speakerStartOffset, turn.speakerEndOffset);
+      const speakerPcm = pcm.subarray(start, turn.speakerEndOffset);
       turn = null;
-      events.push(decide(pcm, speechMs));
+      events.push(decide(pcm, speechMs, speakerPcm));
     }
     return events;
   }

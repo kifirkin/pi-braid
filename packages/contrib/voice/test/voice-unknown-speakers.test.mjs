@@ -577,7 +577,8 @@ function fakeSherpa(dir) {
 }
 
 function voiceInputFile(file, turns = 10) {
-  const tone = Buffer.alloc(Math.round(24000 * 2 * 0.6));
+  // 1.6 s of speech clears the 1.5 s speaker-match floor on speech-span PCM alone.
+  const tone = Buffer.alloc(Math.round(24000 * 2 * 1.6));
   for (let i = 0; i < tone.length / 2; i += 1) tone.writeInt16LE(4000, i * 2);
   const silence = Buffer.alloc(Math.round(24000 * 2 * 1.05));
   const chunks = [Buffer.alloc(Math.round(24000 * 2 * 0.2))];
