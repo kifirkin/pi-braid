@@ -4,12 +4,296 @@
 export const MAX_EVENTS = 100;
 export const MAX_CHAT_MESSAGES = 200;
 
+export const CHAT_MODE_HINTS = {
+  auto: "Auto: answers questions in chat or starts desktop tasks for commands.",
+  chat: "Chat: answers here only and never touches your Mac.",
+  new: "Task: starts a new desktop goal (queues if one is already running).",
+  steer: "Steer: sends a follow-up instruction to the running task.",
+};
+
+export const CHAT_MODE_PLACEHOLDERS = {
+  auto: "Ask a question or describe a task...",
+  chat: "Ask anything - conversation only...",
+  new: "Describe what to do on the Mac...",
+  steer: "Tell the running task what to change...",
+};
+
+const REASON_LABELS = {
+  owner_stop: "Stopped by you",
+  no_progress: "Stopped: no visible progress",
+  daemon_restart: "Controller restarted",
+  daemon_stopping: "Controller stopping",
+  expired: "Expired",
+  approval_expired: "Approval expired",
+  approval_denied: "Approval denied",
+  denied: "Denied",
+  approved: "Approved",
+  timeout: "Timed out",
+  timeout_exceeded: "Timed out",
+  aborted: "Cancelled",
+  interrupted: "Interrupted",
+  session_error: "Session failed",
+  session_start_failed: "Session could not start",
+  queue_full: "Queue is full",
+  no_active_run: "No active task",
+  steer_unsupported: "Steering is not supported",
+  steer_refused: "Steering was refused",
+  text_required: "Text is required",
+  text_too_long: "Text is too long",
+  invalid_mode: "Unknown mode",
+  done: "Finished",
+  completed: "Finished",
+};
+
+const STATUS_LABELS = {
+  idle: "Idle",
+  starting: "Starting",
+  running: "Running",
+  paused: "Paused",
+  awaiting_confirmation: "Needs approval",
+  stopped_by_owner: "Stopped by you",
+  stopped: "Stopped",
+  done: "Finished",
+  completed: "Finished",
+  error: "Failed",
+  failed: "Failed",
+  interrupted: "Interrupted",
+  stopping: "Stopping...",
+};
+
+const ACTION_LABELS = {
+  click_element: "Click",
+  click: "Click",
+  type_text: "Type text",
+  type: "Type",
+  key_press: "Press key",
+  keypress: "Press key",
+  hotkey: "Press shortcut",
+  launch_app: "Open app",
+  open_app: "Open app",
+  scroll: "Scroll",
+  drag: "Drag",
+  set_value: "Set value",
+  select: "Select",
+  close: "Close",
+};
+
+const MESSAGE_TAGS = {
+  goal: "Task",
+  steer: "Steer",
+  control: "Control",
+  new: "Task",
+};
+
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function humanizeWords(value) {
+  const text = String(value ?? "")
+    .replace(/[._-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return "";
+  const lower = text.toLowerCase();
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
+}
+
+export function formatModeHint(mode) {
+  return CHAT_MODE_HINTS[mode] ?? CHAT_MODE_HINTS.auto;
+}
+
+export function formatComposerPlaceholder(mode) {
+  return CHAT_MODE_PLACEHOLDERS[mode] ?? CHAT_MODE_PLACEHOLDERS.auto;
+}
+
+export function humanizeReason(reason) {
+  if (reason === null || reason === undefined) return "";
+  const key = String(reason).trim().toLowerCase();
+  if (!key) return "";
+  if (REASON_LABELS[key]) return REASON_LABELS[key];
+  return humanizeWords(key);
+}
+
+export function humanizeStatus(status) {
+  if (status === null || status === undefined || status === "") return "Idle";
+  const key = String(status).trim().toLowerCase();
+  if (STATUS_LABELS[key]) return STATUS_LABELS[key];
+  return humanizeWords(key);
+}
+
+export function formatLastResult(lastRun) {
+  if (!isObject(lastRun)) return "";
+  const statusText = humanizeStatus(lastRun.status);
+  const reasonText = humanizeReason(lastRun.reason);
+  let headline = statusText;
+  if (reasonText) {
+    const statusLower = statusText.toLowerCase();
+    const reasonLower = reasonText.toLowerCase();
+    if (reasonLower.startsWith(statusLower.split(" ")[0])) {
+      headline = reasonText;
+    } else if (
+      reasonLower.includes(statusLower) ||
+      statusLower.includes(reasonLower)
+    ) {
+      headline =
+        reasonText.length >= statusText.length ? reasonText : statusText;
+    } else {
+      headline = `${statusText}: ${reasonText}`;
+    }
+  }
+  const goal = typeof lastRun.goal === "string" ? lastRun.goal.trim() : "";
+  return goal ? `${headline} - ${goal}` : headline;
+}
+
+export function formatRunStatus(activeRun, options = {}) {
+  if (!isObject(activeRun)) return "Idle";
+  const status =
+    typeof activeRun.status === "string" ? activeRun.status : "running";
+  if (status === "stopped_by_owner" || status === "stopped") return "Stopped";
+  if (options.stopping === true) return "Stopping...";
+  if (
+    status === "awaiting_confirmation" ||
+    (activeRun.pending !== null && activeRun.pending !== undefined)
+  ) {
+    return "Needs approval";
+  }
+  if (activeRun.paused === true) return "Paused";
+  if (status === "error" || status === "failed") return "Failed";
+  if (status === "running") return "Running";
+  return humanizeStatus(status);
+}
+
+export function formatRunControlLabel(activeRun) {
+  return isObject(activeRun) && activeRun.paused === true ? "Resume" : "Pause";
+}
+
+export function shortRunId(runId) {
+  if (typeof runId !== "string") return "";
+  const trimmed = runId.trim();
+  return trimmed ? trimmed.slice(0, 10) : "";
+}
+
+export function describeEventSummary(envelope) {
+  if (!isObject(envelope)) return "";
+  const type = typeof envelope.type === "string" ? envelope.type : "";
+  const payload = isObject(envelope.payload) ? envelope.payload : {};
+  const goal = typeof payload.goal === "string" ? payload.goal : "";
+  const status = typeof payload.status === "string" ? payload.status : "";
+  const reason =
+    payload.reason !== undefined && payload.reason !== null
+      ? String(payload.reason)
+      : "";
+  if (type === "run.started") {
+    return goal ? `Task started: ${goal}` : "Task started";
+  }
+  if (type === "run.queued") {
+    const position = Number.isInteger(payload.position)
+      ? ` (#${payload.position})`
+      : "";
+    return goal ? `Queued: ${goal}${position}` : `Queued a task${position}`;
+  }
+  if (type === "run.paused") return "Run paused";
+  if (type === "run.resumed") return "Run resumed";
+  if (type === "run.stopped") return "Stop requested";
+  if (type === "run.settled") {
+    const statusText = humanizeStatus(status || "done");
+    const reasonText = reason ? ` (${humanizeReason(reason)})` : "";
+    return `Task finished: ${statusText}${reasonText}`;
+  }
+  if (type === "run.interrupted") return "Run interrupted";
+  if (type === "confirm.requested") return "Approval requested";
+  if (type === "confirm.resolved") {
+    let answered = "answered";
+    if (payload.decision === "allow" || payload.ok === true) {
+      answered = "allowed";
+    } else if (payload.decision === "deny" || payload.ok === false) {
+      answered = "denied";
+    }
+    return `Approval answered: ${answered}`;
+  }
+  if (type === "confirm.expired") return "Approval expired";
+  if (type === "daemon.started") return "Daemon started";
+  if (type === "daemon.stopping") return "Daemon stopping";
+  if (type === "resync") return "Refreshing state";
+  if (type === "chat.message") return "Message";
+  return type ? humanizeWords(type) : "Event";
+}
+
+export function eventTone(envelope) {
+  if (!isObject(envelope)) return "neutral";
+  const type = typeof envelope.type === "string" ? envelope.type : "";
+  const payload = isObject(envelope.payload) ? envelope.payload : {};
+  if (type === "run.started" || type === "run.resumed") return "ok";
+  if (
+    type === "run.stopped" ||
+    type === "run.interrupted" ||
+    type === "daemon.stopping" ||
+    type === "confirm.requested" ||
+    type === "confirm.expired"
+  ) {
+    return "warn";
+  }
+  if (type === "confirm.resolved") {
+    return payload.ok === false || payload.decision === "deny" ? "warn" : "ok";
+  }
+  if (type === "run.settled") {
+    const status = typeof payload.status === "string" ? payload.status : "done";
+    if (status === "done" || status === "completed") return "ok";
+    if (status === "error" || status === "failed") return "error";
+    return "neutral";
+  }
+  return "neutral";
+}
+
+export function formatConfirmSummary(pending) {
+  if (!isObject(pending)) return "";
+  const proposed = isObject(pending.proposed) ? pending.proposed : {};
+  const rawAction =
+    typeof proposed.action === "string" && proposed.action
+      ? proposed.action
+      : "action";
+  const action =
+    ACTION_LABELS[rawAction.toLowerCase()] ?? humanizeWords(rawAction);
+  const target =
+    proposed.target !== undefined &&
+    proposed.target !== null &&
+    proposed.target !== ""
+      ? String(proposed.target)
+      : "";
+  const label =
+    typeof pending.label === "string" && pending.label ? pending.label : "";
+  let text = action;
+  if (target) text += ` on ${target}`;
+  if (
+    label &&
+    label.toLowerCase() !== action.toLowerCase() &&
+    label !== target
+  ) {
+    text += ` (${label})`;
+  }
+  return text;
+}
+
+export function formatMessageTag(message) {
+  if (!isObject(message)) return "";
+  const kind =
+    typeof message.kind === "string" ? message.kind.toLowerCase() : "";
+  if (MESSAGE_TAGS[kind]) return MESSAGE_TAGS[kind];
+  const mode =
+    typeof message.mode === "string" ? message.mode.toLowerCase() : "";
+  if (MESSAGE_TAGS[mode]) return MESSAGE_TAGS[mode];
+  return "";
+}
+
 export function createInitialState() {
   return {
     connection: "connecting",
+    authRequired: false,
     snapshotLoaded: false,
     status: null,
     activeRun: null,
+    lastRun: null,
     queue: [],
     pendingConfirm: null,
     voice: null,
@@ -19,10 +303,6 @@ export function createInitialState() {
     needsSnapshot: false,
     error: null,
   };
-}
-
-function isObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function normalizeQueue(queue) {
@@ -110,11 +390,52 @@ function appendChatMessage(chat, raw) {
     : next;
 }
 
+function summarizeRun(base, payload, at) {
+  const source = isObject(base) ? base : {};
+  const body = isObject(payload) ? payload : {};
+  const status =
+    typeof body.status === "string" && body.status
+      ? body.status
+      : typeof source.status === "string" && source.status
+        ? source.status
+        : "done";
+  const reason =
+    body.reason !== undefined ? body.reason : (source.reason ?? null);
+  return {
+    goal:
+      typeof body.goal === "string" && body.goal
+        ? body.goal
+        : typeof source.goal === "string"
+          ? source.goal
+          : "",
+    status,
+    reason: reason === undefined ? null : reason,
+    steps: Number.isInteger(body.steps)
+      ? body.steps
+      : Number.isInteger(source.steps)
+        ? source.steps
+        : 0,
+    lastAction:
+      typeof body.lastAction === "string"
+        ? body.lastAction
+        : typeof source.lastAction === "string"
+          ? source.lastAction
+          : null,
+    at: typeof at === "number" ? at : null,
+  };
+}
+
 function applyRunEvent(state, envelope) {
   const payload = isObject(envelope.payload) ? envelope.payload : {};
   const type = envelope.type;
   if (type === "run.started") {
     const goal = typeof payload.goal === "string" ? payload.goal : "";
+    const runId = payload.runId ?? envelope.runId ?? null;
+    if (runId && state.activeRun && state.activeRun.runId === runId) {
+      // A replayed run.started for the run already on screen must not wipe the
+      // live step count or last action the poll refreshed.
+      return state;
+    }
     let queue = state.queue;
     if (queue.length > 0 && queue[0].goal === goal) {
       queue = queue.slice(1).map((item, index) => ({
@@ -126,7 +447,7 @@ function applyRunEvent(state, envelope) {
       ...state,
       queue,
       activeRun: {
-        runId: payload.runId ?? envelope.runId ?? null,
+        runId,
         goal,
         source: typeof payload.source === "string" ? payload.source : "unknown",
         startedAt: envelope.at,
@@ -164,21 +485,43 @@ function applyRunEvent(state, envelope) {
       : state;
   }
   if (type === "run.stopped") {
-    if (!state.activeRun) return state;
+    if (!state.activeRun) {
+      if (state.lastRun) return state;
+      const lastRun = summarizeRun(
+        null,
+        {
+          status:
+            typeof payload.status === "string"
+              ? payload.status
+              : "stopped_by_owner",
+          reason: payload.reason ?? "owner_stop",
+          goal: typeof payload.goal === "string" ? payload.goal : "",
+        },
+        envelope.at,
+      );
+      return { ...state, lastRun };
+    }
+    const status =
+      typeof payload.status === "string" ? payload.status : "stopped_by_owner";
+    const reason = payload.reason ?? state.activeRun.reason ?? null;
+    const nextRun = { ...state.activeRun, status, reason };
     return {
       ...state,
-      activeRun: {
-        ...state.activeRun,
-        status:
-          typeof payload.status === "string"
-            ? payload.status
-            : "stopped_by_owner",
-        reason: payload.reason ?? state.activeRun.reason ?? null,
-      },
+      activeRun: nextRun,
+      lastRun: summarizeRun(nextRun, { status, reason }, envelope.at),
     };
   }
-  if (type === "run.settled" || type === "run.interrupted") {
-    return { ...state, activeRun: null };
+  if (type === "run.settled") {
+    const base = isObject(state.activeRun) ? state.activeRun : state.lastRun;
+    const lastRun = summarizeRun(base, payload, envelope.at);
+    return { ...state, activeRun: null, lastRun };
+  }
+  if (type === "run.interrupted") {
+    const base = isObject(state.activeRun) ? state.activeRun : state.lastRun;
+    const body = { ...payload };
+    if (typeof body.status !== "string") body.status = "interrupted";
+    const lastRun = summarizeRun(base, body, envelope.at);
+    return { ...state, activeRun: null, lastRun };
   }
   if (type === "confirm.requested") {
     return {
@@ -228,6 +571,7 @@ export function reduce(state, action) {
     return {
       ...state,
       connection: "connected",
+      authRequired: false,
       snapshotLoaded: true,
       status: snapshot.status ?? null,
       activeRun: snapshot.activeRun ?? null,
@@ -242,6 +586,12 @@ export function reduce(state, action) {
       needsSnapshot: false,
       error: null,
     };
+  }
+  if (action.type === "auth.required") {
+    return { ...state, authRequired: true };
+  }
+  if (action.type === "auth.clear" || action.type === "login") {
+    return { ...state, authRequired: false };
   }
   if (action.type === "chat.snapshot") {
     return { ...state, chat: normalizeChatList(action.messages) };

@@ -7,140 +7,245 @@
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
-    <main class="app">
-      <header class="header">
-        <h1>Controller Desk</h1>
-        <div class="header-pills">
-          <span id="connection-pill" class="pill pill-neutral">connecting</span>
-          <span id="run-status-pill" class="pill pill-neutral"
-            >no active run</span
+    <div class="app">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1>Controller</h1>
+          <span class="topbar-mark">Desk</span>
+        </div>
+        <div class="status-cluster">
+          <span
+            id="connection-pill"
+            class="chip chip-neutral"
+            aria-live="polite"
+            >Signing in...</span
           >
-          <span id="queue-pill" class="pill pill-neutral">queue 0</span>
-          <span id="voice-pill" class="pill pill-neutral">voice offline</span>
+          <span id="run-status-pill" class="chip chip-neutral">Idle</span>
+          <span id="queue-pill" class="chip chip-neutral">Queue: 0</span>
+          <span id="voice-pill" class="chip chip-neutral">Voice off</span>
         </div>
       </header>
 
-      <section id="login-panel" class="panel login-panel" hidden>
-        <h2>Sign in to the controller</h2>
-        <p class="muted">
+      <section
+        id="login-panel"
+        class="panel login-panel"
+        aria-labelledby="login-heading"
+        hidden
+      >
+        <h2 id="login-heading">Sign in</h2>
+        <p class="body-sm login-copy">
           Paste the daemon token from the controller state directory. The token
           is kept in an HttpOnly session cookie, never in browser storage.
         </p>
-        <form id="login-form" class="row">
-          <label class="visually-hidden" for="token-input">Daemon token</label>
-          <input
-            id="token-input"
-            name="token"
-            type="password"
-            autocomplete="off"
-            placeholder="daemon token"
-            required
-          />
-          <button type="submit">Sign in</button>
+        <form id="login-form" class="login-form">
+          <label for="token-input">Daemon token</label>
+          <div class="login-row">
+            <input
+              id="token-input"
+              name="token"
+              type="password"
+              autocomplete="off"
+              placeholder="daemon token"
+              required
+            />
+            <button type="submit" class="button-primary">Sign in</button>
+          </div>
         </form>
         <p id="login-error" class="error-text" role="alert"></p>
       </section>
 
-      <section
-        id="chat-panel"
-        class="panel chat-panel"
-        aria-labelledby="chat-heading"
-      >
-        <h2 id="chat-heading">Conversation</h2>
-        <p class="muted">
-          Ask a question or describe a desktop task. Replies yes and no also
-          answer a pending confirmation.
-        </p>
-        <ol id="chat-messages" class="chat-messages" aria-live="polite"></ol>
-        <form id="chat-form" class="chat-composer">
-          <label class="visually-hidden" for="chat-input">Message</label>
-          <input
-            id="chat-input"
-            name="message"
-            type="text"
-            autocomplete="off"
-            maxlength="4000"
-            placeholder="Ask a question or describe a desktop task"
-          />
-          <label class="visually-hidden" for="chat-mode">Chat mode</label>
-          <select id="chat-mode" name="chat-mode">
-            <option value="auto">auto</option>
-            <option value="chat">Ask / Chat</option>
-            <option value="new">New goal</option>
-            <option value="steer">Steer</option>
-          </select>
-          <button id="chat-send" type="submit">Send</button>
-        </form>
-        <p id="chat-error" class="error-text" role="alert"></p>
-      </section>
+      <div id="workspace" class="workspace">
+        <div class="workspace-grid">
+          <section class="panel conversation" aria-labelledby="chat-heading">
+            <div class="section-head">
+              <h2 id="chat-heading">Conversation</h2>
+              <span id="chat-count" class="caption muted">0 messages</span>
+            </div>
+            <ol
+              id="chat-messages"
+              class="chat-messages"
+              role="log"
+              aria-live="polite"
+              aria-label="Conversation"
+            ></ol>
+            <div id="chat-empty" class="chat-empty">
+              <p class="body-sm muted">
+                Ask a question, or describe something to do on the Mac.
+              </p>
+              <div class="starter-row">
+                <button
+                  type="button"
+                  class="starter-chip"
+                  data-fill-mode="chat"
+                  data-fill-text="What can you do?"
+                >
+                  What can you do?
+                </button>
+                <button
+                  type="button"
+                  class="starter-chip"
+                  data-fill-mode="new"
+                  data-fill-text="Open Calculator and compute 12+30"
+                >
+                  Open Calculator and compute 12+30
+                </button>
+                <button
+                  type="button"
+                  class="starter-chip"
+                  data-fill-mode="auto"
+                  data-fill-text="Что сейчас на экране?"
+                >
+                  Что сейчас на экране?
+                </button>
+              </div>
+            </div>
+          </section>
 
-      <section class="panel composer-panel">
-        <form id="goal-form" class="composer">
-          <label for="goal-input">Goal or steering note</label>
-          <div class="composer-row">
-            <input
-              id="goal-input"
-              name="goal"
-              type="text"
-              autocomplete="off"
-              placeholder="Type a goal, e.g. turn on dark mode"
-            />
-            <label class="visually-hidden" for="mode-select">Mode</label>
-            <select id="mode-select" name="mode">
-              <option value="new">new</option>
-              <option value="steer">steer</option>
-              <option value="pause">pause</option>
-              <option value="resume">resume</option>
-              <option value="stop">stop</option>
-            </select>
-            <button type="submit">Send</button>
-          </div>
-        </form>
-        <p id="goal-error" class="error-text" role="alert"></p>
-      </section>
-
-      <section id="confirm-card" class="panel confirm-card" hidden>
-        <h2>Pending confirmation</h2>
-        <p id="confirm-summary" class="confirm-summary"></p>
-        <dl id="confirm-details" class="confirm-details"></dl>
-        <p id="confirm-expiry" class="muted"></p>
-        <p class="muted confirm-hint">
-          You can also reply yes or no in the conversation.
-        </p>
-        <div class="confirm-actions">
-          <button id="confirm-allow" type="button" class="primary">
-            Allow
-          </button>
-          <button id="confirm-deny" type="button" class="danger">Deny</button>
+          <aside
+            id="inspector"
+            class="panel inspector"
+            aria-label="Run details and activity"
+          >
+            <section
+              class="inspector-section"
+              aria-labelledby="run-facts-heading"
+            >
+              <h2 id="run-facts-heading">Run</h2>
+              <dl class="facts">
+                <dt>Status</dt>
+                <dd id="live-run-state">Idle</dd>
+                <dt>Goal</dt>
+                <dd id="live-goal">No active task</dd>
+                <dt>Steps</dt>
+                <dd id="live-steps">0 steps</dd>
+                <dt>Last action</dt>
+                <dd id="live-action">-</dd>
+                <dt>Last result</dt>
+                <dd id="live-result">-</dd>
+              </dl>
+            </section>
+            <section class="inspector-section" aria-labelledby="queue-heading">
+              <h2 id="queue-heading">Queue</h2>
+              <ol id="queue-list" class="queue-list"></ol>
+            </section>
+            <section class="inspector-section" aria-labelledby="events-heading">
+              <h2 id="events-heading">Activity</h2>
+              <ol id="event-list" class="event-list"></ol>
+            </section>
+          </aside>
         </div>
-        <p id="confirm-error" class="error-text" role="alert"></p>
-      </section>
 
-      <div class="grid">
-        <section class="panel live-panel" aria-labelledby="live-heading">
-          <h2 id="live-heading">Live status</h2>
-          <dl class="facts">
-            <dt>Run</dt>
-            <dd id="live-run-state">idle</dd>
-            <dt>Goal</dt>
-            <dd id="live-goal">-</dd>
-            <dt>Steps</dt>
-            <dd id="live-steps">0</dd>
-            <dt>Last action</dt>
-            <dd id="live-action">-</dd>
-            <dt>Last reply</dt>
-            <dd id="live-reply">-</dd>
-          </dl>
-          <h3>Queue</h3>
-          <ol id="queue-list" class="queue-list"></ol>
-        </section>
+        <div class="dock">
+          <section
+            id="confirm-card"
+            class="confirm-card"
+            aria-labelledby="confirm-heading"
+            hidden
+          >
+            <div class="confirm-head">
+              <h2 id="confirm-heading">Approval needed</h2>
+              <p id="confirm-expiry" class="caption confirm-expiry">
+                No expiry
+              </p>
+            </div>
+            <p id="confirm-summary" class="confirm-summary"></p>
+            <dl id="confirm-details" class="confirm-details"></dl>
+            <p class="body-sm">You can also type yes or no.</p>
+            <div class="confirm-actions">
+              <button id="confirm-allow" type="button" class="button-primary">
+                Allow
+              </button>
+              <button id="confirm-deny" type="button" class="button-danger">
+                Deny
+              </button>
+            </div>
+            <p id="confirm-error" class="error-text" role="alert"></p>
+          </section>
 
-        <section class="panel events-panel" aria-labelledby="events-heading">
-          <h2 id="events-heading">Event stream</h2>
-          <ol id="event-list" class="event-list"></ol>
-        </section>
+          <section
+            id="run-card"
+            class="run-card"
+            aria-label="Active run"
+            hidden
+          >
+            <div class="run-card-head">
+              <span id="run-card-status" class="chip chip-active">Running</span>
+              <h2 id="run-card-goal" class="run-card-goal">-</h2>
+            </div>
+            <p id="run-card-meta" class="run-card-meta body-sm muted">
+              0 steps · Last: -
+            </p>
+            <div class="run-card-actions">
+              <button id="run-pause" type="button" class="button-secondary">
+                Pause
+              </button>
+              <button id="run-stop" type="button" class="button-danger">
+                Stop
+              </button>
+            </div>
+            <p id="run-error" class="error-text" role="alert"></p>
+          </section>
+
+          <form id="chat-form" class="composer">
+            <div class="composer-top">
+              <div class="mode-row" role="group" aria-label="Message mode">
+                <button
+                  type="button"
+                  class="mode-button"
+                  data-mode="auto"
+                  aria-pressed="true"
+                >
+                  Auto
+                </button>
+                <button
+                  type="button"
+                  class="mode-button"
+                  data-mode="chat"
+                  aria-pressed="false"
+                >
+                  Chat
+                </button>
+                <button
+                  type="button"
+                  class="mode-button"
+                  data-mode="new"
+                  aria-pressed="false"
+                >
+                  Task
+                </button>
+                <button
+                  type="button"
+                  class="mode-button"
+                  data-mode="steer"
+                  aria-pressed="false"
+                >
+                  Steer
+                </button>
+              </div>
+              <p id="mode-hint" class="body-sm muted">
+                Auto: answers questions in chat or starts desktop tasks for
+                commands.
+              </p>
+            </div>
+            <div class="composer-input-row">
+              <textarea
+                id="chat-input"
+                name="message"
+                rows="1"
+                maxlength="4000"
+                aria-label="Message to controller"
+                placeholder="Ask a question or describe a task..."
+              ></textarea>
+              <button id="chat-send" type="submit" class="button-primary">
+                Send
+              </button>
+            </div>
+            <input type="hidden" id="chat-mode" name="chat-mode" value="auto" />
+          </form>
+          <p id="chat-error" class="error-text" role="alert"></p>
+        </div>
       </div>
-    </main>
+    </div>
     <script type="module" src="/app.js"></script>
   </body>
 </html>
