@@ -841,6 +841,7 @@ test(
   "stdin EOF exits the capsule within 2000ms with and without confirm state",
   { timeout: 60000 },
   async () => {
+    if (process.platform !== "darwin") return;
     const binary = await swiftBinary();
     for (const withConfirm of [false, true]) {
       const child = spawnSwift(binary);
@@ -877,6 +878,7 @@ test(
   "parent-death ppid guard exits an orphan capsule within 5 seconds",
   { timeout: 30000 },
   async () => {
+    if (process.platform !== "darwin") return;
     const binary = await swiftBinary();
     const dir = mkdtempSync(join(tmpdir(), "capsule-fifo-"));
     const fifo = join(dir, "stdin.fifo");
@@ -943,6 +945,7 @@ test(
   "confirm test_click emits allow once, blocks while busy, then emits deny",
   { timeout: 60000 },
   async () => {
+    if (process.platform !== "darwin") return;
     const binary = await swiftBinary();
     const child = spawnSwift(binary);
     try {
