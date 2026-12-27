@@ -71,6 +71,25 @@ registered. Settings are read at extension load: restart the agent after changin
 - No skills. The skill catalog ships with `pi-braid`; the on-demand set is the `pi-braid-skills`
   package.
 
+## Release 0.13.1 notes
+
+Fixes for game window focus and test isolation found by real controller E2E:
+
+- `input.swift` focus_window and scoped focusIfNeeded activation now pass
+  activateIgnoringOtherApps (plus activateAllWindows on retry) and poll the
+  workspace frontmost pid until the target pid is actually frontmost.
+  Previously activate with empty options was ignored by macOS cooperative
+  activation when another app such as a terminal held focus, and focus_window
+  returned ok on AX window attribute success even when the app was not active,
+  so later games in a batch refused every key with target_not_frontmost.
+- `focus_window` fails with activate_failed when the target does not become
+  frontmost within the bounded wait and refuses with screen_locked if the
+  session locks during the wait; `run --game` also accepts `--dir` as an alias
+  for `--games-dir`.
+- Controller game tests build isolated temporary game libraries and pass
+  explicit gamesDir / config.games.dir so they no longer depend on a real
+  games folder under the user home directory on CI runners.
+
 ## Release 0.13.0 notes
 
 Controller real-time DOSBox game play end to end:
