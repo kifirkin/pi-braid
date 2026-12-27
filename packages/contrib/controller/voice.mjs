@@ -43,7 +43,11 @@ import {
   resolveConfirmStateDir,
 } from "./config.mjs";
 import { createJevController, createLiveTransport } from "./controller.mjs";
-import { CHAT_HISTORY_TURNS, createChatBrain } from "./chat-brain.mjs";
+import {
+  CHAT_HISTORY_TURNS,
+  createChatBrain,
+  createChatDecider,
+} from "./chat-brain.mjs";
 import { createExecutor } from "./executor.mjs";
 import { createControllerLoop, DEFAULT_LOOP_LIMITS } from "./loop.mjs";
 import { createPersistentOcrRunner } from "./perception/ocr-helper.mjs";
@@ -61,6 +65,9 @@ export const STATUS_TEXT_MAX = 200;
 export const DEFAULT_SETTLE_TIMEOUT_MS = 15000;
 export const DEFAULT_CHILD_STOP_TIMEOUT_MS = 1500;
 export const DEFAULT_CHILD_KILL_TIMEOUT_MS = 500;
+export const VOICE_CHAT_DECIDER_TIMEOUT_MS = 12000;
+const SPOKEN_DEDUPE_MS = 8000;
+const LIVE_SUMMARY_TIMEOUT_MS = 8000;
 
 export const HELP_TEXT =
   "I drive the computer by voice. Say a goal like open Calculator or open Notes and write a note to start a session. While a session runs, say stop, pause, continue, status, help, or yes and no for a confirmation; anything else steers the current goal.";
@@ -549,16 +556,11 @@ export function classifyVoiceRequest(
 }
 
 function startingAck(goal) {
-  return languageOf(goal) === "ru"
-    ? `Запускаю: ${goal}.`
-    : `Starting: ${goal}.`;
+  return languageOf(goal) === "ru" ? "Хорошо, делаю." : "On it, starting now.";
 }
 
 function steeringAck(text) {
-  const clipped = clipText(text, 160);
-  return languageOf(text) === "ru"
-    ? `Уточняю цель: ${clipped}.`
-    : `Steering: ${clipped}.`;
+  return languageOf(text) === "ru" ? "Принял." : "Got it.";
 }
 
 function pendingReminderText(pending, lang) {
@@ -664,36 +666,40 @@ export function formatStatusText({ session = null, pending = null } = {}) {
 export function sessionSettledSpeech(goal, result, lang = "en") {
   const status = typeof result?.status === "string" ? result.status : null;
   const reason = typeof result?.reason === "string" ? result.reason : null;
-  const name = clipText(goal, 120);
   const ru = lang === "ru";
+  const goalText = clipText(goal, 400).toLowerCase();
   if (status === "done") {
-    if (ru) {
-      return reason === "goal_reached"
-        ? `Готово: ${name}.`
-        : `Завершено: ${name}.`;
+    for (const field of ["summary", "answer", "text"]) {
+      const value = result?.[field];
+      if (typeof value !== "string") continue;
+      const text = clipText(value, 400);
+      if (!text || text.toLowerCase() === goalText) continue;
+      return text;
     }
-    return reason === "goal_reached" ? `Done: ${name}.` : `Finished: ${name}.`;
+    return ru ? "Готово." : "Done.";
   }
   if (status === "stopped_by_owner") {
-    return ru ? `Остановлено: ${name}.` : `Stopped: ${name}.`;
+    return ru ? "Остановлено." : "Stopped.";
   }
   if (status === "max_steps") {
-    return ru
-      ? `Остановлено по лимиту шагов: ${name}.`
-      : `Stopped at the step limit: ${name}.`;
+    return ru ? "Остановилось на лимите шагов." : "Stopped at the step limit.";
   }
   if (status === "needs_owner" || status === "escalated") {
-    const question = result?.question
-      ? ` ${clipText(result.question, 160)}`
-      : "";
-    return ru
-      ? `Нужно ваше подтверждение: ${name}.${question}`
-      : `The controller needs your input for ${name}.${question}`;
+    const question =
+      typeof result?.question === "string"
+        ? clipText(result.question, 220)
+        : "";
+    if (question) {
+      return ru
+        ? `Нужно ваше решение. ${question}`
+        : `I need your input. ${question}`;
+    }
+    return ru ? "Нужна ваша помощь." : "I need your input.";
   }
   if (status === "error") {
     return ru
-      ? `Контроллер остановился с ошибкой: ${reason ?? "неизвестно"}.`
-      : `The controller stopped with an error: ${reason ?? "unknown"}.`;
+      ? `Произошла ошибка: ${reason ?? "неизвестно"}.`
+      : `Something went wrong: ${reason ?? "unknown"}.`;
   }
   return null;
 }
@@ -743,8 +749,8 @@ function normalizeActiveSession(session) {
 /**
  * Normalize a driver status object to the exact Desk feed shape and return a
  * plain object with stable key order:
- * { running, listening, pid, startedAt, updatedAt, lastAsk, lastReply,
- *   activeSession, pendingConfirmId }.
+ * { running, listening, listeningReason, connection, pid, startedAt,
+ *   updatedAt, lastAsk, lastReply, activeSession, pendingConfirmId }.
  */
 export function normalizeVoiceStatus(status, fallbackNow = Date.now()) {
   const updatedAt =
@@ -752,6 +758,15 @@ export function normalizeVoiceStatus(status, fallbackNow = Date.now()) {
   return {
     running: status?.running === true,
     listening: status?.listening === true,
+    listeningReason:
+      typeof status?.listeningReason === "string" &&
+      status.listeningReason.trim()
+        ? clipText(status.listeningReason, 80)
+        : null,
+    connection:
+      typeof status?.connection === "string" && status.connection.trim()
+        ? clipText(status.connection, 40)
+        : null,
     pid: Number.isInteger(status?.pid) ? status.pid : null,
     startedAt: toIso(status?.startedAt),
     updatedAt,
@@ -823,6 +838,32 @@ function voiceSessionError(reason, status = null) {
   return err;
 }
 
+function observationText(state) {
+  if (!state || typeof state !== "object") return "";
+  const parts = [];
+  if (typeof state.app === "string" && state.app.trim()) {
+    parts.push(`App: ${state.app.trim()}`);
+  }
+  if (typeof state.window_title === "string" && state.window_title.trim()) {
+    parts.push(`Window: ${state.window_title.trim()}`);
+  }
+  if (Array.isArray(state.elements)) {
+    const lines = [];
+    for (const element of state.elements) {
+      if (!element || typeof element !== "object") continue;
+      const label =
+        typeof element.label === "string" ? element.label.trim() : "";
+      const value =
+        typeof element.value === "string" ? element.value.trim() : "";
+      const line = [label, value].filter(Boolean).join(": ");
+      if (line) lines.push(line);
+      if (lines.length >= 80) break;
+    }
+    if (lines.length > 0) parts.push(`Visible: ${lines.join(" | ")}`);
+  }
+  return clipText(parts.join(". "), 2000);
+}
+
 /**
  * Create one live controller session over the same boundaries `cli.mjs run
  * --live` uses: live capture/AX/input adapters, the routed decision client,
@@ -858,6 +899,8 @@ export function createLiveSession({
   baseDir = MODULE_DIR,
   runId = null,
   pollMs = DEFAULT_POLL_MS,
+  stringHelper = null,
+  cursorPosition = null,
 } = {}) {
   if (!config || typeof config !== "object") {
     throw new Error("voice session: config is required");
@@ -954,7 +997,8 @@ export function createLiveSession({
       safety,
       textQuestion: config.textQuestion === true,
       runShellEnabled: config.tools?.runShell?.enabled === true,
-      includeImage: false,
+      includeImage: true,
+      stringHelper,
     });
     const liveDecide = ({ goal: goalText, state, frame, ownerNotes }) =>
       controller({
@@ -999,6 +1043,7 @@ export function createLiveSession({
   });
 
   let paused = false;
+  let lastObservedState = null;
   const pauseWaiters = [];
   function pause() {
     paused = true;
@@ -1016,10 +1061,27 @@ export function createLiveSession({
   const wrappedPerceive = async () => {
     await waitWhilePaused();
     if (aborted) return null;
-    return boundaries.perceive();
+    const perceived = await boundaries.perceive();
+    if (
+      perceived &&
+      typeof perceived === "object" &&
+      perceived.state &&
+      typeof perceived.state === "object"
+    ) {
+      lastObservedState = perceived.state;
+    }
+    return perceived;
   };
   const wrappedDecide = (input) => {
     if (aborted) throw new Error("aborted");
+    if (
+      input &&
+      typeof input === "object" &&
+      input.state &&
+      typeof input.state === "object"
+    ) {
+      lastObservedState = input.state;
+    }
     return boundaries.decide(input);
   };
 
@@ -1045,6 +1107,7 @@ export function createLiveSession({
       dir: stateDir,
       pollMs: Number.isFinite(pollMs) && pollMs > 0 ? pollMs : DEFAULT_POLL_MS,
     },
+    cursorPosition,
   });
 
   function abort(reason = "owner_stop") {
@@ -1064,11 +1127,38 @@ export function createLiveSession({
             /* helper shutdown is best-effort on session settle */
           }
         }
-        return {
+        const settledResult = {
           ...result,
           auditPath: audit.path,
           runId: effectiveRunId,
         };
+        if (
+          settledResult.status === "done" &&
+          stringHelper &&
+          typeof stringHelper.summarize === "function"
+        ) {
+          const observation = observationText(lastObservedState);
+          if (observation) {
+            try {
+              const summarized = await withTimeout(
+                Promise.resolve().then(() =>
+                  stringHelper.summarize({ goal: loopGoal, observation }),
+                ),
+                LIVE_SUMMARY_TIMEOUT_MS,
+              );
+              if (
+                summarized?.ok === true &&
+                typeof summarized.value === "string"
+              ) {
+                const summaryText = clipText(summarized.value, 400);
+                if (summaryText) settledResult.answer = summaryText;
+              }
+            } catch {
+              /* summary speech is best-effort; the loop result stands */
+            }
+          }
+        }
+        return settledResult;
       },
       async (err) => {
         if (persistentRunner) {
@@ -1213,6 +1303,10 @@ export function createVoiceDriver({
   sessionRunner = null,
   sessionDeps = null,
   chatAnswer = null,
+  chatBrain = null,
+  chatDecider = null,
+  chatDeciderTimeoutMs = VOICE_CHAT_DECIDER_TIMEOUT_MS,
+  fetchImpl = null,
   now = Date.now,
   pollMs = DEFAULT_POLL_MS,
   statusHeartbeatMs = STATUS_HEARTBEAT_MS,
@@ -1328,6 +1422,8 @@ export function createVoiceDriver({
   const status = {
     running: true,
     listening: false,
+    listeningReason: null,
+    connection: null,
     pid: Number.isInteger(pid) ? pid : null,
     startedAt: startedAtIso,
     updatedAt: startedAtIso,
@@ -1344,6 +1440,8 @@ export function createVoiceDriver({
   let lastUtteranceText = "";
   const chatHistory = [];
   let defaultChatAnswer = null;
+  let defaultChatDecider = null;
+  let lastSpoken = null;
   let resolveDone = null;
   const done = new Promise((resolveP) => {
     resolveDone = resolveP;
@@ -1392,14 +1490,40 @@ export function createVoiceDriver({
     }
   }
 
+  function speakNorm(text) {
+    return String(text ?? "")
+      .toLowerCase()
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function isDuplicateSpeech(text) {
+    const norm = speakNorm(text);
+    if (!norm || !lastSpoken) return false;
+    return lastSpoken.norm === norm && now() - lastSpoken.at < SPOKEN_DEDUPE_MS;
+  }
+
+  function rememberSpoken(text) {
+    const norm = speakNorm(text);
+    if (norm) lastSpoken = { norm, at: now() };
+  }
+
   function reply(id, text) {
     const value = String(text ?? "");
-    sendChild({ type: "answer", id, text: value });
     status.lastReply = {
       text: clipText(value),
       at: new Date(now()).toISOString(),
     };
     writeStatus();
+    if (isDuplicateSpeech(value)) {
+      emitLog("voice_say_deduped", {
+        kind: "reply",
+        id: typeof id === "string" ? id : null,
+      });
+      return;
+    }
+    sendChild({ type: "answer", id, text: value });
+    rememberSpoken(value);
     emitLog("voice_reply", {
       id: typeof id === "string" ? id : null,
       chars: value.length,
@@ -1409,7 +1533,12 @@ export function createVoiceDriver({
   function say(text) {
     const value = String(text ?? "").trim();
     if (!value) return false;
+    if (isDuplicateSpeech(value)) {
+      emitLog("voice_say_deduped", { kind: "say" });
+      return true;
+    }
     const sent = sendChild({ type: "say", text: value });
+    if (sent) rememberSpoken(value);
     emitLog("voice_say", { chars: value.length, sent });
     return sent;
   }
@@ -1568,8 +1697,172 @@ export function createVoiceDriver({
 
   function resolveChatAnswer() {
     if (typeof chatAnswer === "function") return chatAnswer;
-    if (!defaultChatAnswer) defaultChatAnswer = createChatBrain({ env });
+    if (typeof chatBrain === "function") return chatBrain;
+    if (!defaultChatAnswer) {
+      defaultChatAnswer = createChatBrain({
+        env,
+        ...(typeof fetchImpl === "function" ? { fetchImpl } : {}),
+      });
+    }
     return defaultChatAnswer;
+  }
+
+  function resolveChatDecider() {
+    if (typeof chatDecider === "function") return chatDecider;
+    if (
+      chatDecider &&
+      typeof chatDecider === "object" &&
+      typeof chatDecider.decide === "function"
+    ) {
+      return (input) => chatDecider.decide(input);
+    }
+    if (!defaultChatDecider) {
+      try {
+        defaultChatDecider = createChatDecider({
+          env,
+          ...(typeof fetchImpl === "function" ? { fetchImpl } : {}),
+        });
+      } catch (err) {
+        emitLog("voice_chat_decider_error", {
+          error: clipText(String(err?.message ?? err)),
+        });
+        return null;
+      }
+    }
+    return defaultChatDecider;
+  }
+
+  async function decideVoiceRoute(request) {
+    const decider = resolveChatDecider();
+    if (typeof decider !== "function") return null;
+    const input = {
+      text: request,
+      history: chatHistory.slice(-CHAT_HISTORY_TURNS),
+      goalStatus: chatGoalStatus(),
+      pendingConfirm: Boolean(unexpiredPending()),
+      screenContext: null,
+    };
+    const timeoutMs =
+      Number.isFinite(Number(chatDeciderTimeoutMs)) &&
+      Number(chatDeciderTimeoutMs) > 0
+        ? Number(chatDeciderTimeoutMs)
+        : VOICE_CHAT_DECIDER_TIMEOUT_MS;
+    let timer = null;
+    try {
+      const timedOut = new Promise((resolveTimeout) => {
+        timer = setTimeout(() => resolveTimeout({ timeout: true }), timeoutMs);
+        timer.unref?.();
+      });
+      const decision = await Promise.race([
+        Promise.resolve().then(() => decider(input)),
+        timedOut,
+      ]);
+      if (
+        !decision ||
+        typeof decision !== "object" ||
+        decision.timeout === true
+      ) {
+        emitLog("voice_chat_decider_unavailable", {
+          reason: decision?.timeout === true ? "timeout" : "invalid_decision",
+        });
+        return null;
+      }
+      return decision;
+    } catch (err) {
+      emitLog("voice_chat_decider_error", {
+        error: clipText(String(err?.message ?? err)),
+      });
+      return null;
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    }
+  }
+
+  function routeFromDecision(request, decision) {
+    const lang = languageOf(request);
+    const chatRoute = (answer) => {
+      const text = typeof answer === "string" ? answer.trim() : "";
+      return text
+        ? { intent: "chat", text: request, language: lang, answer: text }
+        : { intent: "chat", text: request, language: lang };
+    };
+    if (
+      !decision ||
+      typeof decision !== "object" ||
+      decision.ok !== true ||
+      typeof decision.action !== "string"
+    ) {
+      return chatRoute(null);
+    }
+    const action = decision.action.trim().toLowerCase();
+    const goalText =
+      typeof decision.goal === "string" ? decision.goal.trim() : "";
+    const answerText =
+      typeof decision.text === "string" ? decision.text.trim() : "";
+    switch (action) {
+      case "goal.new":
+        if (goalText.length >= 3) {
+          return {
+            intent: "goal",
+            goal: goalText,
+            ...classifyGoal(goalText),
+            via: "decider",
+            forceNew: true,
+            text: request,
+            language: lang,
+          };
+        }
+        return chatRoute(
+          answerText ||
+            (lang === "ru"
+              ? "Уточните, что именно сделать?"
+              : "What would you like me to do?"),
+        );
+      case "goal.steer": {
+        if (active) {
+          const directive = goalText || request;
+          return {
+            intent: "goal",
+            goal: directive,
+            ...classifyGoal(directive),
+            via: "decider",
+            steering: true,
+            forceSteer: true,
+            text: directive,
+            language: lang,
+          };
+        }
+        if (goalText.length >= 3) {
+          return {
+            intent: "goal",
+            goal: goalText,
+            ...classifyGoal(goalText),
+            via: "decider",
+            forceNew: true,
+            text: request,
+            language: lang,
+          };
+        }
+        return chatRoute(answerText);
+      }
+      case "goal.stop":
+        return { intent: "stop", text: request, language: lang };
+      case "goal.pause":
+        return { intent: "pause", text: request, language: lang };
+      case "goal.resume":
+        return { intent: "resume", text: request, language: lang };
+      case "confirm.yes":
+        return { intent: "confirm", ok: true, text: request, language: lang };
+      case "confirm.no":
+        return { intent: "confirm", ok: false, text: request, language: lang };
+      case "chat":
+        return chatRoute(answerText);
+      default:
+        return chatRoute(answerText);
+    }
   }
 
   async function handleChatAsk(id, route) {
@@ -1578,16 +1871,21 @@ export function createVoiceDriver({
         ? route.text.trim()
         : String(route.text ?? "").trim();
     const lang = route.language === "ru" ? "ru" : languageOf(question);
-    if (route.chatKind === "time" && typeof route.answer === "string") {
+    const precomputed =
+      typeof route.answer === "string" && route.answer.trim()
+        ? sanitizeChatAnswer(route.answer.trim(), lang)
+        : "";
+    if (precomputed) {
       const startedAt = Date.now();
-      reply(id, route.answer);
+      const reason = route.chatKind === "time" ? "local_time" : "decider";
+      reply(id, precomputed);
       appendChatHistory("user", question);
-      appendChatHistory("assistant", route.answer);
+      appendChatHistory("assistant", precomputed);
       emitLog("voice_chat_answer", {
         id,
         ok: true,
-        reason: "local_time",
-        chars: route.answer.length,
+        reason,
+        chars: precomputed.length,
         latency_ms: Date.now() - startedAt,
       });
       return;
@@ -1684,6 +1982,8 @@ export function createVoiceDriver({
         Date.now() - lastChildListeningAt > childListeningLimitMs)
     ) {
       status.listening = false;
+      status.listeningReason = "child_liveness_stale";
+      status.connection = null;
       emitLog("listening", {
         listening: false,
         reason: "child_liveness_stale",
@@ -1982,8 +2282,8 @@ export function createVoiceDriver({
     }
     const directiveText =
       typeof route.text === "string" ? route.text : String(route.goal ?? "");
-    if (active) {
-      if (isSteeringDirective(directiveText)) {
+    if (active && route.forceNew !== true) {
+      if (route.forceSteer === true || isSteeringDirective(directiveText)) {
         let steerResult = null;
         try {
           steerResult = active.steer?.(route.text);
@@ -2102,8 +2402,22 @@ export function createVoiceDriver({
           ? (msg.speaker.personId ?? null)
           : null,
     });
-    const route = classifyVoiceRequest(request, { active });
+    const base = classifyVoiceRequest(request, { active, now });
     lastUtteranceText = request;
+    const fastPathIntents = new Set([
+      "stop",
+      "pause",
+      "resume",
+      "confirm",
+      "status",
+      "help",
+      "none",
+    ]);
+    let route = base;
+    if (!fastPathIntents.has(base.intent) && base.chatKind !== "time") {
+      const decision = await decideVoiceRoute(request);
+      route = routeFromDecision(request, decision);
+    }
     try {
       await dispatchAsk(id, request, route);
     } catch (err) {
@@ -2131,14 +2445,22 @@ export function createVoiceDriver({
     if (msg.type === "listening") {
       lastChildListeningAt = Date.now();
       const nextListening = msg.listening === true && !shuttingDown;
-      if (status.listening !== nextListening) {
+      const nextReason = msg.reason ? clipText(String(msg.reason), 80) : null;
+      const nextConnection = msg.connection
+        ? clipText(String(msg.connection), 40)
+        : null;
+      if (
+        status.listening !== nextListening ||
+        status.listeningReason !== nextReason ||
+        status.connection !== nextConnection
+      ) {
         status.listening = nextListening;
+        status.listeningReason = nextReason;
+        status.connection = nextConnection;
         emitLog("listening", {
           listening: nextListening,
-          reason: msg.reason ? clipText(String(msg.reason), 80) : null,
-          connection: msg.connection
-            ? clipText(String(msg.connection), 40)
-            : null,
+          reason: nextReason,
+          connection: nextConnection,
         });
         writeStatus();
       }
@@ -2167,6 +2489,8 @@ export function createVoiceDriver({
       fatalSeen = true;
       const message = clipText(String(msg.message ?? ""), STATUS_TEXT_MAX);
       status.listening = false;
+      status.listeningReason = null;
+      status.connection = null;
       status.lastReply = {
         text: clipText(`Voice error: ${message}`),
         at: new Date(now()).toISOString(),
@@ -2212,6 +2536,8 @@ export function createVoiceDriver({
     if (shuttingDown) return;
     if (status.listening) {
       status.listening = false;
+      status.listeningReason = "child_exit";
+      status.connection = null;
       emitLog("listening", { listening: false, reason: "child_exit" });
     }
     if (!fatalSeen) {
@@ -2231,6 +2557,8 @@ export function createVoiceDriver({
       status.activeSession = null;
       status.pendingConfirmId = null;
       status.listening = false;
+      status.listeningReason = "child_exit";
+      status.connection = null;
       status.running = false;
       writeStatus();
       if (session) await abortAndSettle(session, { close: !keep });
@@ -2254,6 +2582,8 @@ export function createVoiceDriver({
       status.activeSession = null;
       status.pendingConfirmId = null;
       status.listening = false;
+      status.listeningReason = null;
+      status.connection = null;
       status.running = false;
       writeStatus();
       if (session) await abortAndSettle(session, { close: !keep });
@@ -2497,6 +2827,10 @@ export async function runVoiceDriver({
   sessionRunner = null,
   sessionDeps = null,
   chatAnswer = null,
+  chatBrain = null,
+  chatDecider = null,
+  chatDeciderTimeoutMs = VOICE_CHAT_DECIDER_TIMEOUT_MS,
+  fetchImpl = null,
   logFile = null,
   settleTimeoutMs = DEFAULT_SETTLE_TIMEOUT_MS,
   childStopTimeoutMs = DEFAULT_CHILD_STOP_TIMEOUT_MS,
@@ -2549,6 +2883,10 @@ export async function runVoiceDriver({
       sessionRunner,
       sessionDeps,
       chatAnswer,
+      chatBrain,
+      chatDecider,
+      chatDeciderTimeoutMs,
+      fetchImpl,
       now,
       pollMs,
       maxSteps,
