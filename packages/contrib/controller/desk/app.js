@@ -19,6 +19,8 @@ import {
   formatConfirmSummary,
   formatMessageTag,
   formatVoiceStatusLabel,
+  formatVoiceStatusDetail,
+  formatVoiceStatusTone,
   formatVoiceAge,
 } from "./reducer.mjs";
 
@@ -69,6 +71,21 @@ function formatClock(at) {
 function isStopping(run) {
   if (!run || stopRequestedRunId === null) return false;
   return (run.runId ?? "__active__") === stopRequestedRunId;
+}
+
+function voiceToneClass(tone) {
+  if (tone === "ok") return "chip-ok";
+  if (tone === "warn") return "chip-warn";
+  if (tone === "error") return "chip-error";
+  if (tone === "active") return "chip-active";
+  return "chip-neutral";
+}
+
+function voicePillLabel(label) {
+  if (label === "Offline") return "Voice off";
+  if (label === "Idle") return "Voice on";
+  if (label === "Error") return "Voice error";
+  return label;
 }
 
 function ensurePolling() {
@@ -123,7 +140,7 @@ function renderHeader() {
   if (runPill) {
     if (!state.activeRun) {
       runPill.textContent = "Idle";
-      runPill.className = "chip chip-neutral";
+      runPill.className = "chip chip-lead chip-neutral";
     } else {
       const label = formatRunStatus(state.activeRun, {
         stopping: isStopping(state.activeRun),
@@ -142,34 +159,25 @@ function renderHeader() {
         cls = "chip-ok";
       }
       runPill.textContent = label;
-      runPill.className = `chip ${cls}`;
+      runPill.className = `chip chip-lead ${cls}`;
     }
   }
   const queuePill = byId("queue-pill");
   if (queuePill) {
     queuePill.textContent = `Queue: ${state.queue.length}`;
-    queuePill.className = `chip ${
-      state.queue.length > 0 ? "chip-warn" : "chip-neutral"
-    }`;
+    queuePill.className = "chip chip-neutral";
   }
   const voicePill = byId("voice-pill");
   if (voicePill) {
     const voice = isObject(state.voice) ? state.voice : null;
-    const statusLabel = formatVoiceStatusLabel(voice);
-    let label = "Voice off";
-    let cls = "chip-neutral";
-    if (statusLabel === "Listening") {
-      label = "Listening";
-      cls = "chip-ok";
-    } else if (statusLabel === "Idle") {
-      label = "Voice on";
-      cls = "chip-active";
-    } else if (statusLabel === "Error") {
-      label = "Voice error";
-      cls = "chip-error";
-    }
-    voicePill.textContent = label;
-    voicePill.className = `chip ${cls}`;
+    const voiceError = Boolean(voiceActionError);
+    const statusLabel = formatVoiceStatusLabel(voice, { error: voiceError });
+    const detail = formatVoiceStatusDetail(voice, { error: voiceError });
+    voicePill.textContent = voicePillLabel(statusLabel);
+    voicePill.className = `chip ${voiceToneClass(
+      formatVoiceStatusTone(voice, { error: voiceError }),
+    )}`;
+    voicePill.setAttribute("title", detail);
   }
 }
 
@@ -334,18 +342,16 @@ function voiceIsRunning(voice) {
 
 function renderVoice() {
   const voice = isObject(state.voice) ? state.voice : null;
-  const label = formatVoiceStatusLabel(voice, {
-    error: Boolean(voiceActionError),
-  });
+  const voiceError = Boolean(voiceActionError);
+  const label = formatVoiceStatusLabel(voice, { error: voiceError });
+  const detail = formatVoiceStatusDetail(voice, { error: voiceError });
+  const tone = formatVoiceStatusTone(voice, { error: voiceError });
   const chip = byId("voice-card-status");
   if (chip) {
-    let cls = "chip-neutral";
-    if (label === "Listening") cls = "chip-ok";
-    else if (label === "Idle") cls = "chip-active";
-    else if (label === "Error") cls = "chip-error";
     chip.textContent = label;
-    chip.className = `chip ${cls}`;
+    chip.className = `chip ${voiceToneClass(tone)}`;
   }
+  setText(byId("voice-detail"), detail);
   setText(byId("voice-heard"), voiceEntryLine(voice?.lastAsk));
   setText(byId("voice-said"), voiceEntryLine(voice?.lastReply));
   const session =

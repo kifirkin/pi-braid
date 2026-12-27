@@ -110,7 +110,20 @@ test("reducer accepts a wrapped voice.state payload and helper labels cover ever
   for (const [voice, expected] of [
     [null, "Offline"],
     [{ running: false, listening: false }, "Offline"],
-    [{ running: true, listening: true }, "Listening"],
+    [{ running: true, listening: true }, "Listening locally"],
+    [
+      { running: true, listening: true, connection: "open" },
+      "Listening (cloud)",
+    ],
+    [
+      {
+        running: true,
+        listening: true,
+        listeningReason: "idle_sleep",
+        connection: "idle",
+      },
+      "Mic on, voice asleep",
+    ],
     [{ running: true, listening: false }, "Idle"],
     [
       { running: false, lastReply: { text: "Voice error: child exited" } },

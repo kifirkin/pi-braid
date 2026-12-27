@@ -15,14 +15,21 @@
         </div>
         <div class="status-cluster">
           <span
-            id="connection-pill"
-            class="chip chip-neutral"
+            id="run-status-pill"
+            class="chip chip-lead chip-neutral"
             aria-live="polite"
-            >Signing in...</span
+            >Idle</span
           >
-          <span id="run-status-pill" class="chip chip-neutral">Idle</span>
-          <span id="queue-pill" class="chip chip-neutral">Queue: 0</span>
-          <span id="voice-pill" class="chip chip-neutral">Voice off</span>
+          <div class="status-meta">
+            <span
+              id="connection-pill"
+              class="chip chip-neutral"
+              aria-live="polite"
+              >Signing in...</span
+            >
+            <span id="queue-pill" class="chip chip-neutral">Queue: 0</span>
+            <span id="voice-pill" class="chip chip-neutral">Voice off</span>
+          </div>
         </div>
       </header>
 
@@ -153,6 +160,7 @@
                   >Offline</span
                 >
               </div>
+              <p id="voice-detail" class="body-sm voice-detail muted"></p>
               <dl class="facts">
                 <dt>Heard</dt>
                 <dd id="voice-heard">-</dd>

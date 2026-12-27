@@ -836,7 +836,7 @@ test("run.settled carries the active run question into lastRun and voice helpers
   );
   assert.equal(
     formatVoiceStatusLabel({ running: true, listening: true }),
-    "Listening",
+    "Listening locally",
   );
   assert.equal(
     formatVoiceStatusLabel({ running: true, listening: false }),
@@ -892,8 +892,8 @@ test("Desk CSS stays inside the DESIGN.md color, type, weight, radius and spacin
     if (match) designColors.add(match[1].toUpperCase());
   }
   assert.ok(designColors.size > 0, "DESIGN.md carries color tokens");
-  assert.ok(designColors.has("#0D6E5E"));
-  assert.ok(designColors.has("#121917"));
+  assert.ok(designColors.has("#155BE0"));
+  assert.ok(designColors.has("#121213"));
 
   const cssHexes = [...css.matchAll(/#[0-9A-Fa-f]{6}\b/g)].map((match) =>
     match[0].toUpperCase(),
@@ -923,16 +923,18 @@ test("Desk CSS stays inside the DESIGN.md color, type, weight, radius and spacin
   );
   assert.ok(fontWeights.length > 0);
   for (const weight of new Set(fontWeights)) {
-    assert.ok([400, 600, 700].includes(weight), `font-weight ${weight}`);
+    assert.ok([400, 500, 600].includes(weight), `font-weight ${weight}`);
   }
 
-  const radii = [...css.matchAll(/border[a-z-]*radius:\s*([0-9.]+)px/g)].map(
+  const radiusVars = [...css.matchAll(/--radius-[a-z]+:\s*([0-9.]+)px/g)].map(
     (match) => Number(match[1]),
   );
-  assert.ok(radii.length > 0);
-  for (const radius of new Set(radii)) {
-    assert.ok([8, 12, 9999].includes(radius), `border-radius ${radius}px`);
+  assert.ok(radiusVars.length > 0);
+  for (const radius of new Set(radiusVars)) {
+    assert.ok([8, 16, 9999].includes(radius), `radius token ${radius}px`);
   }
+  const literalRadii = [...css.matchAll(/border[a-z-]*radius:\s*([0-9.]+)px/g)];
+  assert.equal(literalRadii.length, 0, "border radii use variables");
 
   const spacingDeclarations = [
     ...css.matchAll(
@@ -950,6 +952,13 @@ test("Desk CSS stays inside the DESIGN.md color, type, weight, radius and spacin
       );
     }
   }
+  const spacingVars = [...css.matchAll(/--space-[a-z]+:\s*([0-9.]+)px/g)].map(
+    (match) => Number(match[1]),
+  );
+  assert.ok(spacingVars.length > 0);
+  for (const px of new Set(spacingVars)) {
+    assert.ok(allowedSpacing.includes(px), `spacing token ${px}px`);
+  }
 
   const definedVars = new Set(
     [...css.matchAll(/^\s*(--[a-z0-9-]+)\s*:/gm)].map((match) => match[1]),
@@ -962,13 +971,19 @@ test("Desk CSS stays inside the DESIGN.md color, type, weight, radius and spacin
     assert.ok(definedVars.has(ref), `custom property ${ref} is defined`);
   }
 
-  assert.doesNotMatch(css, /box-shadow\s*:/);
+  const boxShadows = [...css.matchAll(/box-shadow:\s*([^;]+);/g)].map((match) =>
+    match[1].trim(),
+  );
+  assert.ok(boxShadows.length > 0);
+  for (const value of boxShadows) {
+    assert.equal(value, "var(--shadow-hairline)");
+  }
   assert.doesNotMatch(css, /gradient\s*\(/);
   assert.doesNotMatch(css, /backdrop-filter\s*:/);
   assert.match(css, /@media\s*\(prefers-color-scheme:\s*dark\)/);
   assert.match(css, /color-scheme:\s*light/);
   assert.match(css, /color-scheme:\s*dark/);
-  for (const darkHex of ["#121917", "#1A2421", "#5AD2B5", "#FF8A7E"]) {
+  for (const darkHex of ["#121213", "#1B1B1B", "#87BEFF", "#FF8A7E"]) {
     assert.match(
       css,
       new RegExp(darkHex, "i"),
