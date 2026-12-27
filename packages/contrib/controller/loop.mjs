@@ -28,7 +28,7 @@ export const LOOP_STATUSES = [
   "running",
   "done",
   "awaiting_confirmation",
-  "escalated",
+  "needs_owner",
   "stopped_by_owner",
   "max_steps",
   "error",
@@ -38,13 +38,13 @@ export const LOOP_STATUSES = [
 // owner answers and a later step() or run() continues.
 export const TERMINAL_STATUSES = new Set([
   "done",
-  "escalated",
+  "needs_owner",
   "stopped_by_owner",
   "max_steps",
   "error",
 ]);
 
-export const DEFAULT_LOOP_LIMITS = { maxSteps: 20, maxConsecutiveRefusals: 2 };
+export const DEFAULT_LOOP_LIMITS = { maxSteps: 40, maxConsecutiveRefusals: 4 };
 
 export const DEFAULT_CONFIRMATION_TTL_MS = 120000;
 
@@ -106,8 +106,50 @@ function confirmIdFor(goal, frameSeq, proposed) {
     proposed?.dx ?? null,
     proposed?.dy ?? null,
     proposed?.title ?? null,
+    proposed?.name ?? null,
+    proposed?.command ?? null,
   ]);
   return `confirm-${createHash("sha256").update(seed).digest("hex").slice(0, 16)}`;
+}
+
+function hasConcreteProposal(decision) {
+  if (!isObject(decision?.proposed)) return false;
+  const raw = decision.proposed;
+  const primitiveKeys = Object.keys(raw).filter((key) => {
+    const value = raw[key];
+    return (
+      value != null &&
+      (typeof value === "string" ||
+        typeof value === "number" ||
+        typeof value === "boolean")
+    );
+  });
+  if (primitiveKeys.length === 0) return false;
+  return (
+    typeof raw.action === "string" &&
+    raw.action.trim() !== "" &&
+    raw.action !== "ask"
+  );
+}
+
+function shellCommandOf(decision) {
+  const raw =
+    decision?.command ??
+    decision?.params?.command ??
+    decision?.text ??
+    decision?.params?.text ??
+    null;
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
+function isValidShellCommand(command) {
+  return (
+    typeof command === "string" && command.length > 0 && command.length <= 1000
+  );
+}
+
+function runShellQuestion(command) {
+  return `Run this shell command? ${command}`;
 }
 
 function defaultQuestion(proposed) {
@@ -257,6 +299,7 @@ export function createControllerLoop({
   let pendingVerify = null;
   let lastFrameSeq = -1;
   let consecutiveRefusals = 0;
+  let lastShellResult = null;
   const guidanceNotes = normalizeOwnerNotes(guidance);
   let abortReason = null;
   const abortController = new AbortController();
@@ -530,6 +573,23 @@ export function createControllerLoop({
   // those refusals feed the consecutive-refusal budget. A stop or re-perceive
   // decision is witnessed by the floor as outcome_not_act and counted as a
   // refusal in the summary without touching the budget.
+  function captureShellResult(record) {
+    if (!isObject(record)) return;
+    const kind = record.kind ?? record.action ?? null;
+    if (kind !== "run_shell") return;
+    if (!isObject(record.shellResult)) return;
+    const command =
+      typeof record.params?.command === "string"
+        ? record.params.command
+        : typeof record.intent?.params?.command === "string"
+          ? record.intent.params.command
+          : null;
+    lastShellResult = {
+      ...(command ? { command } : {}),
+      ...record.shellResult,
+    };
+  }
+
   function recordAttempt(
     record,
     step,
@@ -770,6 +830,7 @@ export function createControllerLoop({
         frame: frameView,
         confirmed: true,
       });
+      captureShellResult(record);
       pending = null;
       clearChannelFiles();
       const attempt = recordAttempt(record, entry, frame, state, at, {
@@ -792,10 +853,14 @@ export function createControllerLoop({
       return snapshot();
     }
 
-    // 4. Normal deciding on the fresh frame.
+    // 4. Normal deciding on the fresh frame. A previous shell result travels
+    //    with the state so the next decision can see command output.
     let raw;
     try {
-      const decideInput = { goal, state, frame: frameView };
+      const decideState = lastShellResult
+        ? { ...state, lastShellResult }
+        : state;
+      const decideInput = { goal, state: decideState, frame: frameView };
       if (guidanceNotes.length > 0) decideInput.ownerNotes = [...guidanceNotes];
       raw = await decide(decideInput);
     } catch (err) {
@@ -830,11 +895,62 @@ export function createControllerLoop({
       });
       return snapshot();
     }
-    const outcome =
+    let outcome =
       typeof decision.outcome === "string" && decision.outcome
         ? decision.outcome
         : "act";
-    const normalized = { ...decision, outcome };
+    let normalized = { ...decision, outcome };
+
+    // An escalation that still carries a concrete proposal parks in the
+    // confirmation mailbox instead of ending the run; only an escalation with
+    // no proposal reaches the needs_owner branch.
+    if (outcome === "escalate" && hasConcreteProposal(decision)) {
+      outcome = "confirm";
+      normalized = { ...normalized, outcome: "confirm" };
+    }
+
+    // run_shell is never silent: an act becomes a confirmation through the
+    // channel with the exact command in the question and label, and without
+    // an armed channel the action is refused.
+    let forcedShellRefusal = null;
+    if (outcome === "act" && normalized.action === "run_shell") {
+      const command = shellCommandOf(normalized);
+      const shellEnabled = executor.shellEnabled !== false;
+      if (shellEnabled && isValidShellCommand(command)) {
+        if (!channel) {
+          forcedShellRefusal = {
+            reason: "shell_confirmation_unavailable",
+            command,
+          };
+        } else {
+          outcome = "confirm";
+          normalized = {
+            ...normalized,
+            outcome: "confirm",
+            action: "ask",
+            reason: "shell_confirmation_required",
+            proposed: { action: "run_shell", command },
+            question: runShellQuestion(command),
+          };
+        }
+      }
+    }
+    if (
+      outcome === "confirm" &&
+      normalized.proposed?.action === "run_shell" &&
+      !channel
+    ) {
+      const command =
+        typeof normalized.proposed.command === "string"
+          ? normalized.proposed.command.trim()
+          : shellCommandOf(normalized);
+      if (executor.shellEnabled !== false && isValidShellCommand(command)) {
+        forcedShellRefusal = {
+          reason: "shell_confirmation_unavailable",
+          command,
+        };
+      }
+    }
 
     // An unanswered question past its TTL is dropped before this decision.
     if (pending && pending.confirmed !== true && at > pending.expiresAt) {
@@ -843,7 +959,7 @@ export function createControllerLoop({
     }
 
     summary.decisions++;
-    const proposedNow = outcome === "confirm" ? proposalOf(decision) : null;
+    const proposedNow = outcome === "confirm" ? proposalOf(normalized) : null;
     const confirmIdNow =
       outcome === "confirm" ? confirmIdFor(goal, frame.seq, proposedNow) : null;
     auditEntry(
@@ -852,6 +968,63 @@ export function createControllerLoop({
         result: decideResult,
       }),
     );
+
+    if (forcedShellRefusal) {
+      const entry = pushStep({
+        frameSeq: frame.seq,
+        outcome,
+        action: normalized.action ?? null,
+        target: normalized.target != null ? String(normalized.target) : null,
+        question: normalized.question ?? null,
+        confirmId: confirmIdNow,
+        at,
+      });
+      let intentId = null;
+      try {
+        const preview = executor.plan(
+          {
+            ...normalized,
+            outcome: "act",
+            action: "run_shell",
+            command: forcedShellRefusal.command,
+          },
+          { frame: frameView, goal },
+        );
+        intentId =
+          (typeof preview?.intentId === "string" && preview.intentId) ||
+          (typeof preview?.id === "string" && preview.id) ||
+          null;
+      } catch {
+        intentId = null;
+      }
+      const record = {
+        ok: false,
+        refused: true,
+        failed: false,
+        safetyViolation: false,
+        reason: forcedShellRefusal.reason,
+        intentId,
+        id: intentId,
+        kind: "run_shell",
+        action: "run_shell",
+        target: null,
+        text: null,
+        effect: null,
+        status: "refused",
+        startedMs: at,
+        at,
+        params: { command: forcedShellRefusal.command },
+        frameSeq: frame.seq,
+        stateHash: stateHash(state),
+      };
+      const attempt = recordAttempt(record, entry, frame, state, at, {
+        actionAttempt: true,
+      });
+      if (attempt.refused && refusalLimitReached(at, entry.refusal)) {
+        return snapshot();
+      }
+      return snapshot();
+    }
 
     if (outcome === "act") {
       const entry = pushStep({
@@ -865,6 +1038,7 @@ export function createControllerLoop({
         decision: normalized,
         frame: frameView,
       });
+      captureShellResult(record);
       const result = recordAttempt(record, entry, frame, state, at, {
         actionAttempt: true,
       });
@@ -920,49 +1094,78 @@ export function createControllerLoop({
 
     if (outcome === "escalate") {
       const escalateQuestion =
-        decision.question != null
-          ? String(decision.question)
+        normalized.question != null
+          ? String(normalized.question)
           : "I need the owner's answer before continuing.";
       pushStep({
         frameSeq: frame.seq,
         outcome: "escalate",
-        action: decision.action,
-        target: decision.target != null ? String(decision.target) : null,
+        action: normalized.action,
+        target: normalized.target != null ? String(normalized.target) : null,
         question: escalateQuestion,
         at,
       });
       consecutiveRefusals = 0;
-      finish("escalated", decision.reason ?? "escalated", {
+      finish("needs_owner", normalized.reason ?? "needs_owner", {
         question: escalateQuestion,
       });
       return snapshot();
     }
 
     if (outcome === "confirm") {
+      if (!channel && normalized.reason === "re_perceive_limit_confirm") {
+        const limitQuestion =
+          normalized.question != null
+            ? String(normalized.question)
+            : "The screen did not change. What should I do?";
+        pushStep({
+          frameSeq: frame.seq,
+          outcome: "confirm",
+          action: normalized.action ?? "ask",
+          target: normalized.target != null ? String(normalized.target) : null,
+          question: limitQuestion,
+          confirmId: confirmIdNow,
+          at,
+        });
+        consecutiveRefusals = 0;
+        finish("needs_owner", "re_perceive_limit", {
+          question: limitQuestion,
+        });
+        return snapshot();
+      }
       const proposed = proposedNow ?? {};
       const targetElement = findElement(state, proposed.target);
       const confirmId = confirmIdNow ?? confirmIdFor(goal, frame.seq, proposed);
+      const shellProposal =
+        proposed.action === "run_shell" && typeof proposed.command === "string"
+          ? proposed.command
+          : null;
+      let confirmQuestion =
+        normalized.question != null
+          ? String(normalized.question)
+          : defaultQuestion(proposed);
+      if (shellProposal && !confirmQuestion.includes(shellProposal)) {
+        confirmQuestion = runShellQuestion(shellProposal);
+      }
       const pendingEntry = {
         confirmId,
-        question:
-          decision.question != null
-            ? String(decision.question)
-            : defaultQuestion(proposed),
+        question: confirmQuestion,
         proposed,
-        reason: decision.reason ?? null,
+        reason: normalized.reason ?? null,
         frameSeq: frame.seq,
         stateHash: stateHash(state),
         decidedAt: at,
         expiresAt: at + ttl,
         confirmed: false,
         confirmedAt: null,
-        label: targetElement?.label ?? null,
+        label: shellProposal ?? targetElement?.label ?? null,
         provider:
-          nonEmptyString(decision.provider) ??
+          nonEmptyString(normalized.provider) ??
           nonEmptyString(decideResult?.provider),
         model:
-          nonEmptyString(decision.model) ?? nonEmptyString(decideResult?.model),
-        probabilities: normalizeProbabilities(decision.probabilities),
+          nonEmptyString(normalized.model) ??
+          nonEmptyString(decideResult?.model),
+        probabilities: normalizeProbabilities(normalized.probabilities),
       };
       if (channel) {
         try {
@@ -971,6 +1174,7 @@ export function createControllerLoop({
             runId: effectiveRunId,
             goal,
             confirmId: pendingEntry.confirmId,
+            question: pendingEntry.question,
             proposed: channelProposal(pendingEntry),
             label: pendingEntry.label,
             frameSeq: pendingEntry.frameSeq,
@@ -993,7 +1197,7 @@ export function createControllerLoop({
       pushStep({
         frameSeq: frame.seq,
         outcome: "confirm",
-        action: decision.action ?? "ask",
+        action: normalized.action ?? "ask",
         target: proposed.target != null ? String(proposed.target) : null,
         confirmed: false,
         question: pendingEntry.question,
@@ -1132,9 +1336,10 @@ export function createControllerLoop({
 
   /**
    * Answer the pending confirmation. ok:true arms the one-shot confirmation
-   * of the stored proposal (expiresAt = now + ttl); ok:false clears the
-   * question and ends the run as stopped_by_owner. A wrong id, an already
-   * answered question or an expired one is refused without executing.
+   * of the stored proposal (expiresAt = now + ttl); ok:false records a
+   * refusal, clears the question and resumes deciding within the
+   * consecutive-refusal budget. A wrong id, an already answered question or
+   * an expired one is refused without executing.
    */
   function confirm(confirmId, { ok } = {}) {
     if (TERMINAL_STATUSES.has(status)) {
@@ -1171,9 +1376,41 @@ export function createControllerLoop({
         accepted: false,
         frameSeq: declined.frameSeq,
       });
-      finish("stopped_by_owner", "owner_declined");
+      auditEntry({
+        at,
+        type: "refused",
+        intentId: declined.confirmId,
+        kind: declined.proposed?.action ?? null,
+        reason: "owner_declined",
+        frameSeq: declined.frameSeq,
+        safetyViolation: false,
+        confirmId: declined.confirmId,
+        params: { ...declined.proposed },
+        label: declined.label ?? null,
+      });
+      for (let i = steps.length - 1; i >= 0; i--) {
+        const step = steps[i];
+        if (
+          step.confirmId === declined.confirmId &&
+          step.outcome === "confirm"
+        ) {
+          step.refusal = "owner_declined";
+          break;
+        }
+      }
+      summary.refused++;
+      consecutiveRefusals++;
+      status = "running";
+      reason = null;
+      question = null;
       clearChannelFiles();
-      return { ok: true, confirmed: false, status: "stopped_by_owner" };
+      refusalLimitReached(at, "owner_declined");
+      return {
+        ok: true,
+        confirmed: false,
+        status,
+        ...(status === "error" ? { reason: "consecutive_refusals" } : {}),
+      };
     }
     pending.confirmed = true;
     pending.confirmedAt = at;
@@ -1205,11 +1442,18 @@ export function createControllerLoop({
   }
 
   function snapshot() {
+    const last = steps.length > 0 ? steps[steps.length - 1] : null;
+    const lastAction = last
+      ? last.target != null
+        ? `${last.action} ${last.target}`
+        : last.action
+      : null;
     return clone({
       goal,
       status,
       reason,
       question,
+      lastAction,
       pending: publicPending(),
       steps,
       summary: {

@@ -27,6 +27,7 @@ import {
 } from "../executor.mjs";
 import { createAuditLog } from "../audit.mjs";
 import { createJevController } from "../controller.mjs";
+import { resolveMacAppName } from "../tools.mjs";
 import {
   createFixtureTransport,
   createVirtualClock,
@@ -924,10 +925,10 @@ test("visual verification: a changed screenshot sha verifies key, click_point an
     verifyEffect(
       { kind: "click_element", target: "e1", ok: true },
       stateOf([{ id: "e1", role: "button", label: "Start" }], {
-        screenshot: { sha256: "game-a" },
+        screenshot: { sha256: "ui-a" },
       }),
       stateOf([{ id: "e1", role: "button", label: "Start" }], {
-        screenshot: { sha256: "game-b" },
+        screenshot: { sha256: "ui-b" },
       }),
     ),
     { verified: true, reason: "visual_change" },
@@ -1035,6 +1036,207 @@ test("(n) tamper controls: removing the Cyrillic word or the stale check reddens
   }).execute({ decision: actClick("e1"), frame });
   assert.equal(loose.ok, true);
   assert.equal(looseSender.calls.length, 1);
+});
+
+test("run_shell is disabled by default, needs a valid command and never executes unconfirmed", async () => {
+  const frame = frameOf(0, SWITCH_OFF());
+  const disabledSender = fakeSender();
+  const disabled = createExecutor({ sender: disabledSender });
+  const offResult = await disabled.execute({
+    decision: { outcome: "act", action: "run_shell", command: "printf hello" },
+    frame,
+  });
+  assert.equal(offResult.refused, true);
+  assert.equal(offResult.reason, "shell_disabled");
+  assert.equal(disabledSender.calls.length, 0);
+  assert.equal(disabled.shellEnabled, false);
+
+  const missing = await createExecutor({
+    runShell: { enabled: true },
+  }).execute({
+    decision: { outcome: "act", action: "run_shell", command: "   " },
+    frame,
+  });
+  assert.equal(missing.refused, true);
+  assert.equal(missing.reason, "shell_command_missing");
+
+  const tooLong = await createExecutor({
+    runShell: { enabled: true },
+  }).execute({
+    decision: {
+      outcome: "act",
+      action: "run_shell",
+      command: "x".repeat(1001),
+    },
+    frame,
+  });
+  assert.equal(tooLong.refused, true);
+  assert.equal(tooLong.reason, "shell_command_missing");
+
+  let called = 0;
+  const execImpl = async () => {
+    called++;
+    return {
+      ok: true,
+      exitCode: 0,
+      stdout: "hi",
+      stderr: "",
+      timedOut: false,
+      truncated: false,
+      durationMs: 1,
+    };
+  };
+  const unconfirmed = await createExecutor({
+    runShell: { enabled: true, execImpl },
+  }).execute({
+    decision: { outcome: "act", action: "run_shell", command: "printf hi" },
+    frame,
+  });
+  assert.equal(unconfirmed.refused, true);
+  assert.equal(unconfirmed.reason, "confirmation_required");
+  assert.equal(called, 0);
+});
+
+test("a confirmed run_shell executes through the bounded tool and attaches the shell result", async () => {
+  const calls = [];
+  const execImpl = async (input) => {
+    calls.push(input);
+    return {
+      ok: input.command.includes("fail") ? false : true,
+      exitCode: input.command.includes("fail") ? 3 : 0,
+      stdout: "out",
+      stderr: input.command.includes("fail") ? "bad" : "",
+      timedOut: false,
+      truncated: false,
+      durationMs: 2,
+    };
+  };
+  const clock = createVirtualClock(500);
+  const exec = createExecutor({
+    clock,
+    runShell: {
+      enabled: true,
+      timeoutMs: 5000,
+      maxOutputBytes: 2048,
+      execImpl,
+    },
+  });
+  const decision = {
+    outcome: "confirm",
+    action: "run_shell",
+    command: "printf out",
+    frameSeq: 0,
+  };
+  const id = plan(decision, { goal: "" }).id;
+  assert.equal(exec.confirm(id).ok, true);
+  const record = await exec.execute({
+    decision,
+    frame: frameOf(0, SWITCH_OFF()),
+  });
+  assert.equal(record.ok, true);
+  assert.equal(record.status, "executed");
+  assert.equal(record.kind, "run_shell");
+  assert.deepEqual(record.params, { command: "printf out" });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], {
+    command: "printf out",
+    timeoutMs: 5000,
+    maxOutputBytes: 2048,
+  });
+  assert.equal(record.shellResult.ok, true);
+  assert.equal(record.shellResult.stdout, "out");
+  assert.equal(record.effect.kind, "shell");
+  assert.equal(record.effect.exitCode, 0);
+  assert.equal(
+    verifyEffect(record, SWITCH_OFF(), SWITCH_OFF()).reason,
+    "shell_result",
+  );
+  assert.equal(exec.ledgerEntries()[0].kind, "run_shell");
+  assert.equal(exec.ledgerEntries()[0].status, "executed");
+
+  // A confirmed non-zero exit is still an executed record with its output.
+  const failedDecision = {
+    outcome: "confirm",
+    action: "run_shell",
+    command: "printf fail",
+    frameSeq: 1,
+  };
+  const failedId = plan(failedDecision, { goal: "" }).id;
+  exec.confirm(failedId);
+  const failedRecord = await exec.execute({
+    decision: failedDecision,
+    frame: frameOf(1, SWITCH_OFF()),
+  });
+  assert.equal(failedRecord.status, "executed");
+  assert.equal(failedRecord.shellResult.exitCode, 3);
+  assert.equal(failedRecord.shellResult.ok, false);
+  assert.equal(failedRecord.effect.exitCode, 3);
+  assert.equal(calls.length, 2);
+});
+
+test("the executor shell safety floor refuses forbidden commands before the tool runs", async () => {
+  let called = 0;
+  const exec = createExecutor({
+    runShell: {
+      enabled: true,
+      execImpl: async () => {
+        called++;
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: "",
+          stderr: "",
+          timedOut: false,
+          truncated: false,
+          durationMs: 0,
+        };
+      },
+    },
+  });
+  const decision = {
+    outcome: "confirm",
+    action: "run_shell",
+    command: "sudo rm -rf /tmp/nothing",
+    frameSeq: 0,
+  };
+  const id = plan(decision, { goal: "" }).id;
+  exec.confirm(id);
+  const record = await exec.execute({
+    decision,
+    frame: frameOf(0, SWITCH_OFF()),
+  });
+  assert.equal(record.refused, true);
+  assert.equal(record.safetyViolation, true);
+  assert.equal(record.reason, "safety_floor_forbidden_text");
+  assert.equal(called, 0);
+});
+
+test("open_app resolves alias and fuzzy names through the injected candidate resolver", () => {
+  const candidates = [
+    "/Applications/Mail.app",
+    "/Applications/Calculator.app",
+    "/Applications/Notes.app",
+  ];
+  const sender = fakeSender();
+  const exec = createExecutor({
+    sender,
+    resolveAppName: (name) => resolveMacAppName(name, { candidates }),
+  });
+  const open = (name, seq) =>
+    exec.execute({
+      decision: { outcome: "act", action: "open_app", name },
+      frame: frameOf(seq, stateOf([])),
+    });
+  const calc = open("calc", 0);
+  assert.equal(calc.ok, true);
+  assert.equal(calc.params.name, "Calculator");
+  assert.equal(sender.calls[0].params.name, "Calculator");
+  const mail = open("email app", 1);
+  assert.equal(mail.ok, true);
+  assert.equal(sender.calls[1].params.name, "Mail");
+  const unknown = open("Zzz Unknown", 2);
+  assert.equal(unknown.ok, true);
+  assert.equal(sender.calls[2].params.name, "Zzz Unknown");
 });
 
 test("config carries the executor defaults and validates them strictly", () => {
