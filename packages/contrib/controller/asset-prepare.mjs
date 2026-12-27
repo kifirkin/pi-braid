@@ -26,7 +26,15 @@ function readableBytes(filePath) {
   }
 }
 
-function defaultConvert(sourcePath, destPath) {
+function defaultConvert(sourcePath, destPath, settings = {}) {
+  const maxDimension =
+    Number.isFinite(settings.maxDimension) && settings.maxDimension > 0
+      ? Math.floor(settings.maxDimension)
+      : 1600;
+  const quality =
+    Number.isFinite(settings.quality) && settings.quality >= 1
+      ? Math.floor(settings.quality)
+      : 72;
   // sips is an argv array, never a shell string; a non-zero status or a
   // missing output means conversion failed.
   const result = spawnSync(
@@ -37,9 +45,9 @@ function defaultConvert(sourcePath, destPath) {
       "jpeg",
       "-s",
       "formatOptions",
-      "72",
+      String(quality),
       "-Z",
-      "1600",
+      String(maxDimension),
       sourcePath,
       "--out",
       destPath,
@@ -51,6 +59,13 @@ function defaultConvert(sourcePath, destPath) {
   }
   return destPath;
 }
+
+// A second JPEG pass for noisy high-resolution screens whose first conversion
+// stayed over the byte guard; smaller and lower quality, never unbounded.
+const JPEG_FALLBACK_SETTINGS = Object.freeze({
+  maxDimension: 1280,
+  quality: 60,
+});
 
 function normalizedRef(image, baseDir) {
   if (typeof image === "string") {
@@ -119,35 +134,46 @@ export function prepareDecisionImage(image, options = {}) {
         ? options.cacheDir
         : join(tmpdir(), CONVERT_CACHE_DIR);
     mkdirSync(cacheDir, { recursive: true });
-    const destPath = join(cacheDir, `${sourceSha}.jpg`);
     const convert =
       typeof options.convert === "function" ? options.convert : defaultConvert;
-    let convertedPath;
-    try {
-      convertedPath = convert(entry.sourcePath, destPath);
-    } catch {
-      return empty;
-    }
-    const outputPath =
-      typeof convertedPath === "string" && convertedPath.trim()
-        ? convertedPath
-        : destPath;
-    const convertedBytes = readableBytes(
-      isAbsolute(outputPath) ? outputPath : resolve(baseDir, outputPath),
-    );
-    if (!convertedBytes) return empty;
-    const convertedRef = {
-      path: outputPath,
-      sha256: sha256OfBytes(convertedBytes),
-    };
-    try {
-      const built = assetBuilder(convertedRef, { name, baseDir });
-      if (built && built.assets) {
-        return { image: convertedRef, assets: built.assets };
+    const tryConverted = (destPath, settings) => {
+      let convertedPath;
+      try {
+        convertedPath = settings
+          ? convert(entry.sourcePath, destPath, settings)
+          : convert(entry.sourcePath, destPath);
+      } catch {
+        return null;
       }
-    } catch {
-      return empty;
-    }
+      const outputPath =
+        typeof convertedPath === "string" && convertedPath.trim()
+          ? convertedPath
+          : destPath;
+      const convertedBytes = readableBytes(
+        isAbsolute(outputPath) ? outputPath : resolve(baseDir, outputPath),
+      );
+      if (!convertedBytes) return null;
+      const convertedRef = {
+        path: outputPath,
+        sha256: sha256OfBytes(convertedBytes),
+      };
+      try {
+        const built = assetBuilder(convertedRef, { name, baseDir });
+        if (built && built.assets) {
+          return { image: convertedRef, assets: built.assets };
+        }
+      } catch {
+        return null;
+      }
+      return null;
+    };
+    const first = tryConverted(join(cacheDir, `${sourceSha}.jpg`));
+    if (first) return first;
+    const second = tryConverted(
+      join(cacheDir, `${sourceSha}-sm.jpg`),
+      JPEG_FALLBACK_SETTINGS,
+    );
+    if (second) return second;
     return empty;
   } catch {
     return empty;

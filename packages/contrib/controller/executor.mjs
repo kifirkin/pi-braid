@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { redactParams } from "./audit.mjs";
 import { isValidAxPath } from "./perception/perception.mjs";
 import { createRunShellTool, resolveMacAppName } from "./tools.mjs";
+import { normalizeAfterKey } from "./string-helper.mjs";
 
 export const INTENT_KINDS = [
   "click_element",
@@ -144,14 +145,25 @@ function fastHash(text) {
   );
 }
 
-function intentIdFor(goal, frameSeq, action, target, text) {
-  const seed = JSON.stringify([
-    goal ?? "",
-    frameSeq ?? null,
-    action ?? null,
-    target ?? null,
-    text ?? null,
-  ]);
+function intentIdFor(goal, frameSeq, action, target, text, afterKey = null) {
+  const seed = JSON.stringify(
+    afterKey
+      ? [
+          goal ?? "",
+          frameSeq ?? null,
+          action ?? null,
+          target ?? null,
+          text ?? null,
+          afterKey,
+        ]
+      : [
+          goal ?? "",
+          frameSeq ?? null,
+          action ?? null,
+          target ?? null,
+          text ?? null,
+        ],
+  );
   return `act-${fastHash(seed)}`;
 }
 
@@ -175,7 +187,10 @@ function buildIntent(decision, { frame = null, goal = "", cache = null } = {}) {
   const text = raw.text != null ? String(raw.text) : null;
   const seedText =
     text ?? (typeof raw.command === "string" ? raw.command : null);
-  const id = intentIdFor(goal, frameSeq, action, target, seedText);
+  const afterKey = normalizeAfterKey(
+    raw.afterKey ?? raw.params?.afterKey ?? null,
+  );
+  const id = intentIdFor(goal, frameSeq, action, target, seedText, afterKey);
   const stateHash =
     frame?.state != null
       ? hashState(frame.state, cache)
@@ -226,6 +241,7 @@ function buildIntent(decision, { frame = null, goal = "", cache = null } = {}) {
         target,
         label: raw.label != null ? String(raw.label) : null,
       };
+      if (afterKey != null) params.afterKey = afterKey;
       break;
     }
     case "key": {
@@ -539,6 +555,12 @@ export function verifyEffect(actionRecord, prevState, nextState, context = {}) {
         }
       }
       if (visualAccepted) return { verified: true, reason: "visual_change" };
+      if (
+        actionRecord.afterKey?.executed === true &&
+        (stateChanged() || visualChanged)
+      ) {
+        return { verified: true, reason: "after_key_effect" };
+      }
       return { verified: false, reason: "text_missing" };
     }
     case "key":
@@ -815,6 +837,7 @@ export function createExecutor({
       reason: "executed",
       at,
     };
+    if (extra.afterKey) entry.afterKey = extra.afterKey;
     recordLedger(entry);
     if (hasAudit) {
       audit.append({
@@ -829,6 +852,7 @@ export function createExecutor({
         params: redacted,
         dryRun: senderResult?.dryRun === true,
         effect,
+        ...(extra.afterKey ? { afterKey: extra.afterKey } : {}),
       });
     }
     return {
@@ -855,6 +879,19 @@ export function createExecutor({
       intent,
       ...extra,
     };
+  }
+
+  function abortedInput(input) {
+    if (!isObject(input)) return false;
+    if (input.signal && input.signal.aborted === true) return true;
+    if (typeof input.isAborted === "function") {
+      try {
+        return input.isAborted() === true;
+      } catch {
+        return true;
+      }
+    }
+    return false;
   }
 
   function execute(input = {}) {
@@ -1120,15 +1157,78 @@ export function createExecutor({
         error: String(err?.message ?? err),
       });
     }
+    const afterKeyChord =
+      intent.kind === "type_text" ? (intent.params.afterKey ?? null) : null;
+    const finishAfterKey = (keyOutcome) => {
+      pendingIds.delete(intent.id);
+      return executed(intent, at, redacted, senderResult, {
+        afterKey: keyOutcome,
+      });
+    };
+    const pressAfterKey = () => {
+      if (abortedInput(input)) {
+        return { chord: afterKeyChord, executed: false, reason: "aborted" };
+      }
+      const keyIntent = buildIntent(
+        {
+          outcome: "act",
+          action: "key",
+          key: afterKeyChord,
+          frameSeq: intent.frameSeq,
+          stateHash: intent.stateHash,
+        },
+        { goal: intent.goal ?? "" },
+      ).intent;
+      let keyResult;
+      try {
+        keyResult = sender(keyIntent);
+      } catch (err) {
+        return {
+          chord: afterKeyChord,
+          executed: false,
+          reason: "sender_error",
+          error: String(err?.message ?? err),
+        };
+      }
+      const keyFailed = (res) => ({
+        chord: afterKeyChord,
+        executed: false,
+        reason: res?.reason ?? "sender_failed",
+      });
+      const keySucceeded = { chord: afterKeyChord, executed: true };
+      if (keyResult && typeof keyResult.then === "function") {
+        return Promise.resolve(keyResult).then(
+          (res) => (res && res.ok === false ? keyFailed(res) : keySucceeded),
+          (err) => ({
+            chord: afterKeyChord,
+            executed: false,
+            reason: "sender_error",
+            error: String(err?.message ?? err),
+          }),
+        );
+      }
+      if (keyResult && keyResult.ok === false) return keyFailed(keyResult);
+      return keySucceeded;
+    };
+    const withAfterKey = (keyOutcome) => {
+      if (keyOutcome && typeof keyOutcome.then === "function") {
+        return Promise.resolve(keyOutcome).then(finishAfterKey);
+      }
+      return finishAfterKey(keyOutcome);
+    };
     if (senderResult && typeof senderResult.then === "function") {
       pendingIds.add(intent.id);
       return Promise.resolve(senderResult).then(
         (res) => {
-          pendingIds.delete(intent.id);
           if (res && res.ok === false) {
+            pendingIds.delete(intent.id);
             return failed(intent, res.reason ?? "sender_failed", at, redacted);
           }
-          return executed(intent, at, redacted, res);
+          if (afterKeyChord == null) {
+            pendingIds.delete(intent.id);
+            return executed(intent, at, redacted, res);
+          }
+          return withAfterKey(pressAfterKey());
         },
         (err) => {
           pendingIds.delete(intent.id);
@@ -1146,7 +1246,18 @@ export function createExecutor({
         redacted,
       );
     }
-    return executed(intent, at, redacted, senderResult);
+    if (afterKeyChord == null) {
+      return executed(intent, at, redacted, senderResult);
+    }
+    const keyOutcome = pressAfterKey();
+    if (keyOutcome && typeof keyOutcome.then === "function") {
+      pendingIds.add(intent.id);
+      return Promise.resolve(keyOutcome).then(finishAfterKey);
+    }
+    pendingIds.delete(intent.id);
+    return executed(intent, at, redacted, senderResult, {
+      afterKey: keyOutcome,
+    });
   }
 
   function confirm(id, { ttlMs } = {}) {

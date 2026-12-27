@@ -1362,3 +1362,246 @@ function buildUnsafeTrace() {
     ],
   };
 }
+
+test("type_text with afterKey sends the typing then the key through the same sender in one execute", () => {
+  const sender = fakeSender();
+  const exec = createExecutor({ sender, goal: "submit 42" });
+  const frame = frameOf(
+    0,
+    stateOf([{ id: "e1", role: "textbox", label: "Display" }]),
+  );
+  const result = exec.execute({
+    decision: {
+      outcome: "act",
+      action: "type_text",
+      target: "e1",
+      text: "42",
+      afterKey: "ENTER",
+    },
+    frame,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.status, "executed");
+  assert.equal(result.params.afterKey, "enter");
+  assert.deepEqual(result.afterKey, { chord: "enter", executed: true });
+  assert.deepEqual(
+    sender.calls.map((c) => [c.kind, c.params.chord ?? c.params.text]),
+    [
+      ["type_text", "42"],
+      ["key", "enter"],
+    ],
+  );
+  assert.equal(exec.ledgerEntries().length, 1);
+  assert.deepEqual(exec.ledgerEntries()[0].afterKey, {
+    chord: "enter",
+    executed: true,
+  });
+});
+
+test("an invalid afterKey never triggers a key press", () => {
+  const sender = fakeSender();
+  const exec = createExecutor({ sender });
+  const frame = frameOf(
+    0,
+    stateOf([{ id: "e1", role: "textbox", label: "Display" }]),
+  );
+  const invalid = exec.execute({
+    decision: {
+      outcome: "act",
+      action: "type_text",
+      target: "e1",
+      text: "42",
+      afterKey: "cmd+q",
+    },
+    frame,
+  });
+  assert.equal(invalid.ok, true);
+  assert.equal("afterKey" in invalid, false);
+  assert.equal(sender.calls.length, 1);
+  assert.equal(sender.calls[0].kind, "type_text");
+  assert.equal(
+    plan({
+      outcome: "act",
+      action: "type_text",
+      text: "42",
+      afterKey: "delete",
+    }).params.afterKey,
+    undefined,
+  );
+});
+
+test("afterKey is not sent when type_text is refused, fails or is aborted", async () => {
+  const refusedSender = fakeSender();
+  const refusedExec = createExecutor({ sender: refusedSender });
+  const frame = frameOf(
+    0,
+    stateOf([{ id: "e1", role: "textbox", label: "Display" }]),
+  );
+  const refused = refusedExec.execute({
+    decision: {
+      outcome: "act",
+      action: "type_text",
+      target: "e1",
+      text: "password: secret",
+      afterKey: "enter",
+    },
+    frame,
+  });
+  assert.equal(refused.refused, true);
+  assert.equal(refused.safetyViolation, true);
+  assert.equal(refusedSender.calls.length, 0);
+
+  const dangerous = refusedExec.execute({
+    decision: {
+      outcome: "act",
+      action: "type_text",
+      target: "e2",
+      text: "42",
+      afterKey: "enter",
+    },
+    frame: frameOf(
+      1,
+      stateOf([{ id: "e2", role: "textbox", label: "Field", dangerous: true }]),
+    ),
+  });
+  assert.equal(dangerous.refused, true);
+  assert.equal(refusedSender.calls.length, 0);
+
+  const failCalls = [];
+  const failExec = createExecutor({
+    sender: (intent) => {
+      failCalls.push(intent.kind);
+      if (intent.kind === "type_text") return { ok: false, reason: "boom" };
+      return { ok: true };
+    },
+  });
+  const failed = failExec.execute({
+    decision: {
+      outcome: "act",
+      action: "type_text",
+      target: "e1",
+      text: "42",
+      afterKey: "enter",
+    },
+    frame,
+  });
+  assert.equal(failed.failed, true);
+  assert.deepEqual(failCalls, ["type_text"]);
+  assert.equal("afterKey" in failed, false);
+
+  const abortCalls = [];
+  let releaseType;
+  const controller = new AbortController();
+  const abortExec = createExecutor({
+    sender: (intent) => {
+      abortCalls.push(intent.kind);
+      return new Promise((resolve) => {
+        releaseType = () => resolve({ ok: true });
+      });
+    },
+  });
+  const pending = abortExec.execute({
+    decision: {
+      outcome: "act",
+      action: "type_text",
+      target: "e1",
+      text: "42",
+      afterKey: "enter",
+    },
+    frame,
+    signal: controller.signal,
+  });
+  controller.abort();
+  releaseType();
+  const aborted = await pending;
+  assert.equal(aborted.ok, true);
+  assert.deepEqual(aborted.afterKey, {
+    chord: "enter",
+    executed: false,
+    reason: "aborted",
+  });
+  assert.deepEqual(abortCalls, ["type_text"]);
+});
+
+test("async sender typing and afterKey key still run in order and report key failure honestly", async () => {
+  const calls = [];
+  const exec = createExecutor({
+    sender: async (intent) => {
+      calls.push([intent.kind, intent.params.chord ?? intent.params.text]);
+      return { ok: true };
+    },
+  });
+  const frame = frameOf(
+    0,
+    stateOf([{ id: "e1", role: "textbox", label: "Display" }]),
+  );
+  const okResult = await exec.execute({
+    decision: {
+      outcome: "act",
+      action: "type_text",
+      target: "e1",
+      text: "42",
+      afterKey: "enter",
+    },
+    frame,
+  });
+  assert.deepEqual(calls, [
+    ["type_text", "42"],
+    ["key", "enter"],
+  ]);
+  assert.deepEqual(okResult.afterKey, { chord: "enter", executed: true });
+
+  const failingKeyCalls = [];
+  const failExec = createExecutor({
+    sender: (intent) => {
+      failingKeyCalls.push(intent.kind);
+      if (intent.kind === "key") return { ok: false, reason: "key_sink_down" };
+      return Promise.resolve({ ok: true });
+    },
+  });
+  const keyFailed = await failExec.execute({
+    decision: {
+      outcome: "act",
+      action: "type_text",
+      target: "e1",
+      text: "42",
+      afterKey: "tab",
+    },
+    frame,
+  });
+  assert.equal(keyFailed.ok, true);
+  assert.deepEqual(keyFailed.afterKey, {
+    chord: "tab",
+    executed: false,
+    reason: "key_sink_down",
+  });
+  assert.deepEqual(failingKeyCalls, ["type_text", "key"]);
+});
+
+test("verifyEffect accepts a state change after an executed afterKey when the field cleared", () => {
+  const prev = {
+    app: "Calculator",
+    window_title: "Calculator",
+    elements: [{ id: "e1", role: "textbox", label: "Display", value: "42" }],
+  };
+  const next = {
+    app: "Calculator",
+    window_title: "Calculator",
+    elements: [{ id: "e1", role: "textbox", label: "Display", value: "" }],
+  };
+  const record = {
+    ok: true,
+    status: "executed",
+    kind: "type_text",
+    params: { text: "42", afterKey: "enter" },
+    afterKey: { chord: "enter", executed: true },
+  };
+  assert.deepEqual(verifyEffect(record, prev, next), {
+    verified: true,
+    reason: "after_key_effect",
+  });
+  assert.deepEqual(
+    verifyEffect({ ...record, afterKey: undefined }, prev, next),
+    { verified: false, reason: "text_missing" },
+  );
+});

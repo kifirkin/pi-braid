@@ -17,6 +17,16 @@ export const STRING_HELPER_DEFAULTS = Object.freeze({
 const MAX_INLINE_LINES = 12;
 const MAX_OBSERVATION_CHARS = 4000;
 
+// The only keys a typed step may press after typing; anything else is dropped
+// before it can become an action intent.
+export const TYPED_AFTER_KEYS = Object.freeze(["enter", "tab", "escape"]);
+
+export function normalizeAfterKey(value) {
+  if (typeof value !== "string") return null;
+  const key = value.trim().toLowerCase();
+  return TYPED_AFTER_KEYS.includes(key) ? key : null;
+}
+
 function parseObjectText(text) {
   try {
     const value = JSON.parse(text);
@@ -335,8 +345,10 @@ export function createStringHelper(options = {}) {
         const parsed = extractJsonObject(content);
         if (!parsed) continue;
         const value = extract(parsed);
-        if (typeof value === "string" && value.trim() !== "") {
-          return value.trim();
+        if (typeof value === "string") {
+          if (value.trim() !== "") return value.trim();
+        } else if (value != null) {
+          return value;
         }
       } catch {
         // Try the fallback model, then give up with null.
@@ -345,19 +357,40 @@ export function createStringHelper(options = {}) {
     return null;
   }
 
-  async function typedText(context = {}) {
+  function typedRequestLines(context) {
     const lines = contextLines(context);
     lines.push(
-      'Produce the exact literal string to type into the focused app or field to advance the goal. Reply with one compact JSON object {"text": "<exact string>"} and nothing else.',
+      'Produce the exact literal string to type into the focused app or field to advance the goal. Reply with one compact JSON object {"text": "<exact string>", "after_key": "<key or null>"} and nothing else. Set "after_key" to "enter" only when submitting or applying the typed string is clearly part of the current step, for example a command line in a terminal prompt, a search box, or a calculator expression the goal asks to enter or evaluate. Use "tab" when the next step is the next field of a multi-field form and "escape" to dismiss a completion or picker. Otherwise use null. Allowed values are "enter", "tab", "escape", or null. Never invent enter on a multi-field form that needs tab.',
     );
+    return lines;
+  }
+
+  const TYPED_SYSTEM =
+    'You write one exact string to type into a desktop application. Reply with a single compact JSON object of the form {"text": "...", "after_key": "enter"|"tab"|"escape"|null} and no markdown fences or prose. The text is the literal to type, not an explanation; do not wrap it in quotes. Choose after_key "enter" only when submitting or applying the text is clearly part of this step, "tab" to move to the next field of a multi-field form, "escape" to dismiss a completion or picker, otherwise null. Never invent enter on a multi-field form. If no sensible literal exists reply {"text": ""}.';
+
+  function extractTypedText(obj) {
+    if (typeof obj.text === "string") return obj.text;
+    if (typeof obj.value === "string") return obj.value;
+    return null;
+  }
+
+  async function typedText(context = {}) {
     return generate({
-      system:
-        'You write one exact string to type into a desktop application. Reply with a single compact JSON object of the form {"text": "..."} and no markdown fences or prose. The text is the literal to type, not an explanation. If no sensible literal exists reply {"text": ""}.',
-      user: lines.join("\n"),
+      system: TYPED_SYSTEM,
+      user: typedRequestLines(context).join("\n"),
+      extract: extractTypedText,
+    });
+  }
+
+  async function typedInput(context = {}) {
+    return generate({
+      system: TYPED_SYSTEM,
+      user: typedRequestLines(context).join("\n"),
       extract: (obj) => {
-        if (typeof obj.text === "string") return obj.text;
-        if (typeof obj.value === "string") return obj.value;
-        return null;
+        const raw = extractTypedText(obj);
+        const text = typeof raw === "string" ? raw.trim() : "";
+        if (!text) return null;
+        return { text, afterKey: normalizeAfterKey(obj.after_key) };
       },
     });
   }
@@ -425,5 +458,5 @@ export function createStringHelper(options = {}) {
     });
   }
 
-  return { typedText, shellCommand, question, summarize };
+  return { typedText, typedInput, shellCommand, question, summarize };
 }
