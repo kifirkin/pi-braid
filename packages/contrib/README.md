@@ -71,6 +71,39 @@ registered. Settings are read at extension load: restart the agent after changin
 - No skills. The skill catalog ships with `pi-braid`; the on-demand set is the `pi-braid-skills`
   package.
 
+## Release 0.14.0 notes
+
+Controller consolidation into one general desktop controller:
+
+- Game special-casing removed from the controller and CLI. `games.mjs`, the
+  game-only thresholds and prompt builders, game CLI flags and commands and
+  game-specific voice and test paths are deleted. Every desktop goal uses the
+  general `createJevController`, loop, executor and capture pipeline, keeping
+  window-scoped capture, key hold durations and screen-lock input refusal.
+- Calibrated decision thresholds in `DEFAULT_THRESHOLDS` (minimum action
+  probability 0.25, escalation safety 0.55, confirmation floor 0.35,
+  re-perception limit 5) and loop limits (`maxSteps` 40, consecutive refusals
+  4). Uncertain steps with a concrete proposal now raise confirmations
+  instead of ending runs silently; runs with no proposal that need a human
+  finish with status `needs_owner` and a `question`.
+- One shared confirmation mailbox. Deny records a refusal and lets the loop
+  continue within the refusal budget rather than killing the run. Voice, text
+  chat and both Desk surfaces read and answer the same pending confirmation
+  file, and pending records carry the confirmation question.
+- General tools in `tools.mjs`: `resolveMacAppName` resolves app names to
+  installed macOS applications, and `createRunShellTool` runs bounded shell
+  commands behind an always-on confirmation gate (`run_shell`) that refuses
+  to execute without a confirmation channel or without explicit Allow, and
+  feeds bounded results into the next perception state.
+- Grounded chat and routing. `createChatDecider` produces structured actions
+  executed through the run supervisor, desktop imperatives route to real goal
+  runs, and chat status answers include the last settled run (`lastRun`)
+  with its status, reason, steps and question.
+- Daemon-owned voice and Desk Voice card. The daemon starts and stops voice
+  lazily via HTTP endpoints, refuses to open a second microphone when another
+  voice client owns it, and routes spoken goals through the shared run
+  supervisor. Desk adds the Voice card, mode helper text and Last run summary.
+
 ## Release 0.12.1 notes
 
 Fixes for live controller input helpers:
