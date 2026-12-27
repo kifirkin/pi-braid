@@ -11,6 +11,10 @@ function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function cloneJson(value) {
+  return value == null ? null : JSON.parse(JSON.stringify(value));
+}
+
 function safeStatus(handle) {
   if (!handle || typeof handle.status !== "function") return {};
   try {
@@ -28,10 +32,12 @@ export function createRunSupervisor({
   clock,
   onPersist = () => {},
   stopping = () => false,
+  lastRun: initialLastRun = null,
 } = {}) {
   let active = null;
   let starting = false;
   let draining = false;
+  let lastRun = isObject(initialLastRun) ? cloneJson(initialLastRun) : null;
   const queue = [];
 
   function activeRunSnapshot() {
@@ -66,6 +72,10 @@ export function createRunSupervisor({
     return `run-${clock()}-${randomBytes(3).toString("hex")}`;
   }
 
+  function lastRunSnapshot() {
+    return cloneJson(lastRun);
+  }
+
   function handleSettled(run, result) {
     if (active !== run) return;
     const status = safeStatus(run.handle);
@@ -83,6 +93,24 @@ export function createRunSupervisor({
         : typeof run.auditPath === "string"
           ? run.auditPath
           : null;
+    const steps = Number.isInteger(status.steps)
+      ? status.steps
+      : typeof result?.summary?.steps === "number"
+        ? result.summary.steps
+        : 0;
+    lastRun = {
+      runId: run.runId,
+      goal: run.goal,
+      source: run.source,
+      startedAt: run.startedAt,
+      settledAt: clock(),
+      status: finalStatus,
+      reason: reason ?? null,
+      steps,
+      lastAction: status.lastAction ?? null,
+      question: result?.question ?? status.question ?? null,
+      auditPath,
+    };
     active = null;
     onPersist();
     if (stopping()) return;
@@ -301,11 +329,27 @@ export function createRunSupervisor({
     };
   }
 
+  /** Start the first run for one caller-held handle (used by the daemon voice
+   *  driver so voice goals share the supervisor's active slot). Returns
+   *  { ok, runId, handle } or { ok: false, reason }; busy never queues. */
+  async function runGoalHandle(text, source = "voice", context = {}) {
+    if (active || starting) {
+      return { ok: false, reason: "run_already_active" };
+    }
+    const res = await startRun(String(text || "").trim(), source, context);
+    if (res.status === 200 && res.body?.accepted && active) {
+      return { ok: true, runId: active.runId, handle: active.handle };
+    }
+    return { ok: false, reason: res.body?.reason || "session_start_failed" };
+  }
+
   return {
     submitGoal,
     startRun,
+    runGoalHandle,
     drainQueue,
     activeRunSnapshot,
+    lastRunSnapshot,
     queueSnapshot,
     activeRun: () => active,
   };

@@ -15,18 +15,18 @@ import {
   validateConfig,
 } from "../config.mjs";
 
-const GOAL = "Choose one installed game and open it";
+const GOAL = "Choose one installed app and open it";
 const SCREEN_STATE = {
   app: "Finder",
   window_title: "Applications",
   focused: null,
-  elements: [{ id: "e1", role: "button", label: "Dustbox" }],
+  elements: [{ id: "e1", role: "button", label: "Calculator" }],
 };
 const OTHER_STATE = {
   app: "Finder",
-  window_title: "Games",
+  window_title: "Recent",
   focused: null,
-  elements: [{ id: "e1", role: "button", label: "Dustbox" }],
+  elements: [{ id: "e1", role: "button", label: "Calculator" }],
 };
 
 function makeAnswers({
@@ -116,7 +116,7 @@ test("model-chosen ask escalates with its question and never becomes an act", ()
         actionChoice: "ask",
         actionProb: 0.95,
         targetChoice: "none",
-        question: { type: "text", value: "Which game should I pick?" },
+        question: { type: "text", value: "Which app should I pick?" },
       }),
     ),
     resultFor(
@@ -124,7 +124,7 @@ test("model-chosen ask escalates with its question and never becomes an act", ()
         actionChoice: "ask",
         actionProb: 0.23,
         targetChoice: "none",
-        question: "Should I open Dustbox?",
+        question: "Should I open Calculator?",
       }),
     ),
     resultFor(
@@ -141,7 +141,7 @@ test("model-chosen ask escalates with its question and never becomes an act", ()
   assert.equal(asked.outcome, "escalate");
   assert.equal(asked.action, "ask");
   assert.equal(asked.reason, "model_ask");
-  assert.equal(asked.question, "Which game should I pick?");
+  assert.equal(asked.question, "Which app should I pick?");
   assert.equal("proposed" in asked, false);
 
   const lowConfidence = controller({
@@ -152,7 +152,7 @@ test("model-chosen ask escalates with its question and never becomes an act", ()
   assert.equal(lowConfidence.outcome, "escalate");
   assert.equal(lowConfidence.action, "ask");
   assert.equal(lowConfidence.reason, "model_ask");
-  assert.equal(lowConfidence.question, "Should I open Dustbox?");
+  assert.equal(lowConfidence.question, "Should I open Calculator?");
 
   const fallback = controller({ goal: GOAL, state: SCREEN_STATE, frameSeq: 2 });
   assert.equal(fallback.outcome, "escalate");
@@ -186,54 +186,64 @@ test("the opt-in free-text flag adds the question question and ask carries its a
   assert.equal(decision.question, "Which folder first?");
 });
 
-test("a model ask ends the loop as escalated without an ask_not_executable refusal", async () => {
+test("a model ask ends the loop as needs_owner without an ask_not_executable refusal", async () => {
   const transport = scriptedTransport([
     resultFor(
       makeAnswers({
         actionChoice: "ask",
         targetChoice: "none",
-        question: "Which game should I pick?",
+        question: "Which app should I pick?",
       }),
     ),
   ]);
   const controller = createJevController({ transport });
   const { loop, executor } = makeLoop(controller, [SCREEN_STATE]);
   const result = await loop.run();
-  assert.equal(result.status, "escalated");
+  assert.equal(result.status, "needs_owner");
   assert.equal(result.reason, "model_ask");
-  assert.equal(result.question, "Which game should I pick?");
+  assert.equal(result.question, "Which app should I pick?");
   assert.equal(result.steps.length, 1);
   assert.equal(result.steps[0].outcome, "escalate");
   assert.equal(result.steps[0].action, "ask");
   assert.equal(result.summary.refused, 0);
   assert.equal(executor.ledgerEntries().length, 0);
+  const after = await loop.step();
+  assert.equal(after.status, "needs_owner");
+  assert.equal(after.reason, "model_ask");
+  assert.equal(after.question, "Which app should I pick?");
+  assert.equal(after.steps.length, 1);
 });
 
-test("three identical-state re-perceive outcomes escalate as no_progress", () => {
+test("five identical-state re-perceive outcomes escalate as re_perceive_limit", () => {
   const same = SCREEN_STATE;
   const transport = scriptedTransport([
     rePerceiveResult(),
     rePerceiveResult(),
     rePerceiveResult(),
+    rePerceiveResult(),
+    rePerceiveResult(),
   ]);
   const controller = createJevController({ transport });
-  const first = controller({ goal: GOAL, state: same, frameSeq: 0 });
-  const second = controller({ goal: GOAL, state: same, frameSeq: 1 });
-  const third = controller({ goal: GOAL, state: same, frameSeq: 2 });
-  assert.equal(first.outcome, "re-perceive");
-  assert.equal(first.reason, "stop_without_goal_evidence");
-  assert.equal(second.outcome, "re-perceive");
-  assert.equal(third.outcome, "escalate");
-  assert.equal(third.action, "ask");
-  assert.equal(third.reason, "no_progress");
+  const decisions = [0, 1, 2, 3, 4].map((frameSeq) =>
+    controller({ goal: GOAL, state: same, frameSeq }),
+  );
+  for (const decision of decisions.slice(0, 4)) {
+    assert.equal(decision.outcome, "re-perceive");
+    assert.equal(decision.reason, "stop_without_goal_evidence");
+  }
+  const fifth = decisions[4];
+  assert.equal(fifth.outcome, "escalate");
+  assert.equal(fifth.action, "ask");
+  assert.equal(fifth.reason, "re_perceive_limit");
   assert.equal(
-    third.question,
-    "The screen did not change after 3 checks. What should I do?",
+    fifth.question,
+    "The screen did not change after 5 checks. What should I do?",
   );
 });
 
-test("an unchanged screen ends the loop as escalated no_progress before maxSteps", async () => {
+test("an unchanged screen ends the loop as needs_owner re_perceive_limit before maxSteps", async () => {
   const transport = scriptedTransport([
+    rePerceiveResult(),
     rePerceiveResult(),
     rePerceiveResult(),
     rePerceiveResult(),
@@ -242,24 +252,26 @@ test("an unchanged screen ends the loop as escalated no_progress before maxSteps
   const controller = createJevController({ transport });
   const { loop } = makeLoop(controller, [SCREEN_STATE], { maxSteps: 10 });
   const result = await loop.run();
-  assert.equal(result.status, "escalated");
-  assert.equal(result.reason, "no_progress");
+  assert.equal(result.status, "needs_owner");
+  assert.equal(result.reason, "re_perceive_limit");
   assert.equal(
     result.question,
-    "The screen did not change after 3 checks. What should I do?",
+    "The screen did not change after 5 checks. What should I do?",
   );
-  assert.equal(result.steps.length, 3);
+  assert.equal(result.steps.length, 5);
   assert.deepEqual(
     result.steps.map((step) => step.outcome),
-    ["re-perceive", "re-perceive", "escalate"],
+    ["re-perceive", "re-perceive", "re-perceive", "re-perceive", "escalate"],
   );
-  assert.equal(result.steps[2].action, "ask");
-  assert.equal(result.summary.refused, 2);
+  assert.equal(result.steps[4].action, "ask");
+  assert.equal(result.summary.refused, 4);
   assert.equal(result.status === "max_steps", false);
 });
 
 test("a changed state resets the re-perceive counter", () => {
   const transport = scriptedTransport([
+    rePerceiveResult(),
+    rePerceiveResult(),
     rePerceiveResult(),
     rePerceiveResult(),
     rePerceiveResult(),
@@ -273,11 +285,15 @@ test("a changed state resets the re-perceive counter", () => {
     OTHER_STATE,
     OTHER_STATE,
     OTHER_STATE,
+    OTHER_STATE,
+    OTHER_STATE,
   ];
   const outcomes = states.map(
     (state, frameSeq) => controller({ goal: GOAL, state, frameSeq }).outcome,
   );
   assert.deepEqual(outcomes, [
+    "re-perceive",
+    "re-perceive",
     "re-perceive",
     "re-perceive",
     "re-perceive",
@@ -294,9 +310,11 @@ test("an executed action resets the re-perceive counter", () => {
     rePerceiveResult(),
     rePerceiveResult(),
     rePerceiveResult(),
+    rePerceiveResult(),
+    rePerceiveResult(),
   ]);
   const controller = createJevController({ transport });
-  const decisions = [0, 1, 2, 3, 4, 5].map((frameSeq) =>
+  const decisions = [0, 1, 2, 3, 4, 5, 6, 7].map((frameSeq) =>
     controller({ goal: GOAL, state: SCREEN_STATE, frameSeq }),
   );
   assert.deepEqual(
@@ -307,10 +325,16 @@ test("an executed action resets the re-perceive counter", () => {
       "act",
       "re-perceive",
       "re-perceive",
-      "escalate",
+      "re-perceive",
+      "re-perceive",
+      "confirm",
     ],
   );
-  assert.equal(decisions[5].reason, "no_progress");
+  assert.equal(decisions[7].reason, "re_perceive_limit_confirm");
+  assert.deepEqual(decisions[7].proposed, {
+    action: "click_element",
+    target: "e1",
+  });
 });
 
 test("a confirmation resets the re-perceive counter", () => {
@@ -327,9 +351,11 @@ test("a confirmation resets the re-perceive counter", () => {
     rePerceiveResult(),
     rePerceiveResult(),
     rePerceiveResult(),
+    rePerceiveResult(),
+    rePerceiveResult(),
   ]);
   const controller = createJevController({ transport });
-  const decisions = [0, 1, 2, 3, 4, 5].map((frameSeq) =>
+  const decisions = [0, 1, 2, 3, 4, 5, 6, 7].map((frameSeq) =>
     controller({ goal: GOAL, state: SCREEN_STATE, frameSeq }),
   );
   assert.deepEqual(
@@ -340,15 +366,21 @@ test("a confirmation resets the re-perceive counter", () => {
       "confirm",
       "re-perceive",
       "re-perceive",
-      "escalate",
+      "re-perceive",
+      "re-perceive",
+      "confirm",
     ],
   );
-  assert.equal(decisions[5].reason, "no_progress");
+  assert.equal(decisions[7].reason, "re_perceive_limit_confirm");
+  assert.deepEqual(decisions[7].proposed, {
+    action: "click_element",
+    target: "e1",
+  });
 });
 
-test("rePerceiveLimit defaults, validates, overrides from env and drives the guard", () => {
+test("rePerceiveLimit validates, overrides from env and drives the guard", () => {
   const defaults = defaultConfig();
-  assert.equal(defaults.thresholds.rePerceiveLimit, 3);
+  assert.equal(Number.isInteger(defaults.thresholds.rePerceiveLimit), true);
   const validated = validateConfig({ thresholds: { rePerceiveLimit: 5 } });
   assert.equal(validated.config.thresholds.rePerceiveLimit, 5);
   assert.throws(
@@ -368,7 +400,6 @@ test("rePerceiveLimit defaults, validates, overrides from env and drives the gua
     env: { JEV_CONTROLLER_REPERCEIVE_LIMIT: "7" },
   });
   assert.equal(overridden.thresholds.rePerceiveLimit, 7);
-  assert.equal(defaults.thresholds.rePerceiveLimit, 3);
   assert.throws(
     () =>
       applyEnvOverrides(defaults, {
@@ -394,6 +425,6 @@ test("rePerceiveLimit defaults, validates, overrides from env and drives the gua
   const second = controller({ goal: GOAL, state: SCREEN_STATE, frameSeq: 1 });
   assert.equal(first.outcome, "re-perceive");
   assert.equal(second.outcome, "escalate");
-  assert.equal(second.reason, "no_progress");
+  assert.equal(second.reason, "re_perceive_limit");
   assert.match(second.question, /after 2 checks/);
 });

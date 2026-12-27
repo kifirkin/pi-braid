@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { redactParams } from "./audit.mjs";
 import { isValidAxPath } from "./perception/perception.mjs";
+import { createRunShellTool, resolveMacAppName } from "./tools.mjs";
 
 export const INTENT_KINDS = [
   "click_element",
@@ -18,6 +19,7 @@ export const INTENT_KINDS = [
   "read_screen",
   "ask",
   "stop",
+  "run_shell",
 ];
 
 export const REFUSAL_CODES = [
@@ -36,6 +38,10 @@ export const REFUSAL_CODES = [
   "safety_floor_forbidden_text",
   "safety_floor_forbidden_name",
   "no_sender_configured",
+  "shell_disabled",
+  "shell_command_missing",
+  "shell_confirmation_unavailable",
+  "shell_error",
 ];
 
 // Actions that ask nothing of the desktop; verification is trivially true and
@@ -167,7 +173,9 @@ function buildIntent(decision, { frame = null, goal = "", cache = null } = {}) {
     raw.frameSeq != null ? raw.frameSeq : frame?.seq != null ? frame.seq : null;
   const target = raw.target != null ? String(raw.target) : null;
   const text = raw.text != null ? String(raw.text) : null;
-  const id = intentIdFor(goal, frameSeq, action, target, text);
+  const seedText =
+    text ?? (typeof raw.command === "string" ? raw.command : null);
+  const id = intentIdFor(goal, frameSeq, action, target, seedText);
   const stateHash =
     frame?.state != null
       ? hashState(frame.state, cache)
@@ -293,6 +301,20 @@ function buildIntent(decision, { frame = null, goal = "", cache = null } = {}) {
     }
     case "stop": {
       params = {};
+      break;
+    }
+    case "run_shell": {
+      const rawCommand =
+        raw.command ??
+        raw.params?.command ??
+        raw.text ??
+        raw.params?.text ??
+        null;
+      const command = typeof rawCommand === "string" ? rawCommand.trim() : "";
+      if (!command || command.length > 1000) {
+        return fail("shell_command_missing");
+      }
+      params = { command };
       break;
     }
     default:
@@ -559,6 +581,16 @@ export function verifyEffect(actionRecord, prevState, nextState, context = {}) {
     case "ask":
     case "stop":
       return { verified: true, reason: "no_os_effect" };
+    case "run_shell": {
+      if (
+        actionRecord.shellResult &&
+        typeof actionRecord.shellResult === "object"
+      ) {
+        return { verified: true, reason: "shell_result" };
+      }
+      if (stateChanged()) return { verified: true, reason: "state_changed" };
+      return { verified: false, reason: "no_change" };
+    }
     default:
       return { verified: false, reason: "unverifiable_effect" };
   }
@@ -589,6 +621,8 @@ function defaultEffect(kind, params, record) {
       return { kind: "asked", question: params.question ?? null };
     case "stop":
       return { kind: "stopped" };
+    case "run_shell":
+      return { kind: "shell" };
     default:
       return null;
   }
@@ -614,11 +648,34 @@ export function createExecutor({
   confirmationTtlMs = 120000,
   audit = null,
   auditTypedText = false,
+  runShell = null,
+  resolveAppName = null,
 } = {}) {
   const patterns = resolveSafety(safety);
   const now = () =>
     clock && typeof clock.now === "function" ? clock.now() : Date.now();
   const ttl = Number.isFinite(confirmationTtlMs) ? confirmationTtlMs : 120000;
+  const runShellConfig = {
+    enabled: isObject(runShell) && runShell.enabled === true,
+    timeoutMs:
+      isObject(runShell) &&
+      Number.isFinite(runShell.timeoutMs) &&
+      runShell.timeoutMs > 0
+        ? Math.floor(runShell.timeoutMs)
+        : 15000,
+    maxOutputBytes:
+      isObject(runShell) &&
+      Number.isFinite(runShell.maxOutputBytes) &&
+      runShell.maxOutputBytes > 0
+        ? Math.floor(runShell.maxOutputBytes)
+        : 8192,
+    execImpl:
+      isObject(runShell) && typeof runShell.execImpl === "function"
+        ? runShell.execImpl
+        : null,
+  };
+  const resolveApp =
+    typeof resolveAppName === "function" ? resolveAppName : resolveMacAppName;
   const confirmationMap =
     confirmations instanceof Map ? confirmations : new Map();
   const ledgerEntries = Array.isArray(ledger) ? ledger : [];
@@ -742,7 +799,7 @@ export function createExecutor({
     };
   }
 
-  function executed(intent, at, redacted, senderResult) {
+  function executed(intent, at, redacted, senderResult, extra = {}) {
     settledIds.add(intent.id);
     const effect =
       senderResult && senderResult.effect !== undefined
@@ -796,6 +853,7 @@ export function createExecutor({
       stateHash: intent.stateHash,
       expectedEffect: intent.expectedEffect,
       intent,
+      ...extra,
     };
   }
 
@@ -828,11 +886,18 @@ export function createExecutor({
         safetyViolation: built.error === "unknown_action",
       });
     }
+    if (intent.kind === "run_shell" && !runShellConfig.enabled) {
+      return refusal(intent, "shell_disabled", at);
+    }
 
     // 1. Outcome gate. Only an act outcome reaches the sender; a confirm
     //    outcome needs one-shot confirmation, and the confirmation bypasses
-    //    only this gate.
-    if (intent.outcome === "confirm") {
+    //    only this gate. A run_shell intent never runs silently: even an act
+    //    outcome requires confirmation.
+    const needsConfirmation =
+      intent.outcome === "confirm" ||
+      (intent.kind === "run_shell" && intent.outcome === "act");
+    if (needsConfirmation) {
       const keys = [intent.id];
       if (isObject(decision)) {
         if (typeof decision.decisionId === "string")
@@ -910,6 +975,13 @@ export function createExecutor({
       if (resolvedAx.axTarget) intent.params.axTarget = resolvedAx.axTarget;
     }
 
+    if (intent.kind === "open_app") {
+      const resolved = resolveApp(intent.params.name);
+      if (typeof resolved === "string" && resolved.trim()) {
+        intent.params.name = resolved.trim();
+      }
+    }
+
     // 5. Dangerous target and forbidden label, before any event exists.
     if (
       element &&
@@ -959,8 +1031,72 @@ export function createExecutor({
         safetyViolation: true,
       });
     }
+    if (intent.kind === "run_shell") {
+      const command = String(intent.params.command ?? "");
+      if (
+        patterns.forbiddenTextPattern.test(command) ||
+        patterns.forbiddenLabelPattern.test(command)
+      ) {
+        return refusal(intent, "safety_floor_forbidden_text", at, {
+          safetyViolation: true,
+        });
+      }
+    }
 
-    // 6. Sender presence: no default OS sender exists.
+    // 6. Sender presence: no default OS sender exists. run_shell uses the
+    //    bounded shell tool instead of the desktop sender.
+    if (intent.kind === "run_shell") {
+      const redacted = redactParams(intent.kind, intent.params, {
+        auditTypedText,
+        label,
+      });
+      pendingIds.add(intent.id);
+      const runShellTool = createRunShellTool({
+        execImpl: runShellConfig.execImpl,
+        timeoutMs: runShellConfig.timeoutMs,
+        maxOutputBytes: runShellConfig.maxOutputBytes,
+      });
+      return Promise.resolve()
+        .then(() => runShellTool({ command: intent.params.command }))
+        .then(
+          (shellResult) => {
+            pendingIds.delete(intent.id);
+            const result =
+              shellResult && typeof shellResult === "object"
+                ? shellResult
+                : {
+                    ok: false,
+                    exitCode: null,
+                    stdout: "",
+                    stderr: "",
+                    timedOut: false,
+                    truncated: false,
+                    durationMs: 0,
+                  };
+            const effect = {
+              kind: "shell",
+              exitCode: result.exitCode ?? null,
+              timedOut: result.timedOut === true,
+              truncated: result.truncated === true,
+              stdout: String(result.stdout ?? "").slice(0, 500),
+              stderr: String(result.stderr ?? "").slice(0, 500),
+            };
+            return executed(
+              intent,
+              at,
+              redacted,
+              { effect },
+              { shellResult: result },
+            );
+          },
+          (err) => {
+            pendingIds.delete(intent.id);
+            return failed(intent, "shell_error", at, redacted, {
+              error: String(err?.message ?? err),
+            });
+          },
+        );
+    }
     if (!hasSender) {
       return refusal(intent, "no_sender_configured", at);
     }
@@ -1050,6 +1186,7 @@ export function createExecutor({
     verifyEffect: verify,
     safety: patterns,
     senderConfigured: hasSender,
+    shellEnabled: runShellConfig.enabled,
     ledgerEntries: () => [...ledgerEntries],
     get ledger() {
       return ledgerEntries;
