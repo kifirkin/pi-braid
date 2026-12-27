@@ -1092,6 +1092,7 @@ test("daemon snapshot carries chat and daemon.chat records messages, goals and c
   assert.deepEqual(chatRequests[0].goalStatus, {
     activeRun: null,
     queue: [],
+    lastRun: null,
   });
 
   const goal = await daemon.chat({ text: "открой калькулятор", mode: "auto" });

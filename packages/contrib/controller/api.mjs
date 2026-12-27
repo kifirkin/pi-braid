@@ -608,7 +608,10 @@ export function createApiHandler({
             return;
           }
           const mode = body.mode === undefined ? "auto" : body.mode;
-          if (typeof mode !== "string" || !CHAT_MODES.includes(mode)) {
+          if (
+            typeof mode !== "string" ||
+            (!CHAT_MODES.includes(mode) && mode !== "task")
+          ) {
             sendJson(res, 400, { ok: false, reason: "invalid_mode" });
             return;
           }

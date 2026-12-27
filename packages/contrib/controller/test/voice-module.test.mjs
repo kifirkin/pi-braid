@@ -2200,7 +2200,7 @@ test("voice --dry-run reports live_enabled from the config and keeps defaults", 
   });
   assert.equal(plan.liveEnabled, false);
   assert.equal(plan.voiceClientExists, false);
-  assert.equal(plan.maxSteps, 20);
+  assert.equal(plan.maxSteps, 40);
   assert.equal(plan.keep, false);
   assert.equal(plan.statusFile, join(dir, "state", VOICE_STATUS_FILE));
   assert.equal(plan.keyPresent, true);

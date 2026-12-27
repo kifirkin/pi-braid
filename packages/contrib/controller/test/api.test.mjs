@@ -1057,7 +1057,11 @@ test("chat endpoints enforce auth, origin, content type and validation and expos
   assert.equal(chatRequests.length, 1);
   assert.equal(chatRequests[0].text, "привет");
   assert.deepEqual(chatRequests[0].history, []);
-  assert.deepEqual(chatRequests[0].goalStatus, { activeRun: null, queue: [] });
+  assert.deepEqual(chatRequests[0].goalStatus, {
+    activeRun: null,
+    queue: [],
+    lastRun: null,
+  });
 
   const historyResponse = await apiFetch(port, "/v1/chat", { token });
   assert.equal(historyResponse.status, 200);
