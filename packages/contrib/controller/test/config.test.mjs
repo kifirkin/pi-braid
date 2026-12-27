@@ -694,3 +694,116 @@ test("config file under BRAID_HOME is read through loadConfig", () => {
     assert.equal(loaded.config.thresholds.stopAt, 0.8);
   });
 });
+
+test("stringHelper and live safety defaults are present and partial overrides merge", () => {
+  const config = defaultConfig();
+  assert.deepEqual(config.stringHelper, {
+    enabled: true,
+    baseUrl: "https://llm.agent-zero.ai/v1",
+    model: "deepseek-v4-1-flash-1214",
+    fallbackModels: ["mistral-5-flash"],
+    keyEnvs: ["AGENT_ZERO_API_KEY_P0"],
+    maxTokens: 240,
+    timeoutMs: 12000,
+    temperature: 0,
+  });
+  assert.equal(config.live.userTakeover, true);
+  assert.equal(config.live.userTakeoverPx, 15);
+  assert.equal(config.live.escStop, true);
+
+  const merged = validateConfig({
+    stringHelper: { model: "custom-vl", maxTokens: 300 },
+  });
+  assert.deepEqual(merged.warnings, []);
+  assert.equal(merged.config.stringHelper.model, "custom-vl");
+  assert.equal(merged.config.stringHelper.maxTokens, 300);
+  assert.equal(merged.config.stringHelper.enabled, true);
+  assert.deepEqual(merged.config.stringHelper.fallbackModels, [
+    "mistral-5-flash",
+  ]);
+  assert.deepEqual(merged.config.stringHelper.keyEnvs, [
+    "AGENT_ZERO_API_KEY_P0",
+  ]);
+
+  const liveToggled = validateConfig({
+    live: { userTakeover: false, userTakeoverPx: 24, escStop: false },
+  });
+  assert.deepEqual(liveToggled.warnings, []);
+  assert.equal(liveToggled.config.live.userTakeover, false);
+  assert.equal(liveToggled.config.live.userTakeoverPx, 24);
+  assert.equal(liveToggled.config.live.escStop, false);
+
+  const example = JSON.parse(readFileSync(EXAMPLE_PATH, "utf8"));
+  const loaded = loadConfig({
+    env: { BRAID_HOME: "/nonexistent-braid-home" },
+    configPath: EXAMPLE_PATH,
+  });
+  assert.equal(loaded.exists, true);
+  assert.deepEqual(loaded.warnings, []);
+  assert.deepEqual(loaded.config, example);
+});
+
+test("stringHelper and live safety validation rejects wrong types and warn on unknown keys", () => {
+  assert.throws(
+    () => validateConfig({ stringHelper: { maxTokens: 0 } }),
+    /stringHelper\.maxTokens/,
+  );
+  assert.throws(
+    () => validateConfig({ stringHelper: { maxTokens: 1.5 } }),
+    /stringHelper\.maxTokens/,
+  );
+  assert.throws(
+    () => validateConfig({ stringHelper: { timeoutMs: -5 } }),
+    /stringHelper\.timeoutMs/,
+  );
+  assert.throws(
+    () => validateConfig({ stringHelper: { model: "" } }),
+    /stringHelper\.model/,
+  );
+  assert.throws(
+    () => validateConfig({ stringHelper: { baseUrl: "ftp://example.test" } }),
+    /stringHelper\.baseUrl/,
+  );
+  assert.throws(
+    () => validateConfig({ stringHelper: { fallbackModels: [] } }),
+    /stringHelper\.fallbackModels/,
+  );
+  assert.throws(
+    () => validateConfig({ stringHelper: { keyEnvs: [""] } }),
+    /stringHelper\.keyEnvs\[0\]/,
+  );
+  assert.throws(
+    () => validateConfig({ stringHelper: { enabled: "yes" } }),
+    /stringHelper\.enabled/,
+  );
+  assert.throws(
+    () => validateConfig({ stringHelper: { temperature: 3 } }),
+    /stringHelper\.temperature/,
+  );
+  assert.throws(
+    () => validateConfig({ live: { userTakeover: "yes" } }),
+    /live\.userTakeover/,
+  );
+  assert.throws(
+    () => validateConfig({ live: { escStop: 1 } }),
+    /live\.escStop/,
+  );
+  assert.throws(
+    () => validateConfig({ live: { userTakeoverPx: 201 } }),
+    /live\.userTakeoverPx/,
+  );
+  assert.throws(
+    () => validateConfig({ live: { userTakeoverPx: -1 } }),
+    /live\.userTakeoverPx/,
+  );
+
+  const warned = validateConfig({
+    stringHelper: { mystery: true },
+    live: { mystery: true },
+  });
+  const warnings = warned.warnings.join("\n");
+  assert.match(warnings, /stringHelper\.mystery/);
+  assert.match(warnings, /live\.mystery/);
+  assert.equal("mystery" in warned.config.stringHelper, false);
+  assert.equal("mystery" in warned.config.live, false);
+});

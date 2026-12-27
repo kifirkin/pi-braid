@@ -18,6 +18,7 @@ import {
   DEFAULT_SAFETY_WORDS,
   REFUSAL_CODES,
 } from "./executor.mjs";
+import { STRING_HELPER_DEFAULTS } from "./string-helper.mjs";
 
 export { DEFAULT_SAFETY_TEXT_PATTERNS, DEFAULT_SAFETY_WORDS, REFUSAL_CODES };
 
@@ -59,6 +60,20 @@ export const DEFAULT_LIVE = {
   axMaxDepth: 8,
   axMaxNodes: 200,
   ocrFallbackBelow: 5,
+  userTakeover: true,
+  userTakeoverPx: 15,
+  escStop: true,
+};
+
+export const DEFAULT_STRING_HELPER = {
+  enabled: true,
+  baseUrl: STRING_HELPER_DEFAULTS.baseUrl,
+  model: STRING_HELPER_DEFAULTS.model,
+  fallbackModels: [...STRING_HELPER_DEFAULTS.fallbackModels],
+  keyEnvs: [...STRING_HELPER_DEFAULTS.keyEnvs],
+  maxTokens: STRING_HELPER_DEFAULTS.maxTokens,
+  timeoutMs: STRING_HELPER_DEFAULTS.timeoutMs,
+  temperature: STRING_HELPER_DEFAULTS.temperature,
 };
 
 export const DEFAULT_EXECUTOR = {
@@ -133,6 +148,11 @@ export function defaultConfig() {
     },
     loop: { ...DEFAULT_LOOP },
     tools: { runShell: { ...DEFAULT_TOOLS.runShell } },
+    stringHelper: {
+      ...DEFAULT_STRING_HELPER,
+      fallbackModels: [...DEFAULT_STRING_HELPER.fallbackModels],
+      keyEnvs: [...DEFAULT_STRING_HELPER.keyEnvs],
+    },
     voice: { ...DEFAULT_VOICE },
     confirm: { ...DEFAULT_CONFIRM },
     live: { ...DEFAULT_LIVE },
@@ -421,6 +441,47 @@ function validateLive(user, path, warnings) {
       expectFiniteNumber(value, at, { integer: true, min: 1, max: 10000 });
     } else if (key === "ocrFallbackBelow") {
       expectFiniteNumber(value, at, { integer: true, min: 0 });
+    } else if (key === "userTakeover" || key === "escStop") {
+      if (typeof value !== "boolean") fail(at, "must be a boolean");
+    } else if (key === "userTakeoverPx") {
+      expectFiniteNumber(value, at, { min: 0, max: 200 });
+    }
+  }
+}
+
+function validateStringHelper(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(Object.keys(DEFAULT_STRING_HELPER));
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    const value = user[key];
+    if (key === "enabled") {
+      if (typeof value !== "boolean") fail(at, "must be a boolean");
+    } else if (key === "baseUrl" || key === "model") {
+      expectString(value, at);
+      if (key === "baseUrl") {
+        let parsed;
+        try {
+          parsed = new URL(value);
+        } catch {
+          fail(at, `is not a valid URL: ${value}`);
+        }
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          fail(at, "must use http or https");
+        }
+      }
+    } else if (key === "fallbackModels" || key === "keyEnvs") {
+      expectStringArray(value, at);
+    } else if (key === "maxTokens") {
+      expectFiniteNumber(value, at, { integer: true, min: 1 });
+    } else if (key === "timeoutMs") {
+      expectFiniteNumber(value, at, { integer: true, min: 1 });
+    } else if (key === "temperature") {
+      expectFiniteNumber(value, at, { min: 0, max: 2 });
     }
   }
 }
@@ -666,6 +727,11 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
     },
     loop: { ...base.loop },
     tools: { runShell: { ...base.tools.runShell } },
+    stringHelper: {
+      ...base.stringHelper,
+      fallbackModels: [...base.stringHelper.fallbackModels],
+      keyEnvs: [...base.stringHelper.keyEnvs],
+    },
     voice: { ...base.voice },
     confirm: { ...base.confirm },
     live: { ...base.live },
@@ -684,6 +750,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
     executor: validateExecutor,
     loop: validateLoop,
     tools: validateTools,
+    stringHelper: validateStringHelper,
     voice: validateVoice,
     confirm: validateConfirm,
     live: validateLive,
@@ -754,6 +821,11 @@ export function applyEnvOverrides(config, { env = process.env } = {}) {
     providers: config.providers.map(cloneProvider),
     loop: { ...config.loop },
     tools: { runShell: { ...config.tools.runShell } },
+    stringHelper: {
+      ...config.stringHelper,
+      fallbackModels: [...config.stringHelper.fallbackModels],
+      keyEnvs: [...config.stringHelper.keyEnvs],
+    },
     voice: { ...config.voice },
     confirm: { ...config.confirm },
     live: { ...config.live },

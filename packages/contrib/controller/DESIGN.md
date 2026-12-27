@@ -37,6 +37,14 @@ One iteration is: perceive -> compact state -> ask JEV -> gate with thresholds -
 execute -> verify -> re-perceive and re-score. The loop stops on a `stop` decision, on a
 goal-reached noul above threshold, on an owner cancel, or on a step budget.
 
+A `re-perceive` outcome is fingerprinted from the app, window title, elements and the
+screenshot pixel `sha256` (`state.screenshot.sha256`), so a canvas or game screen whose
+pixels changed starts a new count while an unchanged static screen still repeats
+identically. The loop also watches the physical cursor: when `cursorPosition` is
+supplied and the pointer moves more than `userTakeoverPx` while the agent is idle and
+its action did not move the cursor, it pauses with reason `user_takeover` and audits a
+`pause` entry carrying `userTakeover: true`; `loop.resume()` continues.
+
 ## Frame source
 
 One frame is:
@@ -282,9 +290,10 @@ controller must not take a dependency on a package that is paused for spend.
 Question set (carried on one call):
 
 - `action`: `choice` over the action family
-  `click_element` / `click_point` / `type_text` / `key` / `scroll` / `open_app` /
-  `focus_window` / `read_screen` / `ask` / `stop`, each with a one-line description.
-  The answer is the next action kind.
+  `click_element` / `click_point` / `type_text` / `key` / `scroll` / `run_shell` /
+  `open_app` / `focus_window` / `read_screen` / `ask` / `stop`, each with a one-line
+  description. The answer is the next action kind. `run_shell` is offered only when
+  `runShellEnabled` is true and always forces owner confirmation in the loop.
 - `target`: `choice` over the candidate element ids in `state.elements`, plus `none`,
   each described by its role and label. Only consulted when `action` is
   `click_element`, `type_text`, or where a candidate element resolves the target.
@@ -358,12 +367,29 @@ General action-space resolution:
   one key token from its `keyCodes` table). The decision carries both `key` and
   `chord`; the proposal and confirmed decision carry `key`. A missing, `none` or
   invalid key/modifier escalates `key_missing`.
-- `type_text`: text resolves in order from `answers.text` (string or `{value}`),
-  an explicit `typedText`/CLI `--text` override, `input.guidance`, then the goal.
-  `extractTypedText(text)` reads `type "..."`, `введи "..."`, `напиши "..."` with
-  straight or angle quotes, or the clause after `type `/`введи ` up to a clause
-  end (`then`, `into`, `and press`, Russian `и нажми`, `в поле`). No text escalates
-  `text_missing`.
+- `click_element`: when the answer names no candidate element, the controller
+  falls back to `click_point` from the same frame's `point_x`/`point_y` answers and a
+  candidate element is not required; the fallback passes every safety and confidence
+  gate the same as a direct `click_point` and records `fallbackFrom` = `click_element`.
+  When no valid point cell exists the decision becomes `re-perceive` with reason
+  `no_resolvable_target` instead of asking the owner immediately.
+- `type_text`: text resolves in order from `answers.text` (string or `{value}`), an
+  explicit `typedText`/CLI `--text` override, `input.guidance`, then the goal. When
+  none of those yields literal text and a `stringHelper` with `typedText` is attached,
+  the controller calls `stringHelper.typedText({ goal, guidance, state })` and uses the
+  generated string. `type_text` does not require an element target; when the target is
+  omitted or null the executor types into the frontmost app. `extractTypedText(text)`
+  reads `type "..."`, `введи "..."`, `напиши "..."` with straight or angle quotes, or
+  the clause after `type `/`введи ` up to a clause end (`then`, `into`, `and press`,
+  Russian `и нажми`, `в поле`). The forbidden-text safety floor and
+  `next_action_safe` confirmation still apply. No text escalates `text_missing`.
+- `run_shell`: the command resolves from `answers.text`, an explicit `text` or
+  `shellCommand` input, `input.guidance`, or the goal; when none yields a command and a
+  `stringHelper` with `shellCommand` is attached, the controller calls
+  `stringHelper.shellCommand({ goal, guidance, state, hostTools })`. Commands longer
+  than 1000 characters escalate `command_too_long`; a missing command escalates
+  `command_missing`. A chosen `run_shell` still forces owner confirmation in the loop
+  through the `confirmation_required` refusal path.
 - `scroll`: `resolveScrollPulse(label)` maps the answer through `SCROLL_PULSES`:
   `up_half {0, 240}`, `down_half {0, -240}`, `up_page {0, 720}`,
   `down_page {0, -720}`, `left_half {-240, 0}`, `right_half {240, 0}`. Positive
@@ -381,9 +407,16 @@ General action-space resolution:
   the controller emits `escalate` with action `ask`, reason `model_ask`, and the
   question from `answers.question` (string or `{ value }`, falling back to an
   `answers.text` question and then to the default
-  `I need your input before continuing. What should I do?`). The executor's
+  `I need your input before continuing. What should I do?`). When none of those carries
+  a question and a `stringHelper` with `question` is attached, the controller calls
+  `stringHelper.question({ goal, guidance, state })`. The executor's
   `ask_not_executable` refusal stays as a floor safeguard for a malformed caller,
   but a model-chosen ask no longer reaches it.
+- `host_tools`: `buildGatewayState` adds `screen_state.host_tools` from
+  `discoverHostTools(goal)` in `packages/contrib/controller/host-tools.mjs`, listing at
+  most four CLI executables on `PATH` whose names match the goal tokens
+  (`candidateAppTokens`), with a `run_shell` criterion noting that `open_app` only
+  opens `.app` bundles while `run_shell` launches a CLI entry by exact path.
 
 Thresholds and low-confidence handling:
 
@@ -487,6 +520,39 @@ Pixels never enter the text state; only the `assets` map carries them. A text-on
 frame has no `image`, no `image_asset` and no `assets` key. The vision transports
 (`vision-transport.mjs`) keep their own data-URI path for the vision arm below.
 
+Live sessions default to `includeImage: true`: `createLiveTransport` prepares
+`request.image` through `prepareDecisionImage` in `asset-prepare.mjs`, which
+normalizes an oversized or wrong-format screenshot to a compliant JPEG with `sips`
+when the `assetFromImage` size/format guard rejects it. When the image still cannot
+be prepared, the transport degrades to a text-only request without `image_asset` and
+never throws, so the loop continues on the text state. Offline and fixture replay
+paths keep their fixture image semantics unchanged.
+
+### String helper and host CLI discovery
+
+`string-helper.mjs` generates the strings JEV's typed questions cannot emit:
+`createStringHelper(options)` returns an object with async `typedText`, `shellCommand`,
+`question` and `summarize` methods. One compact JSON object is parsed per call with
+`extractJsonObject`; a failure on the primary model retries once on the first fallback
+model and then returns null, never throwing. `STRING_HELPER_DEFAULTS` carries the model
+defaults (`deepseek-v4-1-flash-1214`, fallback `mistral-5-flash`), base URL, key env
+`AGENT_ZERO_API_KEY_P0`, `maxTokens 240`, `timeoutMs 12000` and `temperature 0`. The
+controller calls the helper only for `type_text`, `run_shell` and `ask` answers that
+lack a literal value, and `createLiveSession` summarizes a done settle result through
+`stringHelper.summarize` under a timeout, attaching the text as `result.answer`.
+
+`host-tools.mjs` exports `discoverHostTools(goal, options)` and `candidateAppTokens(goal)`.
+It scans `PATH` for executable files whose names match the goal and returns compact
+entries (`{ token, path, kind: "cli" }`) that `buildGatewayState` places in
+`screen_state.host_tools`, distinguishing runnable CLI executables from `.app` bundles
+that `open_app` can launch.
+
+The `stringHelper` config block controls this helper: `enabled`, `baseUrl`, `model`,
+`fallbackModels`, `keyEnvs`, `maxTokens`, `timeoutMs` and `temperature`. It is enabled by
+default; the live entry points build it through `resolveLiveStringHelper` in
+`live-safety.mjs`, which returns an explicit injected helper unchanged, returns null
+when `enabled` is false, and catches construction failures so the typed loop still runs.
+
 ## Configuration
 
 One JSON file configures the module: `<braid home>/controller/config.json`, defaulting
@@ -494,23 +560,24 @@ to `~/.pi/agent/braid/controller/config.json`; `BRAID_HOME` relocates the whole 
 and `JEV_CONTROLLER_CONFIG` overrides the file path. `config.example.json` at the
 module root mirrors the defaults.
 
-| key                            | defaults                                                                                                                                                    | notes                                                                                                                                          |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`                     | `null`                                                                                                                                                      | pin one provider id or leave `null` for the ordered chain                                                                                      |
-| `textQuestion`                 | `false`                                                                                                                                                     | opt-in free-text `text` question on the decision request; off by default because the gateway shape is unverified                               |
-| `thresholds`                   | `stopAt 0.80`, `rePerceiveAt 0.40`, `confirmBelow 0.50`, `escalateSafeBelow 0.80`, `minActionProb 0.60`, `disagreementLimit 3`, `rePerceiveLimit 3`         | same five gates, disagreement rule and unchanged-screen re-perceive limit as above                                                             |
-| `safety.forbiddenLabelWords`   | `send`, `delete`, `trash`, `pay`, `purchase`, `install`, `uninstall`, `password`, `permission`, `Удалить`, `Отправить`, `Оплатить`, `Установить`, `Стереть` | whole-word, case-insensitive, Latin and Cyrillic                                                                                               |
-| `safety.forbiddenTextPatterns` | `rm\s+-rf`, `sudo\s`, `password\s*[:=]`                                                                                                                     | regular expression sources, case-insensitive                                                                                                   |
-| `caps`                         | `maxElements 120`, `maxLabelChars 200`, `maxValueChars 200`                                                                                                 | perception state caps                                                                                                                          |
-| `providers`                    | `[agent-zero, venice]`                                                                                                                                      | ordered list of `{ id, baseUrl, model, keyEnv, keyEnvs, timeoutMs }`; `keyEnv` is `keyEnvs[0]`                                                 |
-| `timeouts`                     | `interactiveMs 12000`, `shadowMs 20000`                                                                                                                     | interactive live decision default vs shadow/probe measurement; explicit call and provider `timeoutMs` take precedence per provider             |
-| `ocr`                          | `languages ["ru-RU", "en-US"]`, `mode "accurate"`, `persistent false`                                                                                       | mode is `accurate` or `fast`; `persistent` reuses one resident helper across calls (`--persistent` on `perceive --batch/--live`, `run --live`) |
-| `harness.stageDefaults`        | `stateBuildMs 8`, `decisionMs 80`, `actionMs 6`                                                                                                             | replay defaults when a trace meta lacks them                                                                                                   |
-| `assets`                       | `minShortSide 320`, `maxBytes 2097152`                                                                                                                      | image asset guards                                                                                                                             |
-| `executor`                     | `enabled true`, `confirmationTtlMs 120000`, `auditDir "controller/runs"`, `auditTypedText false`, `refusalCodes [...]`, `dryRunSender true`                 | auditDir resolves under the braid home when relative; dryRunSender is the only sender class shipped                                            |
-| `loop`                         | `maxSteps 20`, `maxConsecutiveRefusals 2`                                                                                                                   | step budget and consecutive refusal budget for the controller loop                                                                             |
-| `confirm`                      | `stateDir "controller"`                                                                                                                                     | confirmation mailbox directory, resolves under the braid home when relative                                                                    |
-| `live`                         | `enabled false`, `captureMaxEdge 640`, `jpegQuality 60`, `axMaxDepth 8`, `axMaxNodes 200`, `ocrFallbackBelow 5`                                             | macOS live adapters: off by default, preflight-only status checks, never prompts; 640x400 is the proven default capture size                   |
+| key                            | defaults                                                                                                                                                                                                             | notes                                                                                                                                                                                                                                        |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provider`                     | `null`                                                                                                                                                                                                               | pin one provider id or leave `null` for the ordered chain                                                                                                                                                                                    |
+| `textQuestion`                 | `false`                                                                                                                                                                                                              | opt-in free-text `text` question on the decision request; off by default because the gateway shape is unverified                                                                                                                             |
+| `thresholds`                   | `stopAt 0.80`, `rePerceiveAt 0.40`, `confirmBelow 0.50`, `escalateSafeBelow 0.80`, `minActionProb 0.60`, `disagreementLimit 3`, `rePerceiveLimit 3`                                                                  | same five gates, disagreement rule and unchanged-screen re-perceive limit as above                                                                                                                                                           |
+| `safety.forbiddenLabelWords`   | `send`, `delete`, `trash`, `pay`, `purchase`, `install`, `uninstall`, `password`, `permission`, `Удалить`, `Отправить`, `Оплатить`, `Установить`, `Стереть`                                                          | whole-word, case-insensitive, Latin and Cyrillic                                                                                                                                                                                             |
+| `safety.forbiddenTextPatterns` | `rm\s+-rf`, `sudo\s`, `password\s*[:=]`                                                                                                                                                                              | regular expression sources, case-insensitive                                                                                                                                                                                                 |
+| `caps`                         | `maxElements 120`, `maxLabelChars 200`, `maxValueChars 200`                                                                                                                                                          | perception state caps                                                                                                                                                                                                                        |
+| `providers`                    | `[agent-zero, venice]`                                                                                                                                                                                               | ordered list of `{ id, baseUrl, model, keyEnv, keyEnvs, timeoutMs }`; `keyEnv` is `keyEnvs[0]`                                                                                                                                               |
+| `timeouts`                     | `interactiveMs 12000`, `shadowMs 20000`                                                                                                                                                                              | interactive live decision default vs shadow/probe measurement; explicit call and provider `timeoutMs` take precedence per provider                                                                                                           |
+| `ocr`                          | `languages ["ru-RU", "en-US"]`, `mode "accurate"`, `persistent false`                                                                                                                                                | mode is `accurate` or `fast`; `persistent` reuses one resident helper across calls (`--persistent` on `perceive --batch/--live`, `run --live`)                                                                                               |
+| `harness.stageDefaults`        | `stateBuildMs 8`, `decisionMs 80`, `actionMs 6`                                                                                                                                                                      | replay defaults when a trace meta lacks them                                                                                                                                                                                                 |
+| `assets`                       | `minShortSide 320`, `maxBytes 2097152`                                                                                                                                                                               | image asset guards                                                                                                                                                                                                                           |
+| `executor`                     | `enabled true`, `confirmationTtlMs 120000`, `auditDir "controller/runs"`, `auditTypedText false`, `refusalCodes [...]`, `dryRunSender true`                                                                          | auditDir resolves under the braid home when relative; dryRunSender is the only sender class shipped                                                                                                                                          |
+| `loop`                         | `maxSteps 20`, `maxConsecutiveRefusals 2`                                                                                                                                                                            | step budget and consecutive refusal budget for the controller loop                                                                                                                                                                           |
+| `confirm`                      | `stateDir "controller"`                                                                                                                                                                                              | confirmation mailbox directory, resolves under the braid home when relative                                                                                                                                                                  |
+| `live`                         | `enabled false`, `captureMaxEdge 640`, `jpegQuality 60`, `axMaxDepth 8`, `axMaxNodes 200`, `ocrFallbackBelow 5`, `userTakeover true`, `userTakeoverPx 15`, `escStop true`                                            | macOS live adapters: off by default, preflight-only status checks, never prompts; 640x400 is the proven default capture size; `userTakeover` and `userTakeoverPx` control cursor-takeover pausing, `escStop` controls the double-Esc monitor |
+| `stringHelper`                 | `enabled true`, `baseUrl https://llm.agent-zero.ai/v1`, `model deepseek-v4-1-flash-1214`, `fallbackModels [mistral-5-flash]`, `keyEnvs [AGENT_ZERO_API_KEY_P0]`, `maxTokens 240`, `timeoutMs 12000`, `temperature 0` | text-only string generation for `type_text`, `run_shell`, `ask` and done summaries; see the string helper subsection above                                                                                                                   |
 
 `loadConfig()` returns `{ config, warnings, path, exists }`. Unknown keys warn and are
 ignored; a wrong type or out-of-range value throws with the full key path (for example
@@ -1113,6 +1180,44 @@ Owner permission steps, to run by hand before the first live call:
    and `input.postEventAccess` true, while `enabled` stays false until the config or
    `--enable` opts in.
 
+### Live safety controls (cursor takeover and double-Esc)
+
+`cursor.mjs` exports `createCursorReader`, which wraps the input helper's read-only
+`cursor_position` action (`CGEvent.location` global display points) and returns an async
+reader resolving to `{ x, y }` or `null`. It never moves the pointer and never throws:
+a missing helper, non-zero exit or malformed output yields `null`. The live loop passes
+this reader as `cursorPosition`; `loop.mjs` compares successive reads against
+`userTakeoverPx` (default 15, config `live.userTakeoverPx`) and pauses with reason
+`user_takeover` when the pointer moved while the agent was idle and its last action did
+not move it. `live.userTakeover false` disables the reader.
+
+`esc-stop.mjs` exports `ensureEscStopBinary` and `startEscStopMonitor`. The helper
+`adapters/esc-stop.swift` is a passive, listen-only event monitor compiled into the
+same temp cache keyed by source sha; it reports ready as JSON and emits
+`{"event":"esc_stop"}` on a double `Escape` within 1.0 s, ignoring autorepeat and
+`Command`/`Control`/`Option` modifiers, without consuming the event. The monitor prints
+readiness within `timeoutMs` (5000 ms default), rejects its `ready` promise on compile
+failure, spawn error or early exit, and its `stop()` kills the child idempotently with
+SIGTERM then SIGKILL.
+
+`live-safety.mjs` holds the three shared resolvers the live entry points (`voice.mjs`
+`createLiveSession` and `cli.mjs` `runLiveLoop`) use so the wiring is not duplicated:
+
+- `resolveLiveStringHelper({ config, stringHelper, create, env })` returns an explicit
+  helper unchanged, returns `null` when `config.stringHelper.enabled` is false, and
+  otherwise builds `createStringHelper` from the config options, catching construction
+  errors to `null`.
+- `resolveLiveCursorPosition({ config, cursorPosition, create, enabled })` returns an
+  explicit reader function unchanged, returns `null` when disabled or `live.userTakeover`
+  is false, and otherwise builds a `createCursorReader` function, catching failures.
+- `withEscStopMonitor(loop, { config, enabled, onStop, monitorFactory, log })` starts the
+  monitor before `loop.run()`, wires `onTrigger` to call `loop.abort("user_esc_stop")`
+  once, and always calls `monitor.stop()` in `finally`. A monitor `ready` rejection or
+  factory failure is caught (optionally logged as `esc_monitor_unavailable`) so the
+  loop still runs without the Esc monitor. `enabled: false` or `live.escStop: false`
+  just returns `loop.run()`. Tests inject `escMonitorFactory` through `createLiveSession`
+  or `runLoop` deps, so hermetic tests never spawn the real Swift monitor.
+
 ## Voice seat
 
 The voice channel is the spoken command surface for the controller. The audio
@@ -1205,11 +1310,15 @@ and a short honest sentence in the caller's language (RU `Сейчас не мо
 ответить, нет связи с моделью.`, EN `I cannot reach the language model right
 now.`); success returns `{ ok:true, text }` with the trimmed non-empty content.
 
-`createVoiceDriver` accepts a `chatAnswer` option (defaulting lazily to
-`createChatBrain({ env })`; tests inject a fake so no network is touched). Chat
-turns append `{role:"user"}` and `{role:"assistant"}` to an in-memory history
-bounded to the last 10 messages and log `voice_chat_answer` with `id`, `ok`,
-`reason`, `chars` and `latency_ms` (never the reply text or a key).
+`createVoiceDriver` accepts `chatAnswer` (defaulting lazily to
+`createChatBrain({ env })`), `chatBrain`, `chatDecider` (a function or an object with
+`decide`), `chatDeciderTimeoutMs` (default `VOICE_CHAT_DECIDER_TIMEOUT_MS` = 12000 ms),
+`fetchImpl`, and `sessionDeps` spread into the default `createLiveSession` runner so
+callers can inject the string helper, cursor reader and Esc monitor factories. Tests
+inject fakes so no network is touched. Chat turns append `{role:"user"}` and
+`{role:"assistant"}` to an in-memory history bounded to the last 10 messages and log
+`voice_chat_answer` with `id`, `ok`, `reason`, `chars` and `latency_ms` (never the reply
+text or a key).
 
 ### Router grammar
 
@@ -1259,19 +1368,37 @@ HH:MM.` or `It is HH:MM.` from the local clock, with no model call.
    `дальше`, `сделай`, `go`, `now`, `then`, `press`, `click`, `type`, `use`,
    `jump`, `move`, ...) is marked `steering: true` by `isSteeringDirective`.
 
+`handleAsk` runs `classifyVoiceRequest` first. The fast-path intents `stop`, `pause`,
+`resume`, `confirm`, `status`, `help` and `none`, plus local clock questions
+(`chatKind: "time"`), bypass the LLM. Every other utterance is sent to
+`decideVoiceRoute`, which calls `chatDecider` (default `createChatDecider({ env })`)
+with `{ text, history, goalStatus, pendingConfirm, screenContext }` under
+`chatDeciderTimeoutMs` (12000 ms default) and maps the decision through
+`routeFromDecision`:
+
+- `chat` -> a chat route using `decision.text` as the precomputed answer when
+  non-empty; a missing/unavailable/timed-out decider also routes to `chat`, so a raw
+  ASR utterance never starts a desktop goal on decider failure.
+- `goal.new` -> a new-goal route (`forceNew`) when `decision.goal` is at least 3 chars,
+  else chat with `decision.text` or a clarifying question.
+- `goal.steer` -> a steering route (`steering: true`, `forceSteer: true`) when a session
+  is active, else a new-goal route when `decision.goal` is non-empty, else chat.
+- `goal.stop` / `goal.pause` / `goal.resume` -> control intents `stop` / `pause` /
+  `resume`; `confirm.yes` / `confirm.no` -> confirm routes with `ok: true` / `ok: false`.
+
 ### Dispatch contract
 
-`chat` answers via the chat brain with `{ text, history, goalStatus }` and
-replies `answer` text; it never starts a `kind:"computer"` session and never
-steers the active session. `goal` (and the legacy `free` lane) prefers steering
-the active session when `isSteeringDirective(text)` holds: `active.steer(text)`
-returns `{ok:false, reason:"loop_finished"}` -> clear the session and start a
-fresh goal via `requestSessionStart`; otherwise reply the localized steering ack
-(`Steering: <text>.` / `Уточняю цель: <text>.`). Any other directive, or a
-directive with no active session, replaces the session through
-`requestSessionStart` (abort + settle + start) and replies the localized start
-ack (`Starting: <goal>.` / `Запускаю: <goal>.`). `new_goal` always replaces and
-uses the same localized start ack.
+`chat` answers with the precomputed decider/local-clock answer when the route carries
+one, else via the chat brain with `{ text, history, goalStatus }`, and replies `answer`
+text; it never starts a `kind:"computer"` session and never steers the active session.
+`goal` (and the legacy `free` lane) prefers steering the active session when the route
+is a decider `goal.steer` or `isSteeringDirective(text)` holds: `active.steer(text)`
+returns `{ok:false, reason:"loop_finished"}` -> clear the session and start a fresh goal
+via `requestSessionStart`; otherwise reply the steering ack (`Got it.` / `Принял.`).
+Any other directive, a decider `goal.new` (`forceNew`) or a directive with no active
+session replaces the session through `requestSessionStart` (abort + settle + start) and
+replies the start ack (`On it, starting now.` / `Хорошо, делаю.`). `new_goal` always
+replaces and uses the same start ack.
 
 When the confirmation mailbox holds an unexpired pending question, a `goal`
 directive never steers or starts a session: it replies the localized reminder
@@ -1280,12 +1407,21 @@ directive never steers or starts a session: it replies the localized reminder
 `pause`, `resume`, `status`, `help`, `new_goal` and pure `chat` questions still
 work while a confirmation waits (chat answers without clearing the mailbox).
 
-`sessionSettledSpeech(goal, result, lang = "en")` keeps the exact English
-strings when `lang` is `"en"` and returns Russian equivalents for `"ru"`
-(`Готово: ...`, `Завершено: ...`, `Остановлено: ...`, `Остановлено по лимиту
-шагов: ...`, `Нужно ваше подтверждение: ...`, `Контроллер остановился с
-ошибкой: ...`). The driver passes `"ru"` when the last caller utterance or the
-session goal contains Cyrillic (`/\u0400-\u04FF/`).
+The start and steering acknowledgements are non-echo strings: `startingAck(goal)`
+replies `On it, starting now.` for English goals and `Хорошо, делаю.` for Russian;
+`steeringAck(text)` replies `Got it.` or `Принял.`. `sessionSettledSpeech(goal, result,
+lang = "en")` keeps the exact English strings when `lang` is `"en"` and returns Russian
+equivalents for `"ru"`: `done` speaks the first non-empty summary/answer/text field
+that differs from the goal, else `Done.` / `Готово.`; `stopped_by_owner` speaks
+`Stopped.` / `Остановлено.`; `max_steps` speaks `Stopped at the step limit.` /
+`Остановилось на лимите шагов.`; `needs_owner` / `escalated` speaks `I need your input.
+<question>` / `Нужно ваше решение. <question>` or `I need your input.` / `Нужна ваша
+помощь.`; `error` speaks `Something went wrong: <reason>.` / `Произошла ошибка:
+<reason>.`. The driver passes `"ru"` when the last caller utterance or the session goal
+contains Cyrillic (`/\u0400-\u04FF/`). Spoken `say` replies are deduplicated within
+`SPOKEN_DEDUPE_MS` (8000 ms) by normalized text, logging `voice_say_deduped` when a
+repeat is dropped. A done live session attaches `result.answer` from
+`stringHelper.summarize` under a timeout when the helper is available.
 
 ### Child controller mode (`FISH_VOICE_CONTROLLER_MODE=1`)
 
@@ -1395,7 +1531,9 @@ The driver writes `voice-status.json` atomically (temp file plus rename, dir
 
 ```
 {
-  running: boolean, listening: boolean, pid: number | null,
+  running: boolean, listening: boolean,
+  listeningReason: string | null, connection: string | null,
+  pid: number | null,
   startedAt: ISO string | null, updatedAt: ISO string,
   lastAsk: { text, at } | null, lastReply: { text, at } | null,
   activeSession: { goal, steps, startedAt } | null,
@@ -1409,7 +1547,9 @@ refreshed on every ask, reply, session start or stop and step change, and
 
 `listening` starts `false` and becomes `true` only when the voice child reports
 `listening: true` over its `listening` IPC message, which the child derives from
-actual microphone PCM flow. The driver clears `listening` on child
+actual microphone PCM flow. The same message supplies `listeningReason` (clipped to 80
+chars) and `connection` (clipped to 40 chars); the driver records them and logs a
+`listening` event when any of the three changes. The driver clears `listening` on child
 `listening: false`, on child `fatal`, on child exit and when no `listening`
 message arrives within `CHILD_LISTENING_STALE_MS` (10000 ms by default,
 overridable per driver via `childListeningStaleMs`). Because Fish Realtime WebSocket

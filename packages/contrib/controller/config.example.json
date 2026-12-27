@@ -111,6 +111,16 @@
       "maxOutputBytes": 8192
     }
   },
+  "stringHelper": {
+    "enabled": true,
+    "baseUrl": "https://llm.agent-zero.ai/v1",
+    "model": "deepseek-v4-1-flash-1214",
+    "fallbackModels": ["mistral-5-flash"],
+    "keyEnvs": ["AGENT_ZERO_API_KEY_P0"],
+    "maxTokens": 240,
+    "timeoutMs": 12000,
+    "temperature": 0
+  },
   "voice": {
     "clientPath": null,
     "idleDisconnectMs": 45000,
@@ -125,7 +135,10 @@
     "jpegQuality": 60,
     "axMaxDepth": 8,
     "axMaxNodes": 200,
-    "ocrFallbackBelow": 5
+    "ocrFallbackBelow": 5,
+    "userTakeover": true,
+    "userTakeoverPx": 15,
+    "escStop": true
   },
   "daemon": {
     "enabled": false,

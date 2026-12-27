@@ -948,6 +948,9 @@ test("live config defaults, env override and strict validation", () => {
     axMaxDepth: 8,
     axMaxNodes: 200,
     ocrFallbackBelow: 5,
+    userTakeover: true,
+    userTakeoverPx: 15,
+    escStop: true,
   });
   const enabled = applyEnvOverrides(config, {
     env: { JEV_CONTROLLER_LIVE_ENABLED: "true" },
