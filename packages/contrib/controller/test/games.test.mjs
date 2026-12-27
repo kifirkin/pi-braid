@@ -262,7 +262,10 @@ test("matchGame resolves exact, prefix, substring, play wrappers, Russian and fr
   assert.equal(fromUnquoted.source, "curated");
 
   const customDir = join(root, "MANIFEST");
-  const fromQuoted = matchGame(`anything at all from "${customDir}"`, games);
+  const fromQuoted = matchGame(
+    `anything at all from ${JSON.stringify(customDir)}`,
+    games,
+  );
   assert.ok(fromQuoted);
   assert.equal(fromQuoted.id, "MANIFEST");
   assert.equal(fromQuoted.title, "Custom Game");
