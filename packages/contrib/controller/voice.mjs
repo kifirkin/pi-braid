@@ -42,24 +42,9 @@ import {
   resolveAuditDir,
   resolveConfirmStateDir,
 } from "./config.mjs";
-import {
-  GAME_ALLOWED_ACTIONS,
-  GAME_APP_NAME,
-  GAME_THRESHOLDS,
-  buildGameGoal,
-  createGameScopedSender,
-  createJevController,
-  createLiveTransport,
-} from "./controller.mjs";
-import {
-  DEFAULT_GAMES_DIR,
-  discoverGames,
-  launchGame,
-  matchGame,
-  stopGame,
-} from "./games.mjs";
+import { createJevController, createLiveTransport } from "./controller.mjs";
 import { CHAT_HISTORY_TURNS, createChatBrain } from "./chat-brain.mjs";
-import { createExecutor, plan as planExecutor } from "./executor.mjs";
+import { createExecutor } from "./executor.mjs";
 import { createControllerLoop, DEFAULT_LOOP_LIMITS } from "./loop.mjs";
 import { createPersistentOcrRunner } from "./perception/ocr-helper.mjs";
 
@@ -78,7 +63,7 @@ export const DEFAULT_CHILD_STOP_TIMEOUT_MS = 1500;
 export const DEFAULT_CHILD_KILL_TIMEOUT_MS = 500;
 
 export const HELP_TEXT =
-  "I drive the computer by voice. Say a goal like open Calculator or play Dune 2 to start a session. While a session runs, say stop, pause, continue, status, help, or yes and no for a confirmation; anything else steers the current goal.";
+  "I drive the computer by voice. Say a goal like open Calculator or open Notes and write a note to start a session. While a session runs, say stop, pause, continue, status, help, or yes and no for a confirmation; anything else steers the current goal.";
 
 // ── Paths and key resolution ────────────────────────────────────────────────
 
@@ -345,9 +330,9 @@ const NEW_GOAL_RE =
   /^(?:new\s+goal|change\s+goal|change\s+the\s+goal|set\s+goal|switch\s+(?:to\s+)?goal)[\s:,-]+(.+)$/iu;
 const RU_NEW_GOAL_RE =
   /^(?:другая\s+цель|новая\s+цель|смени\s+цель|измени\s+цель|поменяй\s+цель|сменить\s+цель)[\s:,-]+(?:на\s+)?(.+)$/iu;
-const CHANGE_GAME_RE =
+const CHANGE_PLAY_RE =
   /^(?:change|switch)\s+(?:the\s+)?game(?:\s+to)?[\s:,-]+(.+)$/iu;
-const RU_CHANGE_GAME_RE =
+const RU_CHANGE_PLAY_RE =
   /^(?:смени\s+игру|поменяй\s+игру|другая\s+игра)[\s:,-]+(?:на\s+)?(.+)$/iu;
 
 function trimGoalText(text) {
@@ -384,18 +369,11 @@ function cleanBody(text) {
     .trim();
 }
 
-/** Classify a goal into the controller's generic session kind. A `Play X`
- *  goal (or Russian `поиграй в X`) is a game-kind session whose game name is
- *  the play target; every other goal is a computer session. */
+/** Every spoken goal is an ordinary computer session: play forms keep their
+ *  full goal text and run through the general desktop loop like any other
+ *  task. */
 export function classifyGoal(goal) {
-  const text = String(goal ?? "").trim();
-  for (const pattern of [PLAY_RE, RU_PLAY_RE]) {
-    const match = pattern.exec(text);
-    if (match) {
-      const game = trimGoalText(match[1]);
-      if (game) return { kind: "game", game };
-    }
-  }
+  void goal;
   return { kind: "computer", game: null };
 }
 
@@ -435,14 +413,14 @@ export function routeUtterance(text) {
       return {
         intent: "new_goal",
         goal,
-        kind: "game",
-        game: rest,
+        kind: "computer",
+        game: null,
         via: "play",
         text: body,
       };
     }
   }
-  for (const pattern of [CHANGE_GAME_RE, RU_CHANGE_GAME_RE]) {
+  for (const pattern of [CHANGE_PLAY_RE, RU_CHANGE_PLAY_RE]) {
     const match = pattern.exec(body);
     if (match) {
       const rest = trimGoalText(match[1]);
@@ -451,9 +429,9 @@ export function routeUtterance(text) {
       return {
         intent: "new_goal",
         goal,
-        kind: "game",
-        game: rest,
-        via: "change_game",
+        kind: "computer",
+        game: null,
+        via: "change_play",
         text: body,
       };
     }
@@ -482,7 +460,7 @@ const TIME_QUESTION_RE =
   /^(?:which\s+time(?:\s+is\s+it)?|what(?:'s|\s+is)?\s+the\s+time|what\s+time\s+is\s+it|tell\s+me\s+the\s+time|который\s+(?:сейчас\s+)?час|сколько\s+(?:сейчас\s+)?времени|какое\s+(?:сейчас\s+)?время)$/iu;
 
 const DESKTOP_ACTION_RE =
-  /(?<![\p{L}\p{N}])(?:открой(?:те)?|закрой(?:те)?|нажми(?:те)?|запусти(?:те)?|введи(?:те)?|выбери(?:те)?|переключись(?:те)?|сфокусируйся(?:те)?|покажи(?:те)?|посмотри(?:те)?|сделай(?:те)?|найди(?:\s+файл)?|набери(?:те)?|кликни(?:те)?|open|close|click|type|launch|run|press|play|select|choose|look\s+at|show\s+me|find\s+(?:the\s+)?file|switch\s+to|focus\s+on|go\s+to|take\s+a\s+screenshot)(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:открой(?:те)?|закрой(?:те)?|нажми(?:те)?|запусти(?:те)?|введи(?:те)?|выбери(?:те)?|переключись(?:те)?|сфокусируйся(?:те)?|покажи(?:те)?|посмотри(?:те)?|сделай(?:те)?|найди(?:\s+файл)?|набери(?:те)?|кликни(?:те)?|посчитай(?:те)?|вычисли(?:те)?|прочитай(?:те)?|проверь(?:те)?\s+почту|сыграй(?:те)?|open|close|click|type|launch|run|press|play|select|choose|look\s+at|show\s+me|find\s+(?:the\s+)?file|switch\s+to|focus\s+on|go\s+to|take\s+a\s+screenshot|read\s+(?:(?:my|the|recent|new|latest)\s+)*(?:e-?mails?|mail)|check\s+(?:(?:my|the|recent|new)\s+)*(?:e-?mails?|mail)|calculate|compute)(?![\p{L}\p{N}])/iu;
 
 const CHAT_STEM_RE =
   /^(?:расскажи(?:те)?|скажи(?:те)?|привет(?:ствую)?|здравствуй(?:те)?|доброе\s+утро|добрый\s+(?:день|вечер)|почему|зачем|кто\s+такой|кто\s+такая|что\s+ты\s+(?:думаешь|умеешь)|как\s+(?:дела|ты|жизнь)|спасибо|благодарю|молодец|tell\s+me|hello|hi\b|hey\b|how\s+are\s+you|how\s+is\s+it\s+going|how\s+is\s+braid|who\s+is|why\b|thanks|thank\s+you|good\s+morning|good\s+evening)(?![\p{L}\p{N}])/iu;
@@ -845,11 +823,6 @@ function voiceSessionError(reason, status = null) {
   return err;
 }
 
-function sleepSyncMs(ms) {
-  const buf = new Int32Array(new SharedArrayBuffer(4));
-  Atomics.wait(buf, 0, 0, ms);
-}
-
 /**
  * Create one live controller session over the same boundaries `cli.mjs run
  * --live` uses: live capture/AX/input adapters, the routed decision client,
@@ -885,9 +858,6 @@ export function createLiveSession({
   baseDir = MODULE_DIR,
   runId = null,
   pollMs = DEFAULT_POLL_MS,
-  launchGameFn = null,
-  stopGameFn = null,
-  gameSpec = null,
 } = {}) {
   if (!config || typeof config !== "object") {
     throw new Error("voice session: config is required");
@@ -900,9 +870,23 @@ export function createLiveSession({
   }
   const safety = compileSafety(config.safety);
   let persistentRunner = null;
-  let activeGameHandle = null;
-  let gameStopped = false;
-  let loopGoal = goal;
+  const sessionKind =
+    typeof kind === "string" && kind.trim() && kind.trim() !== "game"
+      ? kind.trim()
+      : "computer";
+  const rawGoal = typeof goal === "string" ? goal.trim() : "";
+  const gameText = typeof game === "string" ? game.trim() : "";
+  let loopGoal = rawGoal;
+  if (gameText) {
+    const genericGoal =
+      !rawGoal ||
+      /^(?:play|run|start|open|game)(?:\s+(?:a|the))?(?:\s+game)?$/iu.test(
+        rawGoal,
+      );
+    if (genericGoal) {
+      loopGoal = rawGoal ? `${rawGoal} ${gameText}` : `Play ${gameText}`;
+    }
+  }
   let boundaries;
   if (
     typeof perceive === "function" &&
@@ -915,10 +899,7 @@ export function createLiveSession({
       capture ??
       createCaptureAdapter({
         run,
-        maxEdge:
-          kind === "game"
-            ? (config.games?.captureMaxEdge ?? 640)
-            : config.live.captureMaxEdge,
+        maxEdge: config.live.captureMaxEdge,
         jpegQuality: config.live.jpegQuality,
       });
     const captureStatus = captureAdapter.status();
@@ -948,98 +929,12 @@ export function createLiveSession({
           : createPersistentOcrRunner({});
     }
     let seq = 0;
-    let gamePerceiveScope = { app: "", pid: null };
-    if (kind === "game") {
-      const gamesDir = config.games?.dir ?? DEFAULT_GAMES_DIR;
-      const discovered = gameSpec
-        ? []
-        : discoverGames({ rootDir: gamesDir, env });
-      const spec =
-        gameSpec ??
-        matchGame(game || goal, discovered) ??
-        matchGame(`play from ${game || goal}`, discovered);
-      if (!spec) {
-        if (persistentRunner) {
-          try {
-            void persistentRunner.close();
-          } catch {
-            // best-effort close
-          }
-        }
-        throw voiceSessionError("game_not_found", {
-          game: game || goal,
-          gamesDir,
-        });
-      }
-      try {
-        activeGameHandle = (launchGameFn ?? launchGame)(spec, {
-          binary: config.games?.dosboxBinary ?? undefined,
-          cycles: config.games?.cycles ?? null,
-          sound: config.games?.sound !== false,
-          windowWidth: config.games?.windowWidth ?? 960,
-          windowHeight: config.games?.windowHeight ?? 600,
-          baseWorkRoot: config.games?.baseWorkRoot || undefined,
-          env,
-        });
-        const deadline = Date.now() + (config.games?.launchTimeoutMs ?? 15000);
-        let sawWindow = false;
-        while (Date.now() < deadline) {
-          try {
-            const d = axAdapter.dump({ pid: activeGameHandle.pid });
-            const wb = d?.windowBounds;
-            const wbOk =
-              wb &&
-              ((Number(wb.w) > 0 && Number(wb.h) > 0) ||
-                (Array.isArray(wb) && Number(wb[2]) > 0 && Number(wb[3]) > 0));
-            if (
-              wbOk ||
-              (Array.isArray(d?.nodes) && d.nodes.length > 0) ||
-              (Array.isArray(d?.axNodes) && d.axNodes.length > 0)
-            ) {
-              sawWindow = true;
-              break;
-            }
-          } catch {
-            // Window not registered yet; retry until deadline.
-          }
-          sleepSyncMs(200);
-        }
-        if (!sawWindow) {
-          throw voiceSessionError("game_window_timeout", {
-            pid: activeGameHandle.pid,
-          });
-        }
-        gamePerceiveScope = { app: GAME_APP_NAME, pid: activeGameHandle.pid };
-        loopGoal = buildGameGoal(spec, game && game !== spec.title ? game : "");
-      } catch (err) {
-        if (activeGameHandle) {
-          try {
-            void Promise.resolve(
-              (stopGameFn ?? stopGame)(activeGameHandle, { timeoutMs: 3000 }),
-            ).catch(() => {});
-          } catch {
-            // best-effort cleanup
-          }
-        }
-        if (persistentRunner) {
-          try {
-            void persistentRunner.close();
-          } catch {
-            // best-effort close
-          }
-        }
-        throw err;
-      }
-    }
     const livePerceive = () =>
       perceiveLive({
         capture: captureAdapter,
         ax: axAdapter,
         ocr: typeof runOcr === "function" ? runOcr : undefined,
         ocrRunner: persistentRunner ?? undefined,
-        ...(activeGameHandle
-          ? { app: gamePerceiveScope.app, pid: gamePerceiveScope.pid }
-          : {}),
         ocrFallbackBelow: config.live.ocrFallbackBelow,
         caps: config.caps,
         languages: config.ocr.languages,
@@ -1055,17 +950,10 @@ export function createLiveSession({
         fetchImpl: fetchImpl ?? undefined,
         baseDir,
       }),
-      thresholds: activeGameHandle
-        ? {
-            ...GAME_THRESHOLDS,
-            minActionProb:
-              config.games?.minActionProb ?? GAME_THRESHOLDS.minActionProb,
-          }
-        : config.thresholds,
+      thresholds: config.thresholds,
       safety,
-      textQuestion: activeGameHandle ? false : config.textQuestion === true,
-      autopilot: Boolean(activeGameHandle),
-      allowedActions: GAME_ALLOWED_ACTIONS,
+      textQuestion: config.textQuestion === true,
+      runShellEnabled: config.tools?.runShell?.enabled === true,
     });
     const liveDecide = ({ goal: goalText, state, frame, ownerNotes }) =>
       controller({
@@ -1076,31 +964,18 @@ export function createLiveSession({
         ownerNotes,
       });
     const liveSender = createLiveSender({ run, enabled: true, safety });
-    if (activeGameHandle) {
-      try {
-        liveSender({
-          kind: "focus_window",
-          params: {
-            title: "",
-            pid: activeGameHandle.pid,
-            app: GAME_APP_NAME,
-          },
-        });
-      } catch {
-        // Loop can refocus on later steps.
-      }
-    }
     boundaries = {
       perceive: livePerceive,
       decide: liveDecide,
-      sender: activeGameHandle
-        ? createGameScopedSender(liveSender, {
-            pid: activeGameHandle.pid,
-            app: GAME_APP_NAME,
-          })
-        : liveSender,
+      sender: liveSender,
     };
   }
+  const runShellConfig =
+    config.tools?.runShell &&
+    typeof config.tools.runShell === "object" &&
+    !Array.isArray(config.tools.runShell)
+      ? config.tools.runShell
+      : null;
   const executor = createExecutor({
     sender: boundaries.sender,
     safety,
@@ -1108,12 +983,13 @@ export function createLiveSession({
     goal: loopGoal,
     confirmationTtlMs: config.executor?.confirmationTtlMs,
     auditTypedText: config.executor?.auditTypedText,
+    ...(runShellConfig ? { runShell: runShellConfig } : {}),
   });
   const startedAt = now();
   const effectiveRunId =
     typeof runId === "string" && runId.trim()
       ? sanitizeRunId(runId)
-      : sanitizeRunId(`voice-${kind}-${startedAt}`);
+      : sanitizeRunId(`voice-${sessionKind}-${startedAt}`);
   const audit = createAuditLog({
     dir: runsDir,
     runId: effectiveRunId,
@@ -1159,19 +1035,10 @@ export function createLiveSession({
       maxSteps:
         Number.isInteger(maxSteps) && maxSteps >= 1
           ? maxSteps
-          : activeGameHandle
-            ? (config.games?.maxSteps ?? 120)
-            : (config.loop?.maxSteps ?? DEFAULT_LOOP_LIMITS.maxSteps),
-      maxConsecutiveRefusals: activeGameHandle
-        ? (config.games?.maxConsecutiveRefusals ?? 5)
-        : (config.loop?.maxConsecutiveRefusals ??
-          DEFAULT_LOOP_LIMITS.maxConsecutiveRefusals),
-      ...(activeGameHandle
-        ? {
-            stepIntervalMs: config.games?.stepIntervalMs ?? 250,
-            maxDurationMs: config.games?.maxDurationMs ?? 300000,
-          }
-        : {}),
+          : (config.loop?.maxSteps ?? DEFAULT_LOOP_LIMITS.maxSteps),
+      maxConsecutiveRefusals:
+        config.loop?.maxConsecutiveRefusals ??
+        DEFAULT_LOOP_LIMITS.maxConsecutiveRefusals,
     },
     confirmationChannel: {
       dir: stateDir,
@@ -1185,17 +1052,6 @@ export function createLiveSession({
     return loop.abort(reason);
   }
 
-  async function closeGameOnSettle() {
-    if (activeGameHandle && keep === false && !gameStopped) {
-      gameStopped = true;
-      try {
-        await (stopGameFn ?? stopGame)(activeGameHandle, { timeoutMs: 5000 });
-      } catch {
-        // best-effort cleanup on settle
-      }
-    }
-  }
-
   const settled = Promise.resolve()
     .then(() => loop.run())
     .then(
@@ -1207,7 +1063,6 @@ export function createLiveSession({
             /* helper shutdown is best-effort on session settle */
           }
         }
-        await closeGameOnSettle();
         return {
           ...result,
           auditPath: audit.path,
@@ -1222,9 +1077,8 @@ export function createLiveSession({
             /* helper shutdown is best-effort on session settle */
           }
         }
-        await closeGameOnSettle();
         return {
-          goal,
+          goal: loopGoal,
           status: "error",
           reason: "session_error",
           error: {
@@ -1259,48 +1113,17 @@ export function createLiveSession({
     };
   }
 
-  // Close the game window on a stop or shutdown only when the caller passed
-  // --no-keep and the session was a game-kind session; the default leaves
-  // launched windows open.
+  // General desktop sessions leave app windows open by default; the release
+  // hook keeps its handle shape for callers that pass --no-keep.
   async function release({ keep: keepOpen = true } = {}) {
-    if (keepOpen !== false) return { ok: true, skipped: true };
-    if (kind !== "game") return { ok: true, skipped: true };
-    if (!aborted) return { ok: true, skipped: true };
-    if (activeGameHandle) {
-      if (gameStopped) return { ok: true, alreadyStopped: true };
-      gameStopped = true;
-      try {
-        const result = await (stopGameFn ?? stopGame)(activeGameHandle, {
-          timeoutMs: 5000,
-        });
-        const ok = result?.ok !== false;
-        log("voice_game_release", { goal: clipText(goal), ok });
-        return { ok, result };
-      } catch (err) {
-        return { ok: false, error: String(err?.message ?? err) };
-      }
-    }
-    try {
-      const intent = planExecutor(
-        { action: "key", key: "cmd+q", outcome: "act", reason: "no_keep" },
-        { goal },
-      );
-      if (!intent?.ok) {
-        return { ok: false, reason: intent?.reason ?? "invalid_intent" };
-      }
-      const result = await boundaries.sender(intent);
-      const ok = result?.ok !== false;
-      log("voice_session_release", { goal: clipText(goal), ok });
-      return { ok, result };
-    } catch (err) {
-      return { ok: false, error: String(err?.message ?? err) };
-    }
+    void keepOpen;
+    return { ok: true, skipped: true };
   }
 
   return {
-    goal,
-    kind,
-    game,
+    goal: loopGoal,
+    kind: sessionKind,
+    game: null,
     keep,
     startedAt,
     runId: effectiveRunId,
@@ -1514,6 +1337,7 @@ export function createVoiceDriver({
   };
 
   let active = null;
+  let lastRun = null;
   let shuttingDown = false;
   let doneResolved = false;
   let lastUtteranceText = "";
@@ -1696,7 +1520,8 @@ export function createVoiceDriver({
   function chatGoalStatus() {
     const pending = unexpiredPending();
     const sessionSnapshot = active ? readSessionState(active) : null;
-    if (!active && !pending) return null;
+    if (!active && !pending && !lastRun) return null;
+    const lastRunPart = lastRun ? { lastRun } : {};
     if (!active) {
       return {
         running: false,
@@ -1704,7 +1529,8 @@ export function createVoiceDriver({
         status: "idle",
         steps: 0,
         lastAction: null,
-        pendingConfirm: true,
+        pendingConfirm: Boolean(pending),
+        ...lastRunPart,
       };
     }
     return {
@@ -1716,7 +1542,18 @@ export function createVoiceDriver({
         : 0,
       lastAction: sessionSnapshot?.lastAction ?? null,
       pendingConfirm: Boolean(pending),
+      ...lastRunPart,
     };
+  }
+
+  function sanitizeChatAnswer(text, lang) {
+    const value = String(text ?? "").trim();
+    if (/^(?:Starting|Запускаю)(?:\b|:)/iu.test(value)) {
+      return lang === "ru"
+        ? "Я могу запустить это как задачу на рабочем столе, если вы попросите открыть или запустить."
+        : "I can start that as a desktop task if you ask me to open or run it.";
+    }
+    return value;
   }
 
   function appendChatHistory(role, content) {
@@ -1782,7 +1619,7 @@ export function createVoiceDriver({
         text: CHAT_FAILURE_TEXT[lang] ?? CHAT_FAILURE_TEXT.en,
       };
     }
-    const answerText = result.text.trim();
+    const answerText = sanitizeChatAnswer(result.text, lang);
     reply(id, answerText);
     appendChatHistory("user", question);
     appendChatHistory("assistant", answerText);
@@ -1903,6 +1740,50 @@ export function createVoiceDriver({
   }
 
   function onSessionSettled(session, result) {
+    const snapshot = readSessionState(session);
+    const stepList = Array.isArray(result?.steps) ? result.steps.length : null;
+    const summarySteps = Number(result?.summary?.steps);
+    const statusSteps = Number(snapshot?.steps);
+    lastRun = {
+      runId:
+        typeof result?.runId === "string"
+          ? result.runId
+          : typeof session.runId === "string"
+            ? session.runId
+            : null,
+      goal: typeof session.goal === "string" ? session.goal : "",
+      source: "voice",
+      startedAt: Number.isFinite(session.startedAt) ? session.startedAt : null,
+      settledAt: now(),
+      status:
+        typeof result?.status === "string"
+          ? result.status
+          : typeof snapshot?.status === "string"
+            ? snapshot.status
+            : "error",
+      reason:
+        typeof result?.reason === "string"
+          ? result.reason
+          : typeof snapshot?.reason === "string"
+            ? snapshot.reason
+            : null,
+      steps:
+        stepList !== null
+          ? stepList
+          : Number.isFinite(summarySteps)
+            ? summarySteps
+            : Number.isFinite(statusSteps)
+              ? statusSteps
+              : 0,
+      lastAction:
+        typeof snapshot?.lastAction === "string" ? snapshot.lastAction : null,
+      question:
+        typeof result?.question === "string"
+          ? result.question
+          : typeof snapshot?.question === "string"
+            ? snapshot.question
+            : null,
+    };
     if (active === session) {
       active = null;
       status.activeSession = null;
@@ -1927,9 +1808,26 @@ export function createVoiceDriver({
   }
 
   async function startSession({ goal, kind = null, game = null }) {
-    const classified = kind ? { kind, game: game ?? null } : classifyGoal(goal);
+    const requestedKind =
+      typeof kind === "string" && kind.trim() && kind.trim() !== "game"
+        ? kind.trim()
+        : "computer";
+    const classified = { kind: requestedKind, game: null };
+    const rawGoal = typeof goal === "string" ? goal : String(goal ?? "");
+    const gameText = typeof game === "string" ? game.trim() : "";
+    const genericGoal =
+      !rawGoal.trim() ||
+      /^(?:play|run|start|open|game)(?:\s+(?:a|the))?(?:\s+game)?$/iu.test(
+        rawGoal.trim(),
+      );
+    const sessionGoal =
+      gameText && genericGoal
+        ? rawGoal.trim()
+          ? `${rawGoal.trim()} ${gameText}`
+          : `Play ${gameText}`
+        : rawGoal;
     const ctx = {
-      goal,
+      goal: sessionGoal,
       kind: classified.kind,
       game: classified.game,
       runsDir,
@@ -1943,13 +1841,16 @@ export function createVoiceDriver({
     if (!session || typeof session !== "object") {
       throw new Error("session runner returned no session handle");
     }
-    if (typeof session.goal !== "string" || !session.goal) session.goal = goal;
+    if (typeof session.goal !== "string" || !session.goal) {
+      session.goal = sessionGoal;
+    }
     if (typeof session.kind !== "string") session.kind = classified.kind;
-    if (session.game === undefined) session.game = classified.game;
+    if (session.game === undefined) session.game = null;
     if (!Number.isFinite(session.startedAt)) session.startedAt = now();
     if (typeof session.voiceLang !== "string") {
       session.voiceLang =
-        languageOf(lastUtteranceText) === "ru" || languageOf(goal) === "ru"
+        languageOf(lastUtteranceText) === "ru" ||
+        languageOf(sessionGoal) === "ru"
           ? "ru"
           : "en";
     }

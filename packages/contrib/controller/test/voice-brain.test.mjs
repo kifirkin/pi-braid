@@ -538,7 +538,8 @@ test("classifier: control phrases stay unchanged and routeUtterance keeps its ol
   const play = classifyVoiceRequest("play Dune 2");
   assert.equal(play.intent, "new_goal");
   assert.equal(play.goal, "Play Dune 2");
-  assert.equal(play.kind, "game");
+  assert.equal(play.kind, "computer");
+  assert.equal(play.game, null);
   assert.equal(routeUtterance("расскажи, как дела?").intent, "free");
   assert.equal(routeUtterance("open Calculator").intent, "free");
   assert.equal(classifyVoiceRequest("").intent, "none");
@@ -959,4 +960,115 @@ test("chat brain retries fast HTTP 5xx once but never retries 4xx or timeouts", 
   assert.equal(rCap.ok, false);
   assert.equal(rCap.reason, "http_error");
   assert.equal(callsCap, 2);
+});
+
+test("classifier: spoken task imperatives are computer goals while small talk stays chat", () => {
+  for (const text of [
+    "open email and read",
+    "run calculator",
+    "read recent email",
+    "let's play dosbox",
+    "запусти досбокс",
+  ]) {
+    const route = classifyVoiceRequest(text);
+    assert.ok(
+      route.intent === "goal" || route.intent === "new_goal",
+      `${text} -> ${route.intent}`,
+    );
+    assert.equal(route.kind, "computer", text);
+  }
+  assert.equal(
+    classifyVoiceRequest("open email and read").goal,
+    "open email and read",
+  );
+  assert.equal(classifyVoiceRequest("run calculator").goal, "run calculator");
+  assert.equal(
+    classifyVoiceRequest("read recent email").goal,
+    "read recent email",
+  );
+  assert.equal(classifyVoiceRequest("запусти досбокс").goal, "запусти досбокс");
+  assert.equal(classifyVoiceRequest("let's play dosbox").goal, "Play dosbox");
+  for (const text of ["how are you?", "расскажи, как дела?", "который час"]) {
+    assert.equal(classifyVoiceRequest(text).intent, "chat", text);
+  }
+});
+
+test("driver: fabricated Starting and Запускаю chat replies become honest fallbacks", async (t) => {
+  const calls = [];
+  const h = startDriver(t, {
+    chatAnswer: async (args) => {
+      calls.push(args);
+      if (args.text.includes("\u043a\u0430\u043a")) {
+        return {
+          ok: true,
+          text: "\u0417\u0430\u043f\u0443\u0441\u043a\u0430\u044e: \u043e\u0442\u043a\u0440\u043e\u0439 \u043a\u0430\u043b\u044c\u043a\u0443\u043b\u044f\u0442\u043e\u0440.",
+        };
+      }
+      return { ok: true, text: "Starting: open Calculator." };
+    },
+  });
+  h.child.emitAsk({ id: "h1", request: "how are you?" });
+  await waitFor(() => h.child.answerFor("h1") !== null, "en fallback");
+  const en = h.child.answerFor("h1");
+  assert.match(en, /start that as a desktop task/i);
+  assert.equal(/^Starting\b/i.test(en), false);
+
+  h.child.emitAsk({
+    id: "h2",
+    request: "\u043a\u0430\u043a \u0434\u0435\u043b\u0430?",
+  });
+  await waitFor(() => h.child.answerFor("h2") !== null, "ru fallback");
+  const ru = h.child.answerFor("h2");
+  assert.match(
+    ru,
+    /\u043c\u043e\u0433\u0443 \u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u044c \u044d\u0442\u043e/,
+  );
+  assert.equal(
+    /^\u0417\u0430\u043f\u0443\u0441\u043a\u0430\u044e\b/.test(ru),
+    false,
+  );
+  assert.equal(h.sessionRunner.sessions.length, 0);
+  assert.equal(calls.length, 2);
+  assert.equal(
+    calls[1].history.at(-1).content.startsWith("I can start that"),
+    true,
+  );
+});
+
+test("driver: chat goalStatus carries lastRun after a settled session", async (t) => {
+  const calls = [];
+  const h = startDriver(t, {
+    chatAnswer: async (args) => {
+      calls.push(args);
+      return { ok: true, text: "The last run stopped with decide_error." };
+    },
+  });
+  h.child.emitAsk({ id: "s1", request: "open Calculator" });
+  await waitFor(() => h.child.answerFor("s1") !== null, "start reply");
+  const session = h.sessionRunner.sessions[0];
+  session.finish({
+    status: "error",
+    reason: "decide_error",
+    steps: [{ action: "click_element" }],
+    question: "Which button?",
+  });
+  await waitFor(() => h.child.says().length === 1, "settle speech");
+  h.child.emitAsk({ id: "q1", request: "what happened?" });
+  await waitFor(() => h.child.answerFor("q1") !== null, "chat reply");
+  const goalStatus = calls[0].goalStatus;
+  assert.equal(goalStatus.running, false);
+  assert.equal(goalStatus.status, "idle");
+  assert.deepEqual(goalStatus.lastRun, {
+    runId: null,
+    goal: "open Calculator",
+    source: "voice",
+    startedAt: session.startedAt,
+    settledAt: calls[0].goalStatus.lastRun.settledAt,
+    status: "error",
+    reason: "decide_error",
+    steps: 1,
+    lastAction: null,
+    question: "Which button?",
+  });
+  assert.equal(goalStatus.pendingConfirm, false);
 });

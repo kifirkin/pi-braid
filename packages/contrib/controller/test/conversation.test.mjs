@@ -154,7 +154,11 @@ test("auto mode sends pure chat to chatAnswer and never to the supervisor", asyn
   assert.equal(answers.length, 1);
   assert.equal(answers[0].text, "Привет, как дела?");
   assert.deepEqual(answers[0].history, []);
-  assert.deepEqual(answers[0].goalStatus, { activeRun: null, queue: [] });
+  assert.deepEqual(answers[0].goalStatus, {
+    activeRun: null,
+    queue: [],
+    lastRun: null,
+  });
 
   const second = await conversation.handle({
     text: "What can you help with?",
