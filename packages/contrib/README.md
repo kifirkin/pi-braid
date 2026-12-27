@@ -71,6 +71,38 @@ registered. Settings are read at extension load: restart the agent after changin
 - No skills. The skill catalog ships with `pi-braid`; the on-demand set is the `pi-braid-skills`
   package.
 
+## Release 0.15.1 notes
+
+Desktop controller text entry, post-action settling and launch recovery fixes
+verified end to end on live macOS:
+
+- Per-character keyboard typing: `input.swift` `type_text` now posts one
+  `keyDown`/`keyUp` pair per character (with `keyboardSetUnicodeString` on both
+  events, modifier flags cleared and surrogate pairs kept inside one grapheme
+  slice) instead of packing up to 20 UTF-16 units into a single event. Apps that
+  read physical `keyDown` characters (Calculator, terminals, games) previously
+  received only the first character of a multi-character string.
+- Post-burst HID drain: `type_text` waits 400 ms after the last posted event
+  before returning `ok`, so an immediate `afterKey` chord lands after the target
+  app has consumed and drawn the typed burst instead of inside an unconsumed
+  burst whose intermediate frame gets coalesced.
+- Action and goal calibration: `type_text` and `click_element` criteria steer
+  multi-character numbers, expressions and strings to keyboard entry while
+  keeping single-button clicks on `click_element`; `goal_reached` accepts numeric
+  formatting variants (`437 000` or `437,000` for `437000`); bidi marks and
+  non-breaking spaces are normalized in gateway element labels and values.
+- Loop step settle: `loop.stepIntervalMs` defaults to `150` ms (configurable,
+  `0` disables) and is passed from config into live and daemon session loops so
+  posted actions settle and redraw before the next capture.
+- Launch and target recovery: CLI host-tool discovery matches unique name
+  suffixes (for example `dosbox` to `dosbox-x`) and surfaces installed CLI paths
+  to `run_shell` planning; `resolveMacAppName` accepts common Russian app names;
+  unresolved `open_app` names and unresolved `click_element` targets on rich AX
+  screens re-perceive once with a recovery hint instead of failing or blind
+  clicking, window-scoped `click_point` honors `windowBounds`, `focus_window`
+  forwards `app`, and the loop stops A-B-A-B oscillation over an unchanged screen
+  with `no_progress`.
+
 ## Release 0.15.0 notes
 
 Desktop controller voice pipeline, native macOS floating capsule and supervised
