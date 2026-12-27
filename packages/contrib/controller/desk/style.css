@@ -639,6 +639,10 @@ button:disabled {
   .chat-row {
     max-width: 92%;
   }
+
+  .chat-messages {
+    max-height: min(38vh, 300px);
+  }
 }
 
 .inspector {
@@ -851,11 +855,22 @@ button:disabled {
 }
 
 @media (max-width: 1023px) {
+  .workspace-grid {
+    display: contents;
+  }
+
+  .conversation {
+    order: 1;
+  }
+
   .dock {
-    position: sticky;
-    bottom: 0;
-    z-index: 2;
-    padding: var(--space-md) 0;
+    order: 2;
+    position: static;
+  }
+
+  .inspector {
+    order: 3;
+    max-height: none;
   }
 }
 
