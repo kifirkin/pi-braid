@@ -71,6 +71,26 @@ registered. Settings are read at extension load: restart the agent after changin
 - No skills. The skill catalog ships with `pi-braid`; the on-demand set is the `pi-braid-skills`
   package.
 
+## Release 0.14.1 notes
+
+Hotfix for live JEV gateway acceptance of controller decisions:
+
+- Keep `runShellEnabled` requests on gateway-verified question types. Enabling
+  the shell tool now adds `run_shell` to the `action` choice criteria only and
+  never sends free-text questions, which the JEV gateway rejects with HTTP 400
+  (accepted question types are `noul`, `choice` and `score`), which previously
+  caused every run to fail its first step with `transport_error`.
+- Resolve shell commands deterministically from an explicit literal: new
+  `extractShellCommand` export extracts the text after a `command ...:` label
+  and quoted or backticked commands after run, execute or shell. The controller
+  checks a transport `text` answer, then `input.command` (or
+  `input.shellCommand`), then owner guidance and goal text, and otherwise asks
+  what to run with `command_missing` instead of inventing a command.
+- Record a bounded `transportError` field (message plus provider status and
+  error summary) on run audit decision entries when a decision call fails with
+  `transport_error`, so failed runs show the provider HTTP status directly in
+  the audit log.
+
 ## Release 0.14.0 notes
 
 Controller consolidation into one general desktop controller:
