@@ -85,7 +85,11 @@ export const DEFAULT_EXECUTOR = {
   dryRunSender: true,
 };
 
-export const DEFAULT_LOOP = { maxSteps: 40, maxConsecutiveRefusals: 4 };
+export const DEFAULT_LOOP = {
+  maxSteps: 40,
+  maxConsecutiveRefusals: 4,
+  stepIntervalMs: 150,
+};
 
 export const DEFAULT_TOOLS = {
   runShell: { enabled: true, timeoutMs: 15000, maxOutputBytes: 8192 },
@@ -561,6 +565,8 @@ function validateLoop(user, path, warnings) {
       expectFiniteNumber(user[key], at, { integer: true, min: 1, max: 1000 });
     } else if (key === "maxConsecutiveRefusals") {
       expectFiniteNumber(user[key], at, { integer: true, min: 1, max: 100 });
+    } else if (key === "stepIntervalMs") {
+      expectFiniteNumber(user[key], at, { integer: true, min: 0, max: 10000 });
     }
   }
 }

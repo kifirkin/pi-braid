@@ -1974,6 +1974,9 @@ async function runFixtureLoop(options, config, deps) {
     limits: {
       maxSteps: options.maxSteps ?? config.loop.maxSteps,
       maxConsecutiveRefusals: config.loop.maxConsecutiveRefusals,
+      ...(Number.isFinite(config.loop?.stepIntervalMs)
+        ? { stepIntervalMs: config.loop.stepIntervalMs }
+        : {}),
     },
     confirmationChannel: channel,
   });
@@ -2149,8 +2152,11 @@ async function runLiveLoop(options, config, deps) {
     limits: {
       maxSteps: options.maxSteps ?? config.loop.maxSteps,
       maxConsecutiveRefusals: config.loop.maxConsecutiveRefusals,
-      ...(options.stepIntervalMs != null
-        ? { stepIntervalMs: options.stepIntervalMs }
+      ...(Number.isFinite(options.stepIntervalMs ?? config.loop?.stepIntervalMs)
+        ? {
+            stepIntervalMs:
+              options.stepIntervalMs ?? config.loop.stepIntervalMs,
+          }
         : {}),
       ...(options.durationMs != null
         ? { maxDurationMs: options.durationMs }

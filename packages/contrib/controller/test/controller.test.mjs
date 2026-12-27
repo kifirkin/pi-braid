@@ -1200,21 +1200,33 @@ test("open_app derives the application name from the goal and drops the element 
   assert.equal(decision.target, undefined);
 });
 
-test("open_app without a deriveable name escalates with open_app_name_missing", () => {
+test("open_app without a deriveable name re-perceives with open_app_name_missing and hints next decision", () => {
   const transport = scriptedTransport([
     resultFor(makeAnswers({ actionChoice: "open_app", targetChoice: "e5" })),
+    resultFor(
+      makeAnswers({ actionChoice: "key", targetChoice: "none", key: "enter" }),
+    ),
   ]);
-  const decision = createJevController({ transport })({
+  const controller = createJevController({ transport });
+  const decision = controller({
     goal: "open the app",
     state: CALC_STATE,
     frameSeq: 0,
   });
-  assert.equal(decision.outcome, "escalate");
-  assert.equal(decision.action, "ask");
+  assert.equal(decision.outcome, "re-perceive");
+  assert.equal(decision.action, "read_screen");
   assert.equal(decision.reason, "open_app_name_missing");
-  assert.match(decision.question, /application/i);
   assert.equal("target" in decision, false);
   assert.equal("name" in decision, false);
+
+  const second = controller({
+    goal: "open the app",
+    state: CALC_STATE,
+    frameSeq: 1,
+  });
+  assert.equal(second.action, "key");
+  assert.match(transport.calls[1].state.goal_text, /open_app/);
+  assert.match(transport.calls[1].state.goal_text, /run_shell/);
 });
 
 test("an open_app confirmation proposes the goal-derived name, not the model's element id", () => {

@@ -788,7 +788,7 @@ test("confirm decisions carry the new action parameters in their proposal", () =
         targetChoice: "none",
         extra: { window: choice("Safari") },
       },
-      { action: "focus_window", title: "Safari" },
+      { action: "focus_window", title: "Safari", app: "Safari" },
     ],
     [
       {

@@ -688,6 +688,30 @@ test("compiled input helper prevalidates click_element axTarget without crashing
   assert.equal(typeof parsed.error, "string");
 });
 
+test("input.swift typeText posts one keyDown/keyUp pair per character with flags cleared and unicode on both events", () => {
+  const src = readFileSync(join(MODULE_DIR, "adapters", "input.swift"), "utf8");
+  const start = src.indexOf("func typeText(");
+  const end = src.indexOf("\nlet keyCodes:", start);
+  assert.ok(start >= 0 && end > start);
+  const body = src.slice(start, end);
+  assert.ok(body.includes("for character in text {"));
+  assert.equal(
+    body.includes("chunks.append(current)"),
+    false,
+    "typeText must not merge multiple characters into one CGEvent",
+  );
+  assert.ok(body.includes("down.flags = []") && body.includes("up.flags = []"));
+  const unicodeCalls = body.match(/\.keyboardSetUnicodeString\(/g) || [];
+  assert.equal(
+    unicodeCalls.length,
+    2,
+    "both keyDown and keyUp must carry keyboardSetUnicodeString",
+  );
+  const downPost = body.indexOf("down.post(tap:");
+  const upPost = body.indexOf("up.post(tap:");
+  assert.ok(downPost > 0 && upPost > downPost);
+});
+
 test("input.swift focusWindow tries focus attributes before failing on a failed AXRaise", () => {
   const src = readFileSync(join(MODULE_DIR, "adapters", "input.swift"), "utf8");
   const start = src.indexOf("func focusWindow(");

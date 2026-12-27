@@ -209,14 +209,15 @@ const ACTION_QUESTION = {
     "The goal_text is the owner's request. screen_state is a text summary of the current screen: the active app and window, the focused element, and candidate elements with ids, roles and labels. Which single next action moves the goal forward?",
   criteria: {
     click_element:
-      "Click one of the candidate elements in screen_state.elements.",
+      "Click one candidate button, icon, link or menu item by element id. Pick a real element id in target, never none, when choosing click_element. Do NOT use click_element to type a multi-digit number, arithmetic expression or string one character at a time; choose type_text for that.",
     click_point:
       "Click an arbitrary point on screen by choosing its column and row in point_x and point_y.",
     type_text:
-      "Type text from the goal, guidance or a text answer into a focused field.",
+      "Type text, numbers, math expressions or symbols directly via keyboard into the active window. Works in Calculator, terminals, text editors, search fields and forms even when no text field is focused. Strongly prefer type_text over clicking individual character or digit buttons whenever more than 2 characters or digits must be entered.",
     key: "Press a key or chord such as Enter, Escape, Cmd+Space or Cmd+C.",
     scroll: "Scroll the focused view to reveal more content.",
-    open_app: "Open or switch to an application named in the goal.",
+    open_app:
+      "Open or switch to an installed macOS .app application. Choose open_app only when an installed app bundle matches; CLI-only tools or non-.app programs use run_shell.",
     focus_window: "Bring an open window or application window to the front.",
     read_screen:
       "The screen_state is too thin to decide; read the screen again.",
@@ -336,7 +337,7 @@ const GOAL_REACHED_QUESTION = {
   instructions:
     "The goal stated in goal_text is already complete given screen_state. It is complete only when the screen visibly shows the requested end state.",
   criteria: {
-    true: "The screen visibly shows the goal_text end state achieved.",
+    true: "The screen visibly shows the goal_text end state achieved. Numeric values match even when written with thousands separators, spaces or different decimal formatting (437 000 or 437,000 equals 437000).",
     false:
       "At least one step remains, or the screen does not show the goal state.",
   },
@@ -722,20 +723,34 @@ export function resolvePointFromAnswers(answers, state, screenSize) {
   const yAnswer = choiceOf(answers?.point_y);
   const col = xAnswer.choice != null ? Number(xAnswer.choice) : Number.NaN;
   const row = yAnswer.choice != null ? Number(yAnswer.choice) : Number.NaN;
-  let point = pointCellToPixels(col, row, screenSize.width, screenSize.height);
-  if (
-    point &&
-    state?.captureScope === "window" &&
-    state.windowBounds &&
-    Number.isFinite(Number(state.windowBounds.x)) &&
-    Number.isFinite(Number(state.windowBounds.y))
-  ) {
-    point = {
-      x: Math.round(Number(state.windowBounds.x)) + point.x,
-      y: Math.round(Number(state.windowBounds.y)) + point.y,
-    };
-  }
-  return point;
+  const rawBounds =
+    state?.captureScope === "window" && isObject(state.windowBounds)
+      ? state.windowBounds
+      : null;
+  const bounds =
+    rawBounds &&
+    Number.isFinite(Number(rawBounds.x)) &&
+    Number.isFinite(Number(rawBounds.y))
+      ? {
+          x: Number(rawBounds.x),
+          y: Number(rawBounds.y),
+          w: Number(rawBounds.w ?? rawBounds.width),
+          h: Number(rawBounds.h ?? rawBounds.height),
+        }
+      : null;
+  const basePoint = pointCellToPixels(
+    col,
+    row,
+    bounds && bounds.w > 0 ? bounds.w : screenSize.width,
+    bounds && bounds.h > 0 ? bounds.h : screenSize.height,
+  );
+  if (!basePoint) return null;
+  return bounds
+    ? {
+        x: Math.round(bounds.x) + basePoint.x,
+        y: Math.round(bounds.y) + basePoint.y,
+      }
+    : basePoint;
 }
 
 /** Resolve the screen size in points used by click_point: state.screen first,
@@ -893,7 +908,7 @@ export function boundShellResult(raw) {
  *  questions can refer to it. */
 function stripBidiMarks(value) {
   return typeof value === "string"
-    ? value.replace(/[\u200e\u200f\u202a-\u202e]/g, "")
+    ? value.replace(/[\u200e\u200f\u202a-\u202e]/g, "").replace(/\u00a0/g, " ")
     : value;
 }
 
@@ -946,6 +961,7 @@ export function buildGatewayState(goal, state, { imageAsset, hostTools } = {}) {
         if (r.label != null) item.label = String(r.label).slice(0, 80);
         if (r.name != null) item.name = String(r.name).slice(0, 60);
         if (r.title != null) item.title = String(r.title).slice(0, 80);
+        if (r.reason != null) item.reason = String(r.reason).slice(0, 48);
         return item;
       });
     if (gateway.screen_state.recent_actions.length === 0) {
@@ -994,7 +1010,7 @@ const HOLD_MS_QUESTION = {
 };
 
 const RUN_SHELL_CRITERION =
-  "Run an explicit shell command in /bin/sh only when the owner asks for a shell command to run; always asks owner confirmation first.";
+  "Run a shell command in /bin/sh to launch a CLI tool, emulator or script that has no .app bundle, to find files or games to run, or to run a shell command the owner asked for. Always asks owner confirmation first with the exact command shown.";
 
 export function buildQuestions(
   gatewayState,
@@ -1038,8 +1054,32 @@ export function buildQuestions(
         instructions: `${actionQuestion.instructions} screen_state.app and screen_state.window_title are the frontmost app and window right now. screen_state.focused is the keyboard-focused element and can be null on button-driven apps. screen_state.recent_actions lists actions you just attempted in order: do not repeat an action that already ran without visible change; pick the next distinct step toward goal_text.`,
       }
     : actionQuestion;
+  const hostToolsNote =
+    hostTools.length > 0
+      ? ` screen_state.host_tools lists matching host tools found on this Mac: ${hostTools
+          .slice(0, 4)
+          .map((entry) =>
+            entry?.kind === "cli"
+              ? `cli ${entry.path}`
+              : entry?.kind === "app"
+                ? `app ${entry.name}`
+                : null,
+          )
+          .filter(Boolean)
+          .join(
+            ", ",
+          )}. Use run_shell with the exact cli path to launch a cli tool (not open_app).`
+      : "";
   const questions = {
-    action: withAssetNote(actionWithRecent, imageAsset),
+    action: withAssetNote(
+      hostToolsNote
+        ? {
+            ...actionWithRecent,
+            instructions: `${actionWithRecent.instructions}${hostToolsNote}`,
+          }
+        : actionWithRecent,
+      imageAsset,
+    ),
     target: {
       type: "choice",
       instructions:
@@ -1311,12 +1351,14 @@ export function createJevController({
   let consecutiveRePerceives = 0;
   let lastProposed = null;
   let currentGoal = null;
+  let lastRecoveryHint = null;
 
   function resetHistory() {
     topActionHistory.length = 0;
     lastRePerceiveHash = null;
     consecutiveRePerceives = 0;
     lastProposed = null;
+    lastRecoveryHint = null;
   }
 
   function noteGoal(goal) {
@@ -1664,13 +1706,16 @@ export function createJevController({
             resolveAppName: appResolver,
           }))
         : null;
+    // open_app names an application from the goal, never a candidate element
+    // id. When no app name can be derived, re-perceive once with a recovery
+    // hint carried into the next goal text instead of parking needs_owner.
     if (action.choice === "open_app" && !appName) {
+      lastRecoveryHint =
+        "Last open_app found no installed .app name in goal. Do not repeat open_app with the same words: use run_shell with a cli path from screen_state.host_tools to launch or find it, or pick a visible app/button.";
       return emit({
-        outcome: "escalate",
-        action: "ask",
+        outcome: "re-perceive",
+        action: "read_screen",
         reason: "open_app_name_missing",
-        question:
-          "Which application should I open? The goal does not name one.",
       });
     }
     const targetChoice =
@@ -1690,16 +1735,30 @@ export function createJevController({
     let point = null;
     let scrollPulse = null;
     let windowTitle = null;
+    let windowApp = null;
     let shellCommand = null;
-    // A click_element with no resolvable element falls back to the point click
-    // answers on the same frame, so pixel-only canvas and game screens keep
-    // moving; a frame with no valid point cell re-perceives instead of asking
-    // the owner immediately. The fallback passes every safety and confidence
-    // gate the same as a direct click_point.
+    // Fall back to the model's point answers only on pixel-sparse screens
+    // (canvas or game surfaces without actionable AX elements). Rich AX screens
+    // re-perceive rather than blind-clicking arbitrary grid cells.
+    const sparseAxElements =
+      elements.filter(
+        (e) =>
+          isObject(e) &&
+          !["window", "group", "splitgroup", "menubar", "toolbar"].includes(
+            String(e.role ?? "").toLowerCase(),
+          ),
+      ).length <= 3;
     if (
       action.choice === "click_element" &&
       (!targetChoice || !targetElement)
     ) {
+      if (!sparseAxElements) {
+        return emit({
+          outcome: "re-perceive",
+          action: "read_screen",
+          reason: "no_resolvable_target",
+        });
+      }
       point = resolvePointFromAnswers(answers, state, screenSize);
       if (!point) {
         return emit({
@@ -1826,6 +1885,14 @@ export function createJevController({
           "The decision chose focus_window but named no window. Which window should I bring to the front?",
         );
       }
+      try {
+        windowApp = appResolver(windowTitle) ?? null;
+      } catch {
+        windowApp = null;
+      }
+      if (!windowApp && typeof state?.app === "string" && state.app.trim()) {
+        windowApp = state.app.trim();
+      }
     }
     // A confirmed proposal has to carry everything the confirmed action needs:
     // the typed text, chord, point, scroll pulse, window title and shell
@@ -1854,6 +1921,7 @@ export function createJevController({
       }
       if (action.choice === "focus_window" && windowTitle != null) {
         proposal.title = windowTitle;
+        if (windowApp) proposal.app = windowApp;
       }
     }
     const proposalText = describeProposal(proposal, state);
@@ -1993,6 +2061,7 @@ export function createJevController({
       }
       if (action.choice === "focus_window" && windowTitle != null) {
         finalDecision.title = windowTitle;
+        if (windowApp) finalDecision.app = windowApp;
       }
     }
     return emit(finalDecision);
@@ -2152,7 +2221,12 @@ export function createJevController({
       throw new Error("controller: frameSeq is required");
     }
     noteGoal(goal);
-    const gatewayGoal = composeGoalWithGuidance(goal, ownerNotes);
+    const carriedHint = lastRecoveryHint;
+    lastRecoveryHint = null;
+    const effectiveNotes = carriedHint
+      ? [...ownerNotes, carriedHint]
+      : ownerNotes;
+    const gatewayGoal = composeGoalWithGuidance(goal, effectiveNotes);
     const image =
       includeImage === true
         ? (input.image ?? input.frame?.image ?? input.frame?.screenshot ?? null)
@@ -2171,7 +2245,7 @@ export function createJevController({
     const guidance =
       [
         typeof input.guidance === "string" ? input.guidance : null,
-        ...ownerNotes,
+        ...effectiveNotes,
       ]
         .filter((value) => typeof value === "string" && value.trim() !== "")
         .join("\n") || null;

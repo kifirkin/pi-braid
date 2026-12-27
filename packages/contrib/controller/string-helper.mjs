@@ -207,7 +207,10 @@ function recentActionLines(context) {
       const status = entry.status != null ? String(entry.status) : "";
       const label =
         entry.label ?? entry.name ?? entry.title ?? entry.target ?? "";
-      return `${action}${status ? ` (${status})` : ""}${label ? `: ${String(label).slice(0, 80)}` : ""}`;
+      const reason = entry.reason
+        ? `, ${String(entry.reason).slice(0, 40)}`
+        : "";
+      return `${action}${status ? ` (${status}${reason})` : reason ? ` (${reason})` : ""}${label ? `: ${String(label).slice(0, 80)}` : ""}`;
     })
     .filter(Boolean);
 }
@@ -222,6 +225,15 @@ function contextLines(context) {
     ? context.ownerNotes.filter((note) => typeof note === "string" && note)
     : [];
   if (notes.length > 0) lines.push(`Owner notes: ${notes.join(" | ")}`);
+  const shell = context?.state?.lastShellResult ?? context?.lastShellResult;
+  if (
+    shell &&
+    typeof shell === "object" &&
+    typeof shell.stdout === "string" &&
+    shell.stdout.trim()
+  ) {
+    lines.push(`Last shell stdout (tail): ${shell.stdout.trim().slice(-600)}`);
+  }
   const screen = screenLines(context);
   if (screen.length > 0) {
     lines.push("Current screen:");

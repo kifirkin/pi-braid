@@ -45,7 +45,11 @@ test("defaults carry the thresholds, caps, provider order and Cyrillic safety wo
   assert.equal(config.thresholds.minActionProb, 0.25);
   assert.equal(config.thresholds.disagreementLimit, 3);
   assert.equal(config.thresholds.rePerceiveLimit, 5);
-  assert.deepEqual(config.loop, { maxSteps: 40, maxConsecutiveRefusals: 4 });
+  assert.deepEqual(config.loop, {
+    maxSteps: 40,
+    maxConsecutiveRefusals: 4,
+    stepIntervalMs: 150,
+  });
   assert.deepEqual(config.tools, {
     runShell: { enabled: true, timeoutMs: 15000, maxOutputBytes: 8192 },
   });
@@ -573,6 +577,7 @@ test("legacy games config key is stripped silently without throwing or warning",
     assert.deepEqual(loaded.config.loop, {
       maxSteps: 12,
       maxConsecutiveRefusals: 4,
+      stepIntervalMs: 150,
     });
   });
 });

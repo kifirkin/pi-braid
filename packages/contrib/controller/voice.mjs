@@ -1164,6 +1164,9 @@ export function createLiveSession({
       maxConsecutiveRefusals:
         config.loop?.maxConsecutiveRefusals ??
         DEFAULT_LOOP_LIMITS.maxConsecutiveRefusals,
+      ...(Number.isFinite(config.loop?.stepIntervalMs)
+        ? { stepIntervalMs: config.loop.stepIntervalMs }
+        : {}),
     },
     confirmationChannel: {
       dir: stateDir,

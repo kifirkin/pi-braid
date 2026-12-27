@@ -2062,7 +2062,11 @@ test("re_perceive_limit_confirm without a confirmation channel finishes needs_ow
 
 test("config loop section carries the defaults, validates strictly and takes the env override", () => {
   const config = defaultConfig();
-  assert.deepEqual(config.loop, { maxSteps: 40, maxConsecutiveRefusals: 4 });
+  assert.deepEqual(config.loop, {
+    maxSteps: 40,
+    maxConsecutiveRefusals: 4,
+    stepIntervalMs: 150,
+  });
   assert.deepEqual(DEFAULT_LOOP_LIMITS, {
     maxSteps: 40,
     maxConsecutiveRefusals: 4,
@@ -2071,7 +2075,7 @@ test("config loop section carries the defaults, validates strictly and takes the
   assert.deepEqual(
     validateConfig({ loop: { maxSteps: 7, maxConsecutiveRefusals: 4 } }).config
       .loop,
-    { maxSteps: 7, maxConsecutiveRefusals: 4 },
+    { maxSteps: 7, maxConsecutiveRefusals: 4, stepIntervalMs: 150 },
   );
   const warned = validateConfig({ loop: { maxSteps: 3, stray: 1 } });
   assert.equal(warned.config.loop.maxSteps, 3);
@@ -2083,6 +2087,8 @@ test("config loop section carries the defaults, validates strictly and takes the
     { loop: { maxSteps: 5000 } },
     { loop: { maxConsecutiveRefusals: 0 } },
     { loop: { maxSteps: "20" } },
+    { loop: { stepIntervalMs: -1 } },
+    { loop: { stepIntervalMs: 2.5 } },
     { loop: "fast" },
   ]) {
     assert.throws(() => validateConfig(bad), /loop/);
@@ -2123,6 +2129,7 @@ test("config check prints the loop section", async (t) => {
   assert.deepEqual(summary.config.loop, {
     maxSteps: 40,
     maxConsecutiveRefusals: 4,
+    stepIntervalMs: 150,
   });
   assert.deepEqual(capture.json().config.loop, summary.config.loop);
 });

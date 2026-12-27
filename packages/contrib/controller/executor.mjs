@@ -304,6 +304,13 @@ function buildIntent(decision, { frame = null, goal = "", cache = null } = {}) {
         return fail("invalid_action_params");
       }
       params = { title: title.trim() };
+      if (typeof raw.app === "string" && raw.app.trim()) {
+        params.app = raw.app.trim();
+      }
+      const scopePid = finiteOrNull(raw.pid ?? raw.params?.pid ?? null);
+      if (scopePid !== null && Number.isInteger(scopePid) && scopePid > 1) {
+        params.pid = scopePid;
+      }
       break;
     }
     case "read_screen": {

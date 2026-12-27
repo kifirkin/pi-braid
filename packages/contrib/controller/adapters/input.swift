@@ -191,37 +191,40 @@ func clickAt(_ point: CGPoint) -> Bool {
 
 func typeText(_ text: String) -> String? {
     if text.isEmpty { return nil }
-    // Chunk by character while staying under CGEvent's 20 UTF-16 unit limit,
-    // so a surrogate pair is never split across two events.
-    var chunks: [[UniChar]] = []
-    var current: [UniChar] = []
+    // One keyDown/keyUp pair per character: apps handling physical keyDown
+    // (calculators, terminals, games) read only the first character of a
+    // multi-character keyboardSetUnicodeString event. A single grapheme
+    // cluster is still sliced into at most 20 UTF-16 units without splitting
+    // across characters so surrogate pairs inside one Character stay together.
     for character in text {
         let units = Array(String(character).utf16)
-        if current.count + units.count > 20 && !current.isEmpty {
-            chunks.append(current)
-            current = []
-        }
-        current.append(contentsOf: units)
-        if current.count >= 20 {
-            chunks.append(current)
-            current = []
+        for start in stride(from: 0, to: units.count, by: 20) {
+            let end = min(start + 20, units.count)
+            let chunk = Array(units[start..<end])
+            guard
+                let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
+                let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)
+            else { return "event_post_failed" }
+            down.flags = []
+            up.flags = []
+            down.setIntegerValueField(.keyboardEventAutorepeat, value: 0)
+            chunk.withUnsafeBufferPointer { buffer in
+                down.keyboardSetUnicodeString(
+                    stringLength: buffer.count, unicodeString: buffer.baseAddress)
+                up.keyboardSetUnicodeString(
+                    stringLength: buffer.count, unicodeString: buffer.baseAddress)
+            }
+            down.post(tap: .cghidEventTap)
+            usleep(4_000)
+            up.post(tap: .cghidEventTap)
+            usleep(12_000)
         }
     }
-    if !current.isEmpty { chunks.append(current) }
-    for chunk in chunks {
-        guard
-            let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)
-        else { return "event_post_failed" }
-        chunk.withUnsafeBufferPointer { buffer in
-            down.keyboardSetUnicodeString(
-                stringLength: buffer.count, unicodeString: buffer.baseAddress)
-        }
-        down.post(tap: .cghidEventTap)
-        guard let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)
-        else { return "event_post_failed" }
-        up.post(tap: .cghidEventTap)
-        usleep(8_000)
-    }
+    // CGEvent.post is asynchronous into the HID tap: without a drain window the
+    // helper exits while events are still queued, and a following afterKey
+    // chord lands inside an unconsumed burst whose intermediate render gets
+    // coalesced (leaving AX updated while screen pixels stay on an old string).
+    usleep(400_000)
     return nil
 }
 

@@ -2,7 +2,7 @@
 // executables on PATH a goal mentions. Discovery is generic over the goal
 // tokens, with injectable PATH and filesystem checks so tests stay off the
 // real machine.
-import { accessSync, constants, existsSync } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { resolveMacAppName } from "./tools.mjs";
 
@@ -167,6 +167,23 @@ export function discoverHostTools(goal, options = {}) {
     typeof options.appResolver === "function"
       ? options.appResolver
       : (name) => resolveMacAppName(name);
+  const listDir =
+    typeof options.listDir === "function"
+      ? options.listDir
+      : (dir) => readdirSync(dir);
+  const dirCache = new Map();
+  const entriesOf = (dir) => {
+    if (dirCache.has(dir)) return dirCache.get(dir);
+    let names = [];
+    try {
+      const raw = listDir(dir);
+      if (Array.isArray(raw)) names = raw;
+    } catch {
+      names = [];
+    }
+    dirCache.set(dir, names);
+    return names;
+  };
   const dirs = pathEnv
     .split(delimiter)
     .map((dir) => dir.trim())
@@ -193,6 +210,7 @@ export function discoverHostTools(goal, options = {}) {
       // A resolver miss is not a discovery failure.
     }
     if (out.length >= MAX_TOOLS) break;
+    const beforeCli = out.length;
     for (const dir of dirs) {
       const fullPath = join(dir, token);
       let executable = false;
@@ -204,6 +222,43 @@ export function discoverHostTools(goal, options = {}) {
       if (executable) {
         push({ token, kind: "cli", path: fullPath });
         break;
+      }
+    }
+    const foundExactCli = out
+      .slice(beforeCli)
+      .some((entry) => entry.kind === "cli");
+    // Exact binary missing: accept a single unambiguous version/suffix binary
+    // such as token-tool when the goal token has no exact executable on PATH.
+    // Ambiguous prefixes (two or more distinct executable names) are skipped.
+    if (!foundExactCli && token.length >= 3 && out.length < MAX_TOOLS) {
+      const suffixMatches = new Map();
+      let ambiguous = false;
+      for (const dir of dirs) {
+        if (ambiguous) break;
+        for (const entryName of entriesOf(dir)) {
+          if (typeof entryName !== "string") continue;
+          if (!entryName.toLowerCase().startsWith(token)) continue;
+          const tail = entryName.slice(token.length);
+          if (!/^(?:[-_.]|[0-9])/u.test(tail) || tail === "") continue;
+          if (!suffixMatches.has(entryName)) {
+            const fullPath = join(dir, entryName);
+            let executable = false;
+            try {
+              executable = fsCheck(fullPath) === true;
+            } catch {
+              executable = false;
+            }
+            if (executable) suffixMatches.set(entryName, fullPath);
+            if (suffixMatches.size > 1) {
+              ambiguous = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!ambiguous && suffixMatches.size === 1) {
+        const [[, fullPath]] = suffixMatches;
+        push({ token, kind: "cli", path: fullPath });
       }
     }
   }

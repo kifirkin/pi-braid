@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 
 export const CLEAN_SHELL_PATH =
@@ -17,6 +18,7 @@ const SYSTEM_APP_DIRS = [
   "/Applications",
   "/System/Applications",
   "/System/Applications/Utilities",
+  join(homedir(), "Applications"),
 ];
 
 const APP_ALIASES = new Map([
@@ -41,9 +43,26 @@ const APP_ALIASES = new Map([
   ["calendar", "Calendar"],
   ["reminders", "Reminders"],
   ["music", "Music"],
+  ["калькулятор", "Calculator"],
+  ["почта", "Mail"],
+  ["терминал", "Terminal"],
+  ["настройки", "System Settings"],
+  ["системные настройки", "System Settings"],
+  ["параметры", "System Settings"],
+  ["заметки", "Notes"],
+  ["сообщения", "Messages"],
+  ["календарь", "Calendar"],
+  ["напоминания", "Reminders"],
+  ["музыка", "Music"],
+  ["файлы", "Finder"],
+  ["сафари", "Safari"],
+  ["хром", "Google Chrome"],
+  ["гугл хром", "Google Chrome"],
+  ["телеграм", "Telegram"],
+  ["фотографии", "Photos"],
 ]);
 
-const BROWSER_ALIASES = new Set(["browser", "web browser"]);
+const BROWSER_ALIASES = new Set(["browser", "web browser", "браузер"]);
 const BROWSER_NAME_PATTERN =
   /safari|chrome|chromium|firefox|arc\b|brave|edge|opera|vivaldi/i;
 

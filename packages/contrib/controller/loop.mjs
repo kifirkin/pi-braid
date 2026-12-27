@@ -317,6 +317,7 @@ export function createControllerLoop({
   let recentActions = [];
   let lastStepSignature = null;
   let sameStepCount = 0;
+  const recentActSteps = [];
   let lastObservedCursor = null;
   let lastActionMovedCursor = false;
   const guidanceNotes = normalizeOwnerNotes(guidance);
@@ -531,6 +532,13 @@ export function createControllerLoop({
       reason: decision.reason ?? null,
     };
     if (decision.question != null) entry.question = String(decision.question);
+    if (typeof decision.name === "string") entry.name = decision.name;
+    if (typeof decision.fallbackFrom === "string") {
+      entry.fallbackFrom = decision.fallbackFrom;
+    }
+    if (Number.isFinite(decision.x)) entry.x = decision.x;
+    if (Number.isFinite(decision.y)) entry.y = decision.y;
+    if (typeof decision.chord === "string") entry.chord = decision.chord;
     if (
       decision.reason === "transport_error" &&
       isObject(decision.transportError)
@@ -794,6 +802,12 @@ export function createControllerLoop({
         title: record?.params?.title ?? null,
         status:
           record?.status ?? (record?.refused === true ? "refused" : "done"),
+        ...(record?.refused === true ||
+        record?.status === "refused" ||
+        record?.failed === true ||
+        record?.status === "failed"
+          ? { reason: String(record?.reason ?? "refused").slice(0, 48) }
+          : {}),
       },
     ].slice(-10);
   }
@@ -1170,6 +1184,33 @@ export function createControllerLoop({
       if (sameStepCount >= 3) {
         finish("needs_owner", "no_progress", {
           question: `I tried ${String(normalized.action).slice(0, 40)} repeatedly with no visible change on screen. What should I try differently for "${String(goal).slice(0, 120)}"?`,
+        });
+        return snapshot();
+      }
+      const stepCore = JSON.stringify([
+        normalized.action ?? null,
+        normalized.target ?? null,
+        normalized.name ?? null,
+        normalized.title ?? null,
+        normalized.key ?? normalized.chord ?? null,
+        normalized.text ?? null,
+        normalized.command ?? null,
+        normalized.x ?? null,
+        normalized.y ?? null,
+      ]);
+      recentActSteps.push({ core: stepCore, screen: screenSig });
+      if (recentActSteps.length > 4) recentActSteps.shift();
+      if (
+        recentActSteps.length === 4 &&
+        recentActSteps[0].core === recentActSteps[2].core &&
+        recentActSteps[1].core === recentActSteps[3].core &&
+        recentActSteps[0].core !== recentActSteps[1].core &&
+        recentActSteps[0].screen === recentActSteps[1].screen &&
+        recentActSteps[1].screen === recentActSteps[2].screen &&
+        recentActSteps[2].screen === recentActSteps[3].screen
+      ) {
+        finish("needs_owner", "no_progress", {
+          question: `I kept alternating two steps with no visible change on screen. What should I try differently for "${String(goal).slice(0, 120)}"?`,
         });
         return snapshot();
       }
