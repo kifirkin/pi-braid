@@ -50,6 +50,11 @@ import {
 } from "./chat-brain.mjs";
 import { createExecutor } from "./executor.mjs";
 import { createControllerLoop, DEFAULT_LOOP_LIMITS } from "./loop.mjs";
+import {
+  resolveLiveCursorPosition,
+  resolveLiveStringHelper,
+  withEscStopMonitor,
+} from "./live-safety.mjs";
 import { createPersistentOcrRunner } from "./perception/ocr-helper.mjs";
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
@@ -901,6 +906,9 @@ export function createLiveSession({
   pollMs = DEFAULT_POLL_MS,
   stringHelper = null,
   cursorPosition = null,
+  stringHelperFactory = null,
+  cursorReaderFactory = null,
+  escMonitorFactory = null,
 } = {}) {
   if (!config || typeof config !== "object") {
     throw new Error("voice session: config is required");
@@ -931,11 +939,18 @@ export function createLiveSession({
     }
   }
   let boundaries;
-  if (
+  const injectedBoundaries =
     typeof perceive === "function" &&
     typeof decide === "function" &&
-    typeof sender === "function"
-  ) {
+    typeof sender === "function";
+  const adapterInjected =
+    typeof run === "function" ||
+    typeof capture === "function" ||
+    typeof ax === "function" ||
+    typeof input === "function";
+  const hermeticDeps = injectedBoundaries || adapterInjected;
+  let effectiveStringHelper = stringHelper;
+  if (injectedBoundaries) {
     boundaries = { perceive, decide, sender };
   } else {
     const captureAdapter =
@@ -984,6 +999,12 @@ export function createLiveSession({
         fast: config.ocr.mode === "fast",
         seq: seq++,
       });
+    effectiveStringHelper = resolveLiveStringHelper({
+      config,
+      stringHelper,
+      create: stringHelperFactory,
+      env,
+    });
     const controller = createJevController({
       transport: createLiveTransport({
         providers: config.providers,
@@ -998,7 +1019,7 @@ export function createLiveSession({
       textQuestion: config.textQuestion === true,
       runShellEnabled: config.tools?.runShell?.enabled === true,
       includeImage: true,
-      stringHelper,
+      stringHelper: effectiveStringHelper,
     });
     const liveDecide = ({ goal: goalText, state, frame, ownerNotes }) =>
       controller({
@@ -1085,6 +1106,16 @@ export function createLiveSession({
     return boundaries.decide(input);
   };
 
+  const effectiveCursorPosition =
+    !hermeticDeps ||
+    typeof cursorPosition === "function" ||
+    typeof cursorReaderFactory === "function"
+      ? resolveLiveCursorPosition({
+          config,
+          cursorPosition,
+          create: cursorReaderFactory,
+        })
+      : null;
   const loop = createControllerLoop({
     goal: loopGoal,
     runId: effectiveRunId,
@@ -1107,7 +1138,10 @@ export function createLiveSession({
       dir: stateDir,
       pollMs: Number.isFinite(pollMs) && pollMs > 0 ? pollMs : DEFAULT_POLL_MS,
     },
-    cursorPosition,
+    cursorPosition: effectiveCursorPosition,
+    ...(Number.isFinite(config.live?.userTakeoverPx)
+      ? { userTakeoverPx: config.live.userTakeoverPx }
+      : {}),
   });
 
   function abort(reason = "owner_stop") {
@@ -1116,8 +1150,27 @@ export function createLiveSession({
     return loop.abort(reason);
   }
 
+  const escEnabled =
+    config?.live?.escStop !== false &&
+    (!hermeticDeps || typeof escMonitorFactory === "function");
   const settled = Promise.resolve()
-    .then(() => loop.run())
+    .then(() =>
+      withEscStopMonitor(loop, {
+        config,
+        enabled: escEnabled,
+        monitorFactory:
+          typeof escMonitorFactory === "function" ? escMonitorFactory : null,
+        log: (entry) => {
+          try {
+            log(entry?.type ?? "esc_monitor_unavailable", {
+              error: String(entry?.error?.message ?? entry?.error ?? ""),
+            });
+          } catch {
+            /* log consumer errors never stop a session */
+          }
+        },
+      }),
+    )
     .then(
       async (result) => {
         if (persistentRunner) {
@@ -1134,15 +1187,18 @@ export function createLiveSession({
         };
         if (
           settledResult.status === "done" &&
-          stringHelper &&
-          typeof stringHelper.summarize === "function"
+          effectiveStringHelper &&
+          typeof effectiveStringHelper.summarize === "function"
         ) {
           const observation = observationText(lastObservedState);
           if (observation) {
             try {
               const summarized = await withTimeout(
                 Promise.resolve().then(() =>
-                  stringHelper.summarize({ goal: loopGoal, observation }),
+                  effectiveStringHelper.summarize({
+                    goal: loopGoal,
+                    observation,
+                  }),
                 ),
                 LIVE_SUMMARY_TIMEOUT_MS,
               );

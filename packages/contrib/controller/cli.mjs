@@ -53,6 +53,11 @@ import { createExecutor, plan as planExecutor } from "./executor.mjs";
 import { createAuditLog } from "./audit.mjs";
 import { answerConfirm } from "./confirm-channel.mjs";
 import { createControllerLoop } from "./loop.mjs";
+import {
+  resolveLiveCursorPosition,
+  resolveLiveStringHelper,
+  withEscStopMonitor,
+} from "./live-safety.mjs";
 import { prepareVoice, requiresFishKey, runVoiceDriver } from "./voice.mjs";
 import { runStatus } from "./status.mjs";
 import {
@@ -2001,11 +2006,17 @@ async function runLiveLoop(options, config, deps) {
       mkdtempSync(join(tmpdir(), "jev-controller-live-")));
   let boundaries;
   let persistentRunner = null;
-  if (
+  const injectedBoundaries =
     typeof deps.perceive === "function" &&
     typeof deps.decide === "function" &&
-    typeof deps.sender === "function"
-  ) {
+    typeof deps.sender === "function";
+  const hermeticDeps =
+    injectedBoundaries ||
+    typeof deps.run === "function" ||
+    typeof deps.capture === "function" ||
+    typeof deps.ax === "function" ||
+    typeof deps.input === "function";
+  if (injectedBoundaries) {
     boundaries = {
       perceive: deps.perceive,
       decide: deps.decide,
@@ -2061,6 +2072,12 @@ async function runLiveLoop(options, config, deps) {
         seq: seq++,
       });
     const perceive = perceiveOnce;
+    const stringHelper = resolveLiveStringHelper({
+      config,
+      stringHelper: deps.stringHelper ?? null,
+      create: deps.stringHelperFactory ?? null,
+      env,
+    });
     const controller = createJevController({
       transport: createLiveTransport({
         providers: config.providers,
@@ -2072,10 +2089,11 @@ async function runLiveLoop(options, config, deps) {
       }),
       thresholds: config.thresholds,
       safety,
-      includeImage: false,
+      includeImage: true,
       typedText: options.text ?? null,
       textQuestion: config.textQuestion === true,
       runShellEnabled: config.tools?.runShell?.enabled === true,
+      stringHelper,
     });
     const decide = ({ goal: goalText, state, frame, ownerNotes }) =>
       controller({
@@ -2109,6 +2127,16 @@ async function runLiveLoop(options, config, deps) {
     clock,
   });
   const channel = runConfirmChannel(options, config, env, deps.confirmChannel);
+  const cursorPosition =
+    !hermeticDeps ||
+    typeof deps.cursorPosition === "function" ||
+    typeof deps.cursorReaderFactory === "function"
+      ? resolveLiveCursorPosition({
+          config,
+          cursorPosition: deps.cursorPosition ?? null,
+          create: deps.cursorReaderFactory ?? null,
+        })
+      : null;
   const loop = createControllerLoop({
     goal,
     runId,
@@ -2129,10 +2157,30 @@ async function runLiveLoop(options, config, deps) {
         : {}),
     },
     confirmationChannel: channel,
+    cursorPosition,
+    ...(Number.isFinite(config.live?.userTakeoverPx)
+      ? { userTakeoverPx: config.live.userTakeoverPx }
+      : {}),
   });
   let result;
   try {
-    result = await loop.run();
+    result = await withEscStopMonitor(loop, {
+      config,
+      enabled:
+        config?.live?.escStop !== false &&
+        (!hermeticDeps || typeof deps.escMonitorFactory === "function"),
+      monitorFactory:
+        typeof deps.escMonitorFactory === "function"
+          ? deps.escMonitorFactory
+          : null,
+      log: (entry) => {
+        try {
+          log(JSON.stringify(entry));
+        } catch {
+          /* log consumer errors never stop a run */
+        }
+      },
+    });
   } finally {
     if (persistentRunner) await persistentRunner.close();
   }
@@ -2184,6 +2232,11 @@ export async function runLoop(
     confirmChannel = null,
     launchGameFn = null,
     stopGameFn = null,
+    stringHelper = null,
+    stringHelperFactory = null,
+    cursorPosition = null,
+    cursorReaderFactory = null,
+    escMonitorFactory = null,
   } = {},
 ) {
   const options = parseRunArgs(argv);
@@ -2205,6 +2258,11 @@ export async function runLoop(
     runId,
     createRunner,
     confirmChannel,
+    stringHelper,
+    stringHelperFactory,
+    cursorPosition,
+    cursorReaderFactory,
+    escMonitorFactory,
   };
   if (options.live) {
     if (!options.standalone && config.daemon?.enabled === true) {
