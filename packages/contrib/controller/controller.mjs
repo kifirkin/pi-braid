@@ -5,6 +5,7 @@
 // randomness live here, so a recorded transport replays a trace deterministically.
 import { createHash } from "node:crypto";
 import { prepareDecisionImage } from "./asset-prepare.mjs";
+import { normalizeAfterKey } from "./string-helper.mjs";
 import { discoverHostTools } from "./host-tools.mjs";
 import { resolveMacAppName } from "./tools.mjs";
 import {
@@ -1388,6 +1389,7 @@ export function createJevController({
     if (base.command != null) decision.command = String(base.command);
     if (base.text != null) decision.text = String(base.text);
     if (base.key != null) decision.key = String(base.key);
+    if (base.afterKey != null) decision.afterKey = String(base.afterKey);
     if (base.chord != null) decision.chord = String(base.chord);
     if (base.title != null) decision.title = String(base.title);
     if (Number.isFinite(base.x)) decision.x = Number(base.x);
@@ -1682,6 +1684,7 @@ export function createJevController({
       ? elements.find((e) => e.id === targetChoice)
       : null;
     let typedValue = null;
+    let typedAfterKey = null;
     let keyChord = null;
     let holdMsValue = null;
     let point = null;
@@ -1798,6 +1801,7 @@ export function createJevController({
           "The decision chose type_text but no text could be resolved. What should I type?",
         );
       }
+      typedAfterKey = normalizeAfterKey(answerText(answers.after_key));
     }
     if (action.choice === "scroll") {
       scrollPulse = resolveScrollPulse(answerText(answers.scroll));
@@ -1838,6 +1842,7 @@ export function createJevController({
       }
       if (action.choice === "type_text" && typedValue != null) {
         proposal.text = typedValue;
+        if (typedAfterKey != null) proposal.afterKey = typedAfterKey;
       }
       if (action.choice === "key" && keyChord != null) {
         proposal.key = keyChord;
@@ -1971,6 +1976,7 @@ export function createJevController({
       if (elementTargetId) finalDecision.target = elementTargetId;
       if (action.choice === "type_text" && typedValue != null) {
         finalDecision.text = typedValue;
+        if (typedAfterKey != null) finalDecision.afterKey = typedAfterKey;
       }
       if (action.choice === "key" && keyChord != null) {
         finalDecision.key = keyChord;
@@ -2033,7 +2039,11 @@ export function createJevController({
     const choice = choiceOf(answers.action).choice;
     if (!choice) return null;
     if (choice === "type_text") {
-      if (typeof helper.typedText !== "function") return null;
+      if (
+        typeof helper.typedInput !== "function" &&
+        typeof helper.typedText !== "function"
+      )
+        return null;
       const answerTextValue = textOf(answers);
       if (answerTextValue != null && answerTextValue.trim() !== "") return null;
       if (typeof frameTypedText === "string" && frameTypedText.trim() !== "")
@@ -2077,11 +2087,27 @@ export function createJevController({
     const baseContext = { goal, guidance, state };
     try {
       if (kind === "type_text") {
-        const generated = await helper.typedText(baseContext);
+        let generated = null;
+        let afterKey = null;
+        if (typeof helper.typedInput === "function") {
+          const input = await helper.typedInput(baseContext);
+          if (isObject(input)) {
+            generated = typeof input.text === "string" ? input.text : null;
+            afterKey = normalizeAfterKey(input.afterKey ?? input.after_key);
+          } else if (typeof input === "string") {
+            generated = input;
+          }
+        } else {
+          generated = await helper.typedText(baseContext);
+        }
         if (typeof generated === "string" && generated.trim() !== "") {
           return {
             ...result,
-            answers: { ...answers, text: { value: generated } },
+            answers: {
+              ...answers,
+              text: { value: generated },
+              ...(afterKey != null ? { after_key: { value: afterKey } } : {}),
+            },
           };
         }
       } else if (kind === "run_shell") {

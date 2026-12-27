@@ -23,6 +23,7 @@ import {
   stateHash,
 } from "./controller.mjs";
 import { NO_EFFECT_KINDS } from "./executor.mjs";
+import { normalizeAfterKey } from "./string-helper.mjs";
 
 export const LOOP_STATUSES = [
   "running",
@@ -89,6 +90,10 @@ function proposalOf(decision) {
   if (!out.action && typeof decision?.action === "string") {
     out.action = decision.action;
   }
+  if (!out.afterKey) {
+    const afterKey = normalizeAfterKey(decision?.afterKey);
+    if (afterKey != null) out.afterKey = afterKey;
+  }
   return out;
 }
 
@@ -109,6 +114,7 @@ function confirmIdFor(goal, frameSeq, proposed) {
     proposed?.title ?? null,
     proposed?.name ?? null,
     proposed?.command ?? null,
+    proposed?.afterKey ?? null,
   ]);
   return `confirm-${createHash("sha256").update(seed).digest("hex").slice(0, 16)}`;
 }
@@ -303,6 +309,7 @@ export function createControllerLoop({
   let error = null;
   let pending = null;
   let pendingFrame = null;
+  let activeChannelWait = null;
   let pendingVerify = null;
   let lastFrameSeq = -1;
   let consecutiveRefusals = 0;
@@ -314,6 +321,7 @@ export function createControllerLoop({
   let lastActionMovedCursor = false;
   const guidanceNotes = normalizeOwnerNotes(guidance);
   let abortReason = null;
+  let executingConfirmed = false;
   const abortController = new AbortController();
   if (channel?.signal) {
     if (channel.signal.aborted) abortController.abort();
@@ -450,15 +458,54 @@ export function createControllerLoop({
     }
     const text = rawText.trim().slice(0, GUIDANCE_MAX_CHARS);
     if (!text) return { ok: false, reason: "empty_text" };
+    const at = now();
+    // Owner steering withdraws an unexecuted confirmation atomically: a late
+    // allow for the withdrawn proposal can no longer execute, and the armed
+    // one-shot (confirm ok:true before the next step) is dropped too.
+    let withdrawnConfirmId = null;
+    if (pending && !executingConfirmed) {
+      const withdrawn = pending;
+      pending = null;
+      withdrawnConfirmId = withdrawn.confirmId;
+      auditEntry({
+        at,
+        type: "confirm",
+        id: withdrawn.confirmId,
+        accepted: false,
+        withdrawn: true,
+        reason: "withdrawn_by_steer",
+        frameSeq: withdrawn.frameSeq,
+      });
+      for (let i = steps.length - 1; i >= 0; i--) {
+        const step = steps[i];
+        if (
+          step.confirmId === withdrawn.confirmId &&
+          step.outcome === "confirm"
+        ) {
+          step.refusal = "withdrawn_by_steer";
+          break;
+        }
+      }
+      status = "running";
+      reason = null;
+      question = null;
+      clearChannelFiles();
+      if (activeChannelWait) activeChannelWait.abort();
+    }
     guidanceNotes.push(text);
     while (guidanceNotes.length > GUIDANCE_MAX_NOTES) guidanceNotes.shift();
     auditEntry({
-      at: now(),
+      at,
       type: "guidance",
       frameSeq: lastFrameSeq >= 0 ? lastFrameSeq : null,
       text,
     });
-    return { ok: true, text, guidance: [...guidanceNotes] };
+    return {
+      ok: true,
+      text,
+      guidance: [...guidanceNotes],
+      withdrawnConfirmId,
+    };
   }
 
   function redactProposed(proposed, state) {
@@ -572,6 +619,7 @@ export function createControllerLoop({
       effect: record?.effect ?? null,
       params: base.params,
       label: base.label,
+      ...(isObject(record?.afterKey) ? { afterKey: record.afterKey } : {}),
     };
   }
 
@@ -988,16 +1036,25 @@ export function createControllerLoop({
         confirmed: true,
         at,
       });
-      const record = await executor.execute({
-        decision,
-        frame: frameView,
-        confirmed: true,
-      });
+      const record = await (async () => {
+        pending = null;
+        executingConfirmed = true;
+        try {
+          return await executor.execute({
+            decision,
+            frame: frameView,
+            confirmed: true,
+            signal: abortController.signal,
+            isAborted: () => abortReason !== null,
+          });
+        } finally {
+          executingConfirmed = false;
+        }
+      })();
       if (executedRecord(record)) {
         await noteCursorAfterAction(proposed.action ?? decision.action);
       }
       captureShellResult(record);
-      pending = null;
       clearChannelFiles();
       const attempt = recordAttempt(record, entry, frame, state, at, {
         actionAttempt: true,
@@ -1100,6 +1157,7 @@ export function createControllerLoop({
         normalized.key ?? normalized.chord ?? null,
         normalized.text ?? null,
         normalized.command ?? null,
+        normalized.afterKey ?? null,
         normalized.x ?? null,
         normalized.y ?? null,
       ]);
@@ -1253,6 +1311,8 @@ export function createControllerLoop({
       const record = await executor.execute({
         decision: normalized,
         frame: frameView,
+        signal: abortController.signal,
+        isAborted: () => abortReason !== null,
       });
       if (executedRecord(record)) {
         await noteCursorAfterAction(normalized.action ?? decision.action);
@@ -1461,15 +1521,29 @@ export function createControllerLoop({
         return;
       }
     }
-    const polled = await pollAnswer({
-      dir: channel.dir,
-      confirmId: asked.confirmId,
-      clock: channel.clock ?? clock,
-      intervalMs: channel.pollMs,
-      signal: abortController.signal,
-      expiresAt: asked.expiresAt,
-      keepAlive: channel.keepAlive,
-    });
+    const waitController = new AbortController();
+    activeChannelWait = waitController;
+    const onAbort = () => waitController.abort();
+    if (abortController.signal.aborted) waitController.abort();
+    else
+      abortController.signal.addEventListener("abort", onAbort, {
+        once: true,
+      });
+    let polled;
+    try {
+      polled = await pollAnswer({
+        dir: channel.dir,
+        confirmId: asked.confirmId,
+        clock: channel.clock ?? clock,
+        intervalMs: channel.pollMs,
+        signal: waitController.signal,
+        expiresAt: asked.expiresAt,
+        keepAlive: channel.keepAlive,
+      });
+    } finally {
+      abortController.signal.removeEventListener("abort", onAbort);
+      if (activeChannelWait === waitController) activeChannelWait = null;
+    }
     if (!pending || pending.confirmId !== asked.confirmId) {
       clearChannelFiles();
       return;

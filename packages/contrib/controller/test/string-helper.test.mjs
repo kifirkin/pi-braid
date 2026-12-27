@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { createStringHelper, extractJsonObject } from "../string-helper.mjs";
+import {
+  TYPED_AFTER_KEYS,
+  createStringHelper,
+  extractJsonObject,
+  normalizeAfterKey,
+} from "../string-helper.mjs";
 
 function makeHelper(chat, options = {}) {
   return createStringHelper({
@@ -191,4 +196,55 @@ test("extractJsonObject handles nested objects inside string fields", () => {
     ),
     { command: 'echo {"a": 1}', text: "ok" },
   );
+});
+
+test("typedInput asks for after_key and returns the validated afterKey with the exact text", async () => {
+  const requests = [];
+  const helper = makeHelper(async (request) => {
+    requests.push(request);
+    return { content: '{"text":"  42  ","after_key":"ENTER"}' };
+  });
+  const result = await helper.typedInput({ goal: "calculate 6 times 7" });
+  assert.deepEqual(result, { text: "42", afterKey: "enter" });
+  assert.match(requests[0].messages[0].content, /after_key/);
+  assert.match(requests[0].messages[1].content, /after_key/);
+  assert.match(requests[0].messages[1].content, /"tab"/);
+
+  for (const [raw, expected] of [
+    ["cmd+q", null],
+    ["delete", null],
+    ["rm -rf /", null],
+    [" Tab ", "tab"],
+    ["escape", "escape"],
+    [null, null],
+  ]) {
+    const h = makeHelper(async () => ({
+      content: JSON.stringify({ text: "hello", after_key: raw }),
+    }));
+    assert.deepEqual(await h.typedInput({ goal: "fill" }), {
+      text: "hello",
+      afterKey: expected,
+    });
+  }
+
+  const noAfter = makeHelper(async () => ({ content: '{"text":"plain"}' }));
+  assert.deepEqual(await noAfter.typedInput({ goal: "fill" }), {
+    text: "plain",
+    afterKey: null,
+  });
+
+  const legacy = makeHelper(async () => ({
+    content: '{"text":"legacy","after_key":"enter"}',
+  }));
+  assert.equal(await legacy.typedText({ goal: "fill" }), "legacy");
+});
+
+test("the afterKey allowlist is tight and normalizes case", () => {
+  assert.deepEqual(TYPED_AFTER_KEYS, ["enter", "tab", "escape"]);
+  assert.equal(normalizeAfterKey(" RETURN "), null);
+  assert.equal(normalizeAfterKey("Enter"), "enter");
+  assert.equal(normalizeAfterKey("TAB"), "tab");
+  assert.equal(normalizeAfterKey("escape"), "escape");
+  assert.equal(normalizeAfterKey("cmd+q"), null);
+  assert.equal(normalizeAfterKey(42), null);
 });

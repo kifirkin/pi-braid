@@ -1548,3 +1548,131 @@ test("rePerceiveLimit emits one confirmation for the last concrete proposal, the
 function readTraceFromText(text) {
   return parseTraceJsonl(text);
 }
+
+test("type_text decision carries a validated afterKey from the string helper into act and confirm proposals", async () => {
+  const state = {
+    app: "Calculator",
+    window_title: "Calculator",
+    focused: null,
+    elements: [{ id: "e1", role: "textbox", label: "Display" }],
+  };
+  const answers = (safe) =>
+    makeAnswers({
+      actionChoice: "type_text",
+      targetChoice: "e1",
+      safe,
+    });
+  const actController = createJevController({
+    transport: scriptedTransport([resultFor(answers(0.96))]),
+    stringHelper: {
+      typedInput: async () => ({ text: "42", afterKey: "enter" }),
+      typedText: async () => "42",
+    },
+  });
+  const act = await actController({
+    goal: "calculate 6 times 7",
+    state,
+    frameSeq: 0,
+  });
+  assert.equal(act.outcome, "act");
+  assert.equal(act.action, "type_text");
+  assert.equal(act.text, "42");
+  assert.equal(act.afterKey, "enter");
+
+  const confirmController = createJevController({
+    transport: scriptedTransport([resultFor(answers(0.3))]),
+    stringHelper: {
+      typedInput: async () => ({ text: "42", afterKey: "TAB" }),
+    },
+  });
+  const confirm = await confirmController({
+    goal: "calculate 6 times 7",
+    state,
+    frameSeq: 0,
+  });
+  assert.equal(confirm.outcome, "confirm");
+  assert.equal(confirm.proposed.afterKey, "tab");
+
+  const invalidController = createJevController({
+    transport: scriptedTransport([resultFor(answers(0.96))]),
+    stringHelper: {
+      typedInput: async () => ({ text: "42", afterKey: "cmd+q" }),
+    },
+  });
+  const invalid = await invalidController({
+    goal: "calculate 6 times 7",
+    state,
+    frameSeq: 0,
+  });
+  assert.equal(invalid.text, "42");
+  assert.equal("afterKey" in invalid, false);
+});
+
+test("a legacy string-returning string helper still types text with no afterKey", async () => {
+  const state = {
+    app: "Notes",
+    window_title: "Untitled",
+    focused: null,
+    elements: [{ id: "e1", role: "textbox", label: "Name" }],
+  };
+  const transport = scriptedTransport([
+    resultFor(
+      makeAnswers({
+        actionChoice: "type_text",
+        targetChoice: "e1",
+        safe: 0.96,
+      }),
+    ),
+  ]);
+  const controller = createJevController({
+    transport,
+    stringHelper: { typedText: async () => "hello" },
+  });
+  const decision = await controller({
+    goal: "fill the name",
+    state,
+    frameSeq: 0,
+  });
+  assert.equal(decision.outcome, "act");
+  assert.equal(decision.action, "type_text");
+  assert.equal(decision.text, "hello");
+  assert.equal("afterKey" in decision, false);
+});
+
+test("model-answer after_key is allowlist-validated before it reaches a decision", async () => {
+  const state = {
+    app: "Calculator",
+    window_title: "Calculator",
+    focused: null,
+    elements: [{ id: "e1", role: "textbox", label: "Display" }],
+  };
+  const withAfter = (value) =>
+    resultFor(
+      makeAnswers({
+        actionChoice: "type_text",
+        targetChoice: "e1",
+        safe: 0.96,
+        text: "42",
+        extra: { after_key: { type: "text", value } },
+      }),
+    );
+  const controllerValid = createJevController({
+    transport: scriptedTransport([withAfter("Enter")]),
+  });
+  const valid = controllerValid({
+    goal: "calculate 6 times 7",
+    state,
+    frameSeq: 0,
+  });
+  assert.equal(valid.afterKey, "enter");
+
+  const controllerInvalid = createJevController({
+    transport: scriptedTransport([withAfter("cmd+q")]),
+  });
+  const invalid = controllerInvalid({
+    goal: "calculate 6 times 7",
+    state,
+    frameSeq: 0,
+  });
+  assert.equal("afterKey" in invalid, false);
+});

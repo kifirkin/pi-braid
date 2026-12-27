@@ -932,17 +932,21 @@ test("steer during awaiting_confirmation survives for the decision after the ans
     "pending confirmation written",
   );
   assert.equal(run.loop.status, "awaiting_confirmation");
+  const pendingBefore = readPending(dir);
+  assert.ok(pendingBefore);
   const steered = run.loop.steer("use the sword");
   assert.equal(steered.ok, true);
-  const pending = readPending(dir);
+  assert.equal(steered.withdrawnConfirmId, pendingBefore.confirmId);
+  assert.equal(readPending(dir), null);
   const answered = answerConfirm(dir, {
-    confirmId: pending.confirmId,
+    confirmId: pendingBefore.confirmId,
     ok: true,
     now: 5000,
   });
-  assert.equal(answered.refused, undefined);
+  assert.equal(answered.refused, true);
   const result = await running;
   assert.equal(result.status, "done");
+  assert.equal(result.steps[0].refusal, "withdrawn_by_steer");
   assert.equal(run.decideInputs.length, 2);
   assert.deepEqual(run.decideInputs[1].ownerNotes, ["use the sword"]);
   assert.equal(result.summary.guidance[0], "use the sword");
