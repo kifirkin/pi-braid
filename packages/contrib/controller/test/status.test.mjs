@@ -128,15 +128,15 @@ test("snapshot shape and counts over fixture runs", () => {
     assert.equal(controller.liveEnabled, false);
     assert.deepEqual(controller.ocr, { mode: "accurate", persistent: false });
     assert.deepEqual(controller.loop, {
-      maxSteps: 20,
-      maxConsecutiveRefusals: 2,
+      maxSteps: 40,
+      maxConsecutiveRefusals: 4,
     });
     assert.deepEqual(controller.thresholds, {
       stopAt: 0.8,
       rePerceiveAt: 0.4,
-      confirmBelow: 0.5,
-      escalateSafeBelow: 0.8,
-      minActionProb: 0.6,
+      confirmBelow: 0.35,
+      escalateSafeBelow: 0.55,
+      minActionProb: 0.25,
       disagreementLimit: 3,
     });
     assert.equal(controller.providers.length, 2);
@@ -416,7 +416,7 @@ test("custom config file supplies thresholds, loop, ocr and provider host", () =
     assert.equal(controller.thresholds.stopAt, 0.95);
     assert.equal(controller.thresholds.rePerceiveAt, 0.4);
     assert.equal(controller.loop.maxSteps, 7);
-    assert.equal(controller.loop.maxConsecutiveRefusals, 2);
+    assert.equal(controller.loop.maxConsecutiveRefusals, 4);
     assert.deepEqual(controller.ocr, { mode: "fast", persistent: true });
     assert.deepEqual(
       controller.providers.map((p) => [p.id, p.model, p.host]),

@@ -560,6 +560,7 @@ test("snapshot, status, goals and confirm endpoints work over HTTP with bearer a
   for (const key of [
     "status",
     "activeRun",
+    "lastRun",
     "queue",
     "pendingConfirm",
     "voice",
@@ -568,9 +569,12 @@ test("snapshot, status, goals and confirm endpoints work over HTTP with bearer a
     assert.ok(key in snapshot, `snapshot has ${key}`);
   }
   assert.equal(snapshot.activeRun, null);
+  assert.equal(snapshot.lastRun, null);
   assert.deepEqual(snapshot.queue, []);
   assert.equal(snapshot.pendingConfirm, null);
-  assert.equal(snapshot.voice, null);
+  assert.equal(snapshot.voice.running, false);
+  assert.equal(snapshot.voice.listening, false);
+  assert.equal(snapshot.voice.managedByDaemon, false);
 
   const statusResponse = await apiFetch(port, "/v1/status", { token });
   assert.equal(statusResponse.status, 200);
@@ -1312,4 +1316,91 @@ test("Desk reducer handles chat messages, dedup, optimistic rows, snapshot repla
     `x${MAX_CHAT_MESSAGES + 4 - (MAX_CHAT_MESSAGES - 1)}`,
   );
   assert.equal(state.chat.at(-1).id, `x${MAX_CHAT_MESSAGES + 4}`);
+});
+
+test("voice endpoints require auth and forward start and stop to the daemon", async (t) => {
+  let busy = true;
+  const drivers = [];
+  const { port, token, daemon } = await startDaemon(t, {
+    daemonOverrides: {
+      voiceOwnerCheck: () =>
+        busy ? { busy: true, pids: [901] } : { busy: false, pids: [] },
+      voiceDriverFactory: (opts) => {
+        const state = { running: true, listening: true, pid: 6060 };
+        const driver = {
+          opts,
+          status: () => ({ ...state }),
+          done: new Promise(() => {}),
+          shutdown: async (reason) => {
+            state.running = false;
+            state.listening = false;
+            return { ok: true, reason };
+          },
+        };
+        drivers.push(driver);
+        return driver;
+      },
+    },
+  });
+
+  const unauth = await apiFetch(port, "/v1/voice/start", {
+    method: "POST",
+    body: {},
+  });
+  assert.equal(unauth.status, 401);
+  const unauthStop = await apiFetch(port, "/v1/voice/stop", {
+    method: "POST",
+    body: {},
+  });
+  assert.equal(unauthStop.status, 401);
+
+  const wrongMethod = await apiFetch(port, "/v1/voice/start", { token });
+  assert.equal(wrongMethod.status, 405);
+  assert.equal((await wrongMethod.json()).reason, "method_not_allowed");
+
+  const busyStart = await apiFetch(port, "/v1/voice/start", {
+    token,
+    method: "POST",
+    body: {},
+  });
+  assert.equal(busyStart.status, 409);
+  const busyBody = await busyStart.json();
+  assert.equal(busyBody.ok, false);
+  assert.equal(busyBody.reason, "voice_owner_busy");
+  assert.deepEqual(busyBody.pids, [901]);
+  assert.equal(drivers.length, 0);
+
+  busy = false;
+  const started = await apiFetch(port, "/v1/voice/start", {
+    token,
+    method: "POST",
+    body: {},
+  });
+  assert.equal(started.status, 200);
+  const startedBody = await started.json();
+  assert.equal(startedBody.ok, true);
+  assert.equal(startedBody.voice.managedByDaemon, true);
+  assert.equal(drivers.length, 1);
+
+  const snapshotResponse = await apiFetch(port, "/v1/snapshot", { token });
+  const snapshot = await snapshotResponse.json();
+  assert.equal(snapshot.voice.managedByDaemon, true);
+  assert.equal(snapshot.voice.running, true);
+  assert.equal("lastRun" in snapshot, true);
+
+  const stopped = await apiFetch(port, "/v1/voice/stop", {
+    token,
+    method: "POST",
+    body: {},
+  });
+  assert.equal(stopped.status, 200);
+  const stoppedBody = await stopped.json();
+  assert.equal(stoppedBody.ok, true);
+  assert.equal(stoppedBody.voice.managedByDaemon, false);
+  assert.equal(stoppedBody.voice.running, false);
+  assert.equal(daemon.snapshot().voice.managedByDaemon, false);
+  const voiceEvents = daemon.events.ring.filter(
+    (event) => event.type === "voice.state",
+  );
+  assert.ok(voiceEvents.length >= 2);
 });

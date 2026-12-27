@@ -2,13 +2,7 @@
 // config check and probe. Every command is a plain Node ESM entry over the
 // module's library functions; tests call the command functions with injected
 // runners or fetch implementations, so no test touches the network.
-import {
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -36,24 +30,12 @@ import {
   resolveKey,
 } from "./decision-client.mjs";
 import {
-  GAME_ALLOWED_ACTIONS,
-  GAME_APP_NAME,
-  GAME_THRESHOLDS,
-  buildGameGoal,
   buildGatewayState,
   buildQuestions as controllerBuildQuestions,
-  createGameScopedSender,
   createJevController,
   createLiveTransport,
   deriveAppName,
 } from "./controller.mjs";
-import {
-  DEFAULT_GAMES_DIR,
-  discoverGames,
-  launchGame,
-  matchGame,
-  stopGame,
-} from "./games.mjs";
 import {
   compileSafety,
   loadConfig,
@@ -135,9 +117,7 @@ export const USAGE = `usage: cli.mjs <command> [options]
   decide --state <json|@file> [--goal X] [--image <path>] [--provider id] [--live] [--json]
   replay <trace.jsonl> [--json]
   run --goal <goal> --trace <trace.jsonl> [--text <text>] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]
-  run --live --goal <goal> [--enable] [--persistent] [--text <text>] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--standalone] [--json]
-  run --live --game <name> [--goal <objective>] [--games-dir <dir>] [--enable] [--max-steps N] [--duration-ms N] [--no-sound] [--keep] [--runs-dir <dir>] [--json]
-  games [--dir <dir>] [--json]
+  run --live --goal <goal> [--enable] [--persistent] [--text <text>] [--app X] [--pid N] [--runs-dir <dir>] [--max-steps N] [--duration-ms N] [--step-interval-ms N] [--wait-confirm [--state-dir <dir>]] [--standalone] [--json]
   daemon start [--state-dir <dir>] [--config <path>]
   daemon status [--state-dir <dir>] [--config <path>]
   voice [--voice-dir <dir>] [--runs-dir <dir>] [--state-dir <dir>] [--enable] [--no-keep] [--max-steps N] [--json] [--dry-run]
@@ -1728,14 +1708,8 @@ export function runReplay(argv, { env = process.env, log = console.log } = {}) {
 function parseRunArgs(argv) {
   const options = {
     goal: null,
-    game: null,
-    gamesDir: null,
     durationMs: null,
     stepIntervalMs: null,
-    minActionProb: null,
-    sound: null,
-    keep: false,
-    autopilot: false,
     trace: null,
     runsDir: null,
     app: "",
@@ -1755,12 +1729,6 @@ function parseRunArgs(argv) {
     if (arg === "--goal") {
       options.goal = takeValue(argv, i, arg);
       i++;
-    } else if (arg === "--game") {
-      options.game = takeValue(argv, i, arg);
-      i++;
-    } else if (arg === "--games-dir" || arg === "--dir") {
-      options.gamesDir = takeValue(argv, i, arg);
-      i++;
     } else if (arg === "--duration-ms") {
       const value = Number(takeValue(argv, i, arg));
       i++;
@@ -1775,21 +1743,6 @@ function parseRunArgs(argv) {
         throw new Error("run: --step-interval-ms must be an integer >= 0");
       }
       options.stepIntervalMs = value;
-    } else if (arg === "--min-action-prob") {
-      const value = Number(takeValue(argv, i, arg));
-      i++;
-      if (!Number.isFinite(value) || value < 0 || value > 1) {
-        throw new Error("run: --min-action-prob must be between 0 and 1");
-      }
-      options.minActionProb = value;
-    } else if (arg === "--sound") {
-      options.sound = true;
-    } else if (arg === "--no-sound") {
-      options.sound = false;
-    } else if (arg === "--keep") {
-      options.keep = true;
-    } else if (arg === "--autopilot") {
-      options.autopilot = true;
     } else if (arg === "--trace") {
       options.trace = takeValue(argv, i, arg);
       i++;
@@ -1831,12 +1784,8 @@ function parseRunArgs(argv) {
       throw new Error(`run: unknown argument ${arg}`);
     }
   }
-  if (options.game) {
-    if (!options.live) options.live = true;
-    if (!options.goal) options.goal = options.game;
-  }
   if (!options.goal) {
-    throw new Error("run: --goal <goal> or --game <name> is required");
+    throw new Error("run: --goal <goal> is required");
   }
   if (options.stateDir && !options.waitConfirm) {
     throw new Error("run: --state-dir requires --wait-confirm");
@@ -2046,38 +1995,10 @@ async function runLiveLoop(options, config, deps) {
   const safety = compileSafety(config.safety);
   const goal = options.goal;
   const clock = deps.clock ?? null;
-  const gameSession = options.gameSession ?? null;
-  const isGameSession = Boolean(
-    gameSession && Number.isInteger(gameSession.pid) && gameSession.pid > 1,
-  );
-  const autopilot = options.autopilot === true || isGameSession;
   const runsDir = options.runsDir
     ? resolve(options.runsDir)
     : (resolveAuditDir(config, { env }) ??
       mkdtempSync(join(tmpdir(), "jev-controller-live-")));
-  const gameFrames = [];
-  const recordGameFrame = (out) => {
-    if (!isGameSession || !out?.frame) return out;
-    const src = out.frame.screenshot?.path ?? out.frame.image?.path ?? null;
-    const frameSeq = out.frame.seq;
-    let saved = src;
-    if (typeof src === "string" && src) {
-      try {
-        const framesDir = join(runsDir, "frames");
-        mkdirSync(framesDir, { recursive: true });
-        saved = join(
-          framesDir,
-          `frame-${String(frameSeq).padStart(4, "0")}.jpg`,
-        );
-        copyFileSync(src, saved);
-      } catch {
-        saved = src;
-      }
-      gameFrames.push({ seq: frameSeq, path: saved });
-      if (gameFrames.length > 200) gameFrames.shift();
-    }
-    return out;
-  };
   let boundaries;
   let persistentRunner = null;
   if (
@@ -2095,9 +2016,7 @@ async function runLiveLoop(options, config, deps) {
       deps.capture ??
       createCaptureAdapter({
         run: deps.run,
-        maxEdge: isGameSession
-          ? (config.games?.captureMaxEdge ?? 640)
-          : config.live.captureMaxEdge,
+        maxEdge: config.live.captureMaxEdge,
         jpegQuality: config.live.jpegQuality,
       });
     const captureStatus = captureAdapter.status();
@@ -2141,17 +2060,7 @@ async function runLiveLoop(options, config, deps) {
         fast: config.ocr.mode === "fast",
         seq: seq++,
       });
-    const perceive = isGameSession
-      ? () => Promise.resolve(perceiveOnce()).then(recordGameFrame)
-      : perceiveOnce;
-    const gameThresholds = {
-      ...GAME_THRESHOLDS,
-      minActionProb:
-        options.minActionProb ??
-        gameSession?.minActionProb ??
-        config.games?.minActionProb ??
-        GAME_THRESHOLDS.minActionProb,
-    };
+    const perceive = perceiveOnce;
     const controller = createJevController({
       transport: createLiveTransport({
         providers: config.providers,
@@ -2161,12 +2070,11 @@ async function runLiveLoop(options, config, deps) {
         fetchImpl: deps.fetchImpl ?? undefined,
         baseDir: deps.baseDir,
       }),
-      thresholds: autopilot ? gameThresholds : config.thresholds,
+      thresholds: config.thresholds,
       safety,
       typedText: options.text ?? null,
-      textQuestion: autopilot ? false : config.textQuestion === true,
-      autopilot,
-      allowedActions: gameSession?.allowedActions ?? GAME_ALLOWED_ACTIONS,
+      textQuestion: config.textQuestion === true,
+      runShellEnabled: config.tools?.runShell?.enabled === true,
     });
     const decide = ({ goal: goalText, state, frame, ownerNotes }) =>
       controller({
@@ -2183,16 +2091,6 @@ async function runLiveLoop(options, config, deps) {
     });
     boundaries = { perceive, decide, sender };
   }
-  if (isGameSession) {
-    boundaries = {
-      ...boundaries,
-      sender: createGameScopedSender(boundaries.sender, {
-        pid: gameSession.pid,
-        app: gameSession.app ?? GAME_APP_NAME,
-        allowedActions: gameSession.allowedActions ?? GAME_ALLOWED_ACTIONS,
-      }),
-    };
-  }
   const executor = createExecutor({
     sender: boundaries.sender,
     safety,
@@ -2200,6 +2098,7 @@ async function runLiveLoop(options, config, deps) {
     goal,
     confirmationTtlMs: config.executor.confirmationTtlMs,
     auditTypedText: config.executor.auditTypedText,
+    runShell: config.tools?.runShell,
   });
   const runId = runIdFor(deps.runId ?? `live-${Date.now()}`);
   const audit = createAuditLog({
@@ -2219,28 +2118,13 @@ async function runLiveLoop(options, config, deps) {
     clock,
     auditTypedText: config.executor.auditTypedText,
     limits: {
-      maxSteps:
-        options.maxSteps ??
-        (isGameSession
-          ? (config.games?.maxSteps ?? 120)
-          : config.loop.maxSteps),
-      maxConsecutiveRefusals: isGameSession
-        ? (config.games?.maxConsecutiveRefusals ?? 5)
-        : config.loop.maxConsecutiveRefusals,
-      ...((options.stepIntervalMs ??
-        (isGameSession ? (config.games?.stepIntervalMs ?? 250) : null)) != null
-        ? {
-            stepIntervalMs:
-              options.stepIntervalMs ?? config.games?.stepIntervalMs ?? 250,
-          }
+      maxSteps: options.maxSteps ?? config.loop.maxSteps,
+      maxConsecutiveRefusals: config.loop.maxConsecutiveRefusals,
+      ...(options.stepIntervalMs != null
+        ? { stepIntervalMs: options.stepIntervalMs }
         : {}),
-      ...((options.durationMs ??
-        (isGameSession ? (config.games?.maxDurationMs ?? 300000) : null)) !=
-      null
-        ? {
-            maxDurationMs:
-              options.durationMs ?? config.games?.maxDurationMs ?? 300000,
-          }
+      ...(options.durationMs != null
+        ? { maxDurationMs: options.durationMs }
         : {}),
     },
     confirmationChannel: channel,
@@ -2257,7 +2141,6 @@ async function runLiveLoop(options, config, deps) {
     auditDir: runsDir,
     traceId: null,
     live: true,
-    ...(isGameSession ? { frameScreenshots: gameFrames } : {}),
   };
   if (!options.suppressLog) {
     if (options.json) log(JSON.stringify(output, null, 2));
@@ -2278,223 +2161,6 @@ async function runLiveLoop(options, config, deps) {
  * loop runs over the macOS adapters, the routed decision client and the live
  * sender, behind the live.enabled gate and the helper permission preflights.
  */
-/** List discovered DOS games for `cli.mjs games [--dir <dir>] [--json]`. */
-export function runGamesCli(
-  argv = [],
-  { env = process.env, configPath, log = console.log } = {},
-) {
-  const options = { dir: null, json: false };
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === "--dir") {
-      options.dir = takeValue(argv, i, arg);
-      i++;
-    } else if (arg === "--json") {
-      options.json = true;
-    } else {
-      throw new Error(`games: unknown argument ${arg}`);
-    }
-  }
-  const config = loadConfig({ env, configPath }).config;
-  const rootDir = options.dir ?? config.games?.dir ?? DEFAULT_GAMES_DIR;
-  const games = discoverGames({ rootDir, env });
-  if (options.json) {
-    log(JSON.stringify(games, null, 2));
-  } else {
-    for (const g of games) {
-      log(`${g.title} (${g.id}) -> ${g.exe} [${g.dir}]`);
-    }
-    if (games.length === 0) log(`No games found under ${rootDir}`);
-  }
-  return games;
-}
-
-async function waitForGameWindow(axSource, pid, timeoutMs, sleepMs = 250) {
-  const deadline = Date.now() + Math.max(500, Number(timeoutMs) || 15000);
-  while (Date.now() < deadline) {
-    try {
-      const d =
-        typeof axSource === "function"
-          ? axSource({ pid })
-          : typeof axSource?.dump === "function"
-            ? await axSource.dump({ pid })
-            : null;
-      const wb = d?.windowBounds;
-      const wbSizeOk =
-        wb &&
-        ((Number(wb.w) > 0 && Number(wb.h) > 0) ||
-          (Array.isArray(wb) && Number(wb[2]) > 0 && Number(wb[3]) > 0));
-      if (
-        wbSizeOk ||
-        (Array.isArray(d?.nodes) && d.nodes.length > 0) ||
-        (Array.isArray(d?.axNodes) && d.axNodes.length > 0)
-      ) {
-        return true;
-      }
-    } catch {
-      // Window is not registered with AX yet; keep polling until deadline.
-    }
-    await new Promise((r) => setTimeout(r, sleepMs));
-  }
-  return false;
-}
-
-/** End-to-end game session: resolve spec -> launch DOSBox on isolated copy ->
- *  wait for window & focus -> run controller loop in autopilot with window
- *  capture and scoped input -> stop the launched process unless --keep. */
-export async function runLiveGameLoop(options, config, deps) {
-  const gamesDir = options.gamesDir ?? config.games?.dir ?? DEFAULT_GAMES_DIR;
-  const list = discoverGames({
-    rootDir: gamesDir,
-    env: deps.env ?? process.env,
-  });
-  let spec = matchGame(options.game, list);
-  if (!spec) {
-    spec = matchGame(`play from ${options.game}`, list);
-  }
-  if (!spec) {
-    const refusal = {
-      ok: false,
-      refused: true,
-      reason: "game_not_found",
-      game: options.game,
-      gamesDir,
-    };
-    deps.log(JSON.stringify(refusal, null, 2));
-    return refusal;
-  }
-
-  const sound =
-    options.sound !== null && options.sound !== undefined
-      ? options.sound
-      : config.games?.sound !== false;
-  const launcher = deps.launchGameFn ?? launchGame;
-  const stopper = deps.stopGameFn ?? stopGame;
-  let handle = null;
-  try {
-    handle = launcher(spec, {
-      binary: config.games?.dosboxBinary ?? undefined,
-      cycles: config.games?.cycles ?? null,
-      sound,
-      windowWidth: config.games?.windowWidth ?? 960,
-      windowHeight: config.games?.windowHeight ?? 600,
-      baseWorkRoot: deps.gameBaseWorkRoot ?? tmpdir(),
-      env: deps.env ?? process.env,
-    });
-  } catch (err) {
-    const refusal = {
-      ok: false,
-      refused: true,
-      reason: "game_launch_failed",
-      error: String(err?.message ?? err),
-      game: spec.title,
-    };
-    deps.log(JSON.stringify(refusal, null, 2));
-    return refusal;
-  }
-
-  let loopOut = null;
-  let failure = null;
-  let stopResult = null;
-  try {
-    const hasInjectedBoundaries = Boolean(
-      deps.perceive && deps.decide && deps.sender,
-    );
-    const axForWait =
-      deps.ax ??
-      (hasInjectedBoundaries ? null : createAxAdapter({ run: deps.run }));
-    if (axForWait) {
-      const saw = await waitForGameWindow(
-        axForWait,
-        handle.pid,
-        config.games?.launchTimeoutMs ?? 15000,
-      );
-      if (!saw) {
-        const err = new Error("game_window_timeout");
-        err.reason = "game_window_timeout";
-        throw err;
-      }
-    }
-    const safety = compileSafety(config.safety);
-    const rawSender = hasInjectedBoundaries
-      ? deps.sender
-      : createLiveSender({ run: deps.run, enabled: true, safety });
-    const focusSender = createGameScopedSender(rawSender, {
-      pid: handle.pid,
-      app: GAME_APP_NAME,
-    });
-    const focusRes = await focusSender({
-      kind: "focus_window",
-      action: "focus_window",
-      outcome: "act",
-      params: { title: "", pid: handle.pid, app: GAME_APP_NAME },
-    });
-    if (focusRes && focusRes.ok === false) {
-      const err = new Error(focusRes.reason ?? "game_focus_failed");
-      err.reason = focusRes.reason ?? "game_focus_failed";
-      throw err;
-    }
-
-    const objective =
-      options.goal && options.goal !== options.game ? options.goal : "";
-    const goalText = buildGameGoal(spec, objective);
-    const innerOptions = {
-      ...options,
-      goal: goalText,
-      app: GAME_APP_NAME,
-      pid: handle.pid,
-      json: false,
-      suppressLog: true,
-      gameSession: {
-        pid: handle.pid,
-        app: GAME_APP_NAME,
-        title: spec.title,
-        minActionProb:
-          options.minActionProb ??
-          config.games?.minActionProb ??
-          GAME_THRESHOLDS.minActionProb,
-      },
-    };
-    loopOut = await runLiveLoop(innerOptions, config, deps);
-  } catch (err) {
-    failure = err;
-  } finally {
-    if (!options.keep && handle) {
-      try {
-        stopResult = await stopper(handle, { timeoutMs: 5000 });
-      } catch (err) {
-        stopResult = { ok: false, error: String(err?.message ?? err) };
-      }
-    }
-  }
-
-  const out = failure
-    ? {
-        ok: false,
-        refused: true,
-        reason: failure?.reason ?? "game_session_error",
-        error: String(failure?.message ?? failure),
-      }
-    : { ...loopOut };
-  out.game = {
-    id: spec.id,
-    title: spec.title,
-    exe: spec.exe,
-    pid: handle.pid,
-    sound,
-    keep: Boolean(options.keep),
-    closedOnExit: Boolean(!options.keep && stopResult?.ok),
-    stop: stopResult,
-  };
-  if (options.json) deps.log(JSON.stringify(out, null, 2));
-  else
-    deps.log(
-      formatRunTable(out, out.auditPath ?? null, { channelDir: null }) +
-        `\ngame: ${out.game.title} pid=${out.game.pid} closed=${out.game.closedOnExit}`,
-    );
-  return out;
-}
-
 export async function runLoop(
   argv,
   {
@@ -2538,11 +2204,8 @@ export async function runLoop(
     runId,
     createRunner,
     confirmChannel,
-    launchGameFn,
-    stopGameFn,
   };
   if (options.live) {
-    if (options.game) options.standalone = true;
     if (!options.standalone && config.daemon?.enabled === true) {
       const routed = await routeRunToDaemon({
         goal: options.goal,
@@ -2558,7 +2221,6 @@ export async function runLoop(
       log(JSON.stringify(disabled, null, 2));
       return disabled;
     }
-    if (options.game) return runLiveGameLoop(options, config, deps);
     return runLiveLoop(options, config, deps);
   }
   return runFixtureLoop(options, config, deps);
@@ -3272,10 +2934,6 @@ async function main(argv = process.argv.slice(2)) {
   if (cmd === "run") {
     const result = await runLoop(rest);
     if (result && result.refused === true) process.exitCode = 1;
-    return;
-  }
-  if (cmd === "games") {
-    runGamesCli(rest);
     return;
   }
   if (cmd === "confirm") {

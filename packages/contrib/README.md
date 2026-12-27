@@ -71,57 +71,6 @@ registered. Settings are read at extension load: restart the agent after changin
 - No skills. The skill catalog ships with `pi-braid`; the on-demand set is the `pi-braid-skills`
   package.
 
-## Release 0.13.1 notes
-
-Fixes for game window focus and test isolation found by real controller E2E:
-
-- `input.swift` focus_window and scoped focusIfNeeded activation now pass
-  activateIgnoringOtherApps (plus activateAllWindows on retry) and poll the
-  workspace frontmost pid until the target pid is actually frontmost.
-  Previously activate with empty options was ignored by macOS cooperative
-  activation when another app such as a terminal held focus, and focus_window
-  returned ok on AX window attribute success even when the app was not active,
-  so later games in a batch refused every key with target_not_frontmost.
-- `focus_window` fails with activate_failed when the target does not become
-  frontmost within the bounded wait and refuses with screen_locked if the
-  session locks during the wait; `run --game` also accepts `--dir` as an alias
-  for `--games-dir`.
-- Controller game tests build isolated temporary game libraries and pass
-  explicit gamesDir / config.games.dir so they no longer depend on a real
-  games folder under the user home directory on CI runners.
-
-## Release 0.13.0 notes
-
-Controller real-time DOSBox game play end to end:
-
-- New games module (discoverGames, matchGame, buildDosboxConfig, launchGame,
-  stopGame in games.mjs) discovers games under a configurable games.dir folder
-  (curated exe and aliases, game.json override, heuristic fallback), copies the
-  game directory into an isolated temporary run copy so originals stay
-  untouched, writes a DOSBox-X configuration with quit warning disabled so exit
-  never raises a confirmation modal, and stops the launched process cleanly on
-  session exit.
-- New CLI surface: `cli.mjs games` lists discovered games and
-  `cli.mjs run --live --game <name>` runs the full launch, perceive, Jev decide,
-  scoped input, verify and close loop in autopilot without external scripts.
-  Voice sessions classified as game kind use the same game launch, autopilot
-  loop and scoped close.
-- Window-scoped capture (`capture --pid` or `--app`) captures only the target
-  window via ScreenCaptureKit and returns its global window bounds; `perceiveLive`
-  maps OCR elements into global points and records window coordinate scope, and
-  click_point on window-scoped states resolves to global screen points. Game
-  captures default to max edge 640 so the window image fits the decision gateway's
-  proven 640x400 token budget.
-- Key input now supports bounded holdMs durations with guaranteed release of all
-  held modifiers and keys, and a duration choice question in game autopilot mode
-  plus a minimum hold floor for directional arrow keys so characters walk instead
-  of turning in place.
-- Input helper safety: every acting event kind refuses with screen_locked when
-  the macOS console session is locked or inactive; scoped key, click and type
-  intents verify (or briefly focus and re-verify) the target pid is frontmost
-  right before events post; game autopilot blocks cmd chords and never parks on
-  owner confirmation prompts.
-
 ## Release 0.12.1 notes
 
 Fixes for live controller input helpers:

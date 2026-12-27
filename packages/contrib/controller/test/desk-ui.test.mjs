@@ -19,6 +19,8 @@ import {
   formatMessageTag,
   formatModeHint,
   formatComposerPlaceholder,
+  formatVoiceStatusLabel,
+  formatVoiceAge,
 } from "../desk/reducer.mjs";
 
 const readDesk = (name) =>
@@ -597,6 +599,20 @@ test("Desk markup keeps one composer, CSP-safe script and required element IDs",
     "live-steps",
     "live-action",
     "live-result",
+    "last-run-section",
+    "last-run-status",
+    "last-run-reason",
+    "last-run-steps",
+    "last-run-question",
+    "voice-section",
+    "voice-heading",
+    "voice-card-status",
+    "voice-heard",
+    "voice-said",
+    "voice-goal",
+    "voice-steps",
+    "voice-toggle",
+    "voice-error",
     "queue-list",
     "event-list",
     "confirm-card",
@@ -671,6 +687,202 @@ test("Desk markup keeps one composer, CSP-safe script and required element IDs",
   const loginTag = html.match(/<section\b[^>]*\bid="login-panel"[^>]*>/);
   assert.ok(loginTag);
   assert.match(loginTag[0], /\bhidden\b/);
+});
+
+test("Voice card, Last run block and composer mode mapping are present in the Desk", () => {
+  assert.match(html, /<h2 id="voice-heading">Voice<\/h2>/);
+  const voiceButton = html.match(/<button\b[^>]*\bid="voice-toggle"[^>]*>/);
+  assert.ok(voiceButton);
+  assert.match(voiceButton[0], /type="button"/);
+  assert.match(voiceButton[0], /button-secondary/);
+  assert.match(html, /Start voice/);
+  const lastRunTag = html.match(/<section\b[^>]*\bid="last-run-section"[^>]*>/);
+  assert.ok(lastRunTag);
+  assert.match(lastRunTag[0], /\bhidden\b/);
+  assert.match(html, /<h2 id="last-run-heading">Last run<\/h2>/);
+
+  const buttons = [
+    ...html.matchAll(
+      /<button\b[^>]*\bdata-mode="([^"]+)"[^>]*>\s*([A-Za-z]+)\s*<\/button>/g,
+    ),
+  ].map((match) => [match[2], match[1]]);
+  assert.deepEqual(Object.fromEntries(buttons), {
+    Auto: "auto",
+    Chat: "chat",
+    Task: "new",
+    Steer: "steer",
+  });
+
+  assert.match(appJs, /\/v1\/voice\/start/);
+  assert.match(appJs, /\/v1\/voice\/stop/);
+  assert.match(appJs, /handleVoiceToggle/);
+  assert.match(appJs, /type === "voice\.state"/);
+  assert.match(appJs, /type === "run\.settled"/);
+  assert.match(appJs, /renderLastRun\(\)/);
+  assert.match(appJs, /renderVoice\(\)/);
+  assert.doesNotMatch(appJs, /insertAdjacentHTML/);
+  assert.doesNotMatch(appJs, /document\.write\(/);
+});
+
+test("reducer applies voice.state and snapshot lastRun without dropping prior summaries", () => {
+  let state = createInitialState();
+  state = reduce(state, {
+    type: "snapshot",
+    snapshot: {
+      eventsCursor: { lastSeq: 3, oldestSeq: 1 },
+      queue: [],
+      activeRun: null,
+      lastRun: {
+        runId: "run-prev",
+        goal: "open settings",
+        status: "needs_owner",
+        reason: "re_perceive_limit",
+        steps: 3,
+        question: "Which window did you mean?",
+      },
+      voice: {
+        running: false,
+        listening: false,
+        managedByDaemon: false,
+      },
+    },
+  });
+  assert.equal(state.lastRun.runId, "run-prev");
+  assert.equal(state.lastRun.question, "Which window did you mean?");
+  assert.equal(state.voice.managedByDaemon, false);
+
+  state = reduce(state, {
+    type: "event",
+    envelope: {
+      v: 1,
+      seq: 4,
+      at: 100,
+      runId: null,
+      type: "voice.state",
+      payload: {
+        running: true,
+        listening: true,
+        managedByDaemon: true,
+        reason: "voice_start",
+        lastAsk: { text: "open calculator", at: "2026-01-01T00:00:00.000Z" },
+      },
+    },
+  });
+  assert.equal(state.voice.running, true);
+  assert.equal(state.voice.listening, true);
+  assert.equal(state.voice.managedByDaemon, true);
+  assert.equal("reason" in state.voice, false);
+  assert.equal(state.voice.lastAsk.text, "open calculator");
+
+  // A snapshot whose lastRun is null keeps the event-derived summary.
+  state = reduce(state, {
+    type: "snapshot",
+    snapshot: {
+      eventsCursor: { lastSeq: 4, oldestSeq: 1 },
+      queue: [],
+      activeRun: null,
+      lastRun: null,
+      voice: { running: false, listening: false, managedByDaemon: false },
+    },
+  });
+  assert.equal(state.lastRun.runId, "run-prev");
+  assert.equal(state.voice.running, false);
+});
+
+test("run.settled carries the active run question into lastRun and voice helpers report labels and ages", () => {
+  let state = createInitialState();
+  state = reduce(state, {
+    type: "snapshot",
+    snapshot: {
+      eventsCursor: { lastSeq: 1, oldestSeq: 1 },
+      queue: [],
+      activeRun: {
+        runId: "run-q",
+        goal: "click the right button",
+        status: "running",
+        paused: false,
+        steps: 2,
+        lastAction: "click_element",
+        question: "Which button?",
+      },
+    },
+  });
+  state = reduce(state, {
+    type: "event",
+    envelope: {
+      v: 1,
+      seq: 2,
+      at: 500,
+      runId: "run-q",
+      type: "run.settled",
+      payload: {
+        runId: "run-q",
+        status: "needs_owner",
+        reason: "re_perceive_limit",
+      },
+    },
+  });
+  assert.equal(state.activeRun, null);
+  assert.equal(state.lastRun.runId, "run-q");
+  assert.equal(state.lastRun.status, "needs_owner");
+  assert.equal(state.lastRun.reason, "re_perceive_limit");
+  assert.equal(state.lastRun.steps, 2);
+  assert.equal(state.lastRun.question, "Which button?");
+
+  assert.equal(formatVoiceStatusLabel(null), "Offline");
+  assert.equal(
+    formatVoiceStatusLabel({ running: false, listening: false }),
+    "Offline",
+  );
+  assert.equal(
+    formatVoiceStatusLabel({ running: true, listening: true }),
+    "Listening",
+  );
+  assert.equal(
+    formatVoiceStatusLabel({ running: true, listening: false }),
+    "Idle",
+  );
+  assert.equal(
+    formatVoiceStatusLabel(
+      { running: false, lastReply: { text: "Voice error: boom" } },
+      { error: false },
+    ),
+    "Error",
+  );
+  assert.equal(
+    formatVoiceStatusLabel({ running: true }, { error: true }),
+    "Error",
+  );
+  assert.equal(
+    formatVoiceAge(
+      "2026-01-01T00:00:00.000Z",
+      Date.parse("2026-01-01T00:00:04.000Z"),
+    ),
+    "4s ago",
+  );
+  assert.equal(
+    formatVoiceAge(
+      "2026-01-01T00:00:00.000Z",
+      Date.parse("2026-01-01T00:03:00.000Z"),
+    ),
+    "3m ago",
+  );
+  assert.equal(formatVoiceAge("not-a-date"), "");
+  assert.equal(
+    describeEventSummary({
+      type: "voice.state",
+      payload: { running: true, listening: true },
+    }),
+    "Voice listening",
+  );
+  assert.equal(
+    describeEventSummary({ type: "voice.state", payload: { running: false } }),
+    "Voice off",
+  );
+  assert.equal(
+    eventTone({ type: "voice.state", payload: { running: true } }),
+    "ok",
+  );
 });
 
 test("Desk CSS stays inside the DESIGN.md color, type, weight, radius and spacing tokens", () => {

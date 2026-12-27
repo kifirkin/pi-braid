@@ -40,10 +40,20 @@ test("defaults carry the thresholds, caps, provider order and Cyrillic safety wo
   const config = defaultConfig();
   assert.equal(config.thresholds.stopAt, 0.8);
   assert.equal(config.thresholds.rePerceiveAt, 0.4);
-  assert.equal(config.thresholds.confirmBelow, 0.5);
-  assert.equal(config.thresholds.escalateSafeBelow, 0.8);
-  assert.equal(config.thresholds.minActionProb, 0.6);
+  assert.equal(config.thresholds.confirmBelow, 0.35);
+  assert.equal(config.thresholds.escalateSafeBelow, 0.55);
+  assert.equal(config.thresholds.minActionProb, 0.25);
   assert.equal(config.thresholds.disagreementLimit, 3);
+  assert.equal(config.thresholds.rePerceiveLimit, 5);
+  assert.deepEqual(config.loop, { maxSteps: 40, maxConsecutiveRefusals: 4 });
+  assert.deepEqual(config.tools, {
+    runShell: { enabled: true, timeoutMs: 15000, maxOutputBytes: 8192 },
+  });
+  assert.deepEqual(config.voice, {
+    clientPath: null,
+    idleDisconnectMs: 45000,
+    speakerMinDurationSec: 0.8,
+  });
   assert.equal(config.caps.maxElements, 120);
   assert.equal(config.caps.maxLabelChars, 200);
   assert.equal(config.caps.maxValueChars, 200);
@@ -169,7 +179,7 @@ test("file values merge over defaults, unknown keys warn, and unknown keys are s
     const loaded = loadConfig({ env: { BRAID_HOME: root } });
     assert.equal(loaded.exists, true);
     assert.equal(loaded.config.thresholds.stopAt, 0.9);
-    assert.equal(loaded.config.thresholds.confirmBelow, 0.5);
+    assert.equal(loaded.config.thresholds.confirmBelow, 0.35);
     assert.equal(loaded.config.ocr.mode, "fast");
     assert.deepEqual(loaded.config.ocr.languages, ["ru-RU", "en-US"]);
     assert.equal(loaded.config.providers.length, 1);
@@ -511,6 +521,123 @@ test("explicit config paths fail clearly when missing or unparsable", () => {
       envFile,
     );
   });
+});
+
+test("legacy games config key is stripped silently without throwing or warning", () => {
+  const validated = validateConfig({
+    games: { dir: "/old/dosbox", maxSteps: 120 },
+    thresholds: { stopAt: 0.85 },
+  });
+  assert.deepEqual(validated.warnings, []);
+  assert.equal("games" in validated.config, false);
+  assert.equal(validated.config.thresholds.stopAt, 0.85);
+
+  withTempDir((root) => {
+    mkdirSync(join(root, "controller"), { recursive: true });
+    writeFileSync(
+      join(root, "controller", "config.json"),
+      JSON.stringify({
+        games: { dir: "~/projects/dosbox", cycles: 3000 },
+        loop: { maxSteps: 12 },
+      }),
+    );
+    const loaded = loadConfig({ env: { BRAID_HOME: root } });
+    assert.equal(loaded.exists, true);
+    assert.deepEqual(loaded.warnings, []);
+    assert.equal(loaded.config.loop.maxSteps, 12);
+    assert.equal("games" in loaded.config, false);
+    assert.deepEqual(loaded.config.loop, {
+      maxSteps: 12,
+      maxConsecutiveRefusals: 4,
+    });
+  });
+});
+
+test("tools.runShell and voice blocks validate types, ranges and unknown keys", () => {
+  const accepted = validateConfig({
+    tools: {
+      runShell: { enabled: false, timeoutMs: 20000, maxOutputBytes: 4096 },
+    },
+    voice: {
+      clientPath: "/opt/local-voice.mjs",
+      idleDisconnectMs: 0,
+      speakerMinDurationSec: 1.5,
+    },
+  });
+  assert.deepEqual(accepted.warnings, []);
+  assert.deepEqual(accepted.config.tools.runShell, {
+    enabled: false,
+    timeoutMs: 20000,
+    maxOutputBytes: 4096,
+  });
+  assert.deepEqual(accepted.config.voice, {
+    clientPath: "/opt/local-voice.mjs",
+    idleDisconnectMs: 0,
+    speakerMinDurationSec: 1.5,
+  });
+  assert.equal(
+    validateConfig({ voice: { clientPath: null } }).config.voice.clientPath,
+    null,
+  );
+
+  assert.throws(
+    () => validateConfig({ tools: { runShell: { enabled: "yes" } } }),
+    /tools\.runShell\.enabled/,
+  );
+  assert.throws(
+    () => validateConfig({ tools: { runShell: { timeoutMs: 500 } } }),
+    /tools\.runShell\.timeoutMs/,
+  );
+  assert.throws(
+    () => validateConfig({ tools: { runShell: { timeoutMs: 120001 } } }),
+    /tools\.runShell\.timeoutMs/,
+  );
+  assert.throws(
+    () => validateConfig({ tools: { runShell: { maxOutputBytes: 512 } } }),
+    /tools\.runShell\.maxOutputBytes/,
+  );
+  assert.throws(
+    () => validateConfig({ tools: { runShell: { maxOutputBytes: 70000 } } }),
+    /tools\.runShell\.maxOutputBytes/,
+  );
+  assert.throws(
+    () => validateConfig({ tools: { runShell: "on" } }),
+    /tools\.runShell/,
+  );
+  assert.throws(
+    () => validateConfig({ voice: { clientPath: "" } }),
+    /voice\.clientPath/,
+  );
+  assert.throws(
+    () => validateConfig({ voice: { clientPath: 5 } }),
+    /voice\.clientPath/,
+  );
+  assert.throws(
+    () => validateConfig({ voice: { idleDisconnectMs: -1 } }),
+    /voice\.idleDisconnectMs/,
+  );
+  assert.throws(
+    () => validateConfig({ voice: { idleDisconnectMs: 600001 } }),
+    /voice\.idleDisconnectMs/,
+  );
+  assert.throws(
+    () => validateConfig({ voice: { speakerMinDurationSec: 0.05 } }),
+    /voice\.speakerMinDurationSec/,
+  );
+  assert.throws(
+    () => validateConfig({ voice: { speakerMinDurationSec: 11 } }),
+    /voice\.speakerMinDurationSec/,
+  );
+  const warned = validateConfig({
+    tools: { runShell: { mystery: 1 }, extra: true },
+    voice: { mystery: 2 },
+  });
+  const warnings = warned.warnings.join("\n");
+  assert.match(warnings, /tools\.runShell\.mystery/);
+  assert.match(warnings, /tools\.extra/);
+  assert.match(warnings, /voice\.mystery/);
+  assert.equal("mystery" in warned.config.tools.runShell, false);
+  assert.equal("mystery" in warned.config.voice, false);
 });
 
 test("compiled safety patterns match English and Cyrillic destructive words", () => {

@@ -18,6 +18,7 @@ import {
   MAX_GOAL_QUEUE,
   createControllerDaemon,
   readDaemonLock,
+  scanVoiceOwnerPids,
 } from "../daemon.mjs";
 import { clearAnswer, readPending, writePending } from "../confirm-channel.mjs";
 import { STATUS_FILE, writeControllerStatusFile } from "../status.mjs";
@@ -696,7 +697,7 @@ test("confirmation mailbox events cover requested, allowed, denied and expired q
   assert.equal(readPending(stateDir), null);
 });
 
-test("snapshot reads voice-status read-only and tolerates a missing or malformed file", async (t) => {
+test("snapshot reads voice-status read-only and never reports a stale file as active", async (t) => {
   const root = tempDir(t);
   const stateDir = join(root, "state");
   const env = baseEnv(root);
@@ -711,7 +712,10 @@ test("snapshot reads voice-status read-only and tolerates a missing or malformed
   t.after(async () => {
     await daemon.stop();
   });
-  assert.equal(daemon.snapshot().voice, null);
+  const idle = daemon.snapshot().voice;
+  assert.equal(idle.running, false);
+  assert.equal(idle.listening, false);
+  assert.equal(idle.managedByDaemon, false);
 
   writeVoiceStatus(stateDir, {
     running: true,
@@ -726,8 +730,9 @@ test("snapshot reads voice-status read-only and tolerates a missing or malformed
   });
   const before = readFileSync(join(stateDir, "voice-status.json"), "utf8");
   const voice = daemon.snapshot().voice;
-  assert.equal(voice.running, true);
-  assert.equal(voice.listening, true);
+  assert.equal(voice.managedByDaemon, false);
+  assert.equal(voice.running, false);
+  assert.equal(voice.listening, false);
   assert.equal(voice.pid, 4242);
   assert.equal(voice.lastReply.text, "Opening settings.");
   assert.equal(
@@ -736,7 +741,301 @@ test("snapshot reads voice-status read-only and tolerates a missing or malformed
   );
 
   writeFileSync(join(stateDir, "voice-status.json"), "{not valid json");
-  assert.equal(daemon.snapshot().voice, null);
+  const malformed = daemon.snapshot().voice;
+  assert.equal(malformed.running, false);
+  assert.equal(malformed.listening, false);
+  assert.equal(malformed.managedByDaemon, false);
+});
+
+function makeFakeVoiceDriverFactory() {
+  const created = [];
+  const factory = (opts) => {
+    const state = {
+      running: true,
+      listening: true,
+      pid: 5151,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      lastAsk: { text: "open settings", at: "2026-01-01T00:00:00.000Z" },
+      lastReply: { text: "Opening settings.", at: "2026-01-01T00:00:00.000Z" },
+      activeSession: null,
+      pendingConfirmId: null,
+    };
+    const shutdownReasons = [];
+    let resolveDone;
+    const done = new Promise((resolveDoneP) => {
+      resolveDone = resolveDoneP;
+    });
+    const driver = {
+      opts,
+      shutdownReasons,
+      status: () => ({ ...state }),
+      done,
+      child: { pid: 5151 },
+      async shutdown(reason) {
+        shutdownReasons.push(reason);
+        state.running = false;
+        state.listening = false;
+        resolveDone({ ok: true, reason });
+        return { ok: true, reason };
+      },
+    };
+    created.push(driver);
+    return driver;
+  };
+  return { factory, created };
+}
+
+test("voice starts lazily through the API, honors the owner lock and stops cleanly", async (t) => {
+  const root = tempDir(t);
+  const stateDir = join(root, "state");
+  const env = baseEnv(root);
+  const runner = makeFakeRunner();
+  const { factory, created } = makeFakeVoiceDriverFactory();
+  let ownerBusy = true;
+  const ownerChecks = [];
+  const daemon = createControllerDaemon({
+    config: testConfig(stateDir),
+    env,
+    stateDir,
+    sessionRunner: runner,
+    voiceDriverFactory: factory,
+    voiceOwnerCheck: (ctx) => {
+      ownerChecks.push(ctx);
+      return ownerBusy
+        ? { busy: true, pids: [777, 778] }
+        : { busy: false, pids: [] };
+    },
+    confirmWatcher: false,
+  });
+  await daemon.start();
+  t.after(async () => {
+    await daemon.stop();
+  });
+
+  // Booting the daemon never spawns voice and never starts the mic.
+  assert.equal(created.length, 0);
+  assert.equal(daemon.snapshot().voice.managedByDaemon, false);
+
+  const busy = await daemon.voiceStart({});
+  assert.equal(busy.status, 409);
+  assert.equal(busy.body.ok, false);
+  assert.equal(busy.body.reason, "voice_owner_busy");
+  assert.deepEqual(busy.body.pids, [777, 778]);
+  assert.equal(created.length, 0);
+  assert.equal(ownerChecks.length, 1);
+
+  ownerBusy = false;
+  const started = await daemon.voiceStart({});
+  assert.equal(started.status, 200);
+  assert.equal(started.body.ok, true);
+  assert.equal(created.length, 1);
+  assert.equal(started.body.voice.managedByDaemon, true);
+  assert.equal(started.body.voice.running, true);
+  assert.equal(started.body.voice.listening, true);
+  assert.equal(started.body.voice.lastAsk.text, "open settings");
+  const driver = created[0];
+  assert.equal(driver.opts.stateDir, stateDir);
+  assert.equal(driver.opts.runsDir, join(stateDir, "runs"));
+  assert.equal(driver.opts.voiceDir, join(root, "voice"));
+  assert.equal(typeof driver.opts.sessionRunner, "function");
+  assert.equal(typeof driver.opts.chatAnswer, "function");
+
+  const again = await daemon.voiceStart({});
+  assert.equal(again.status, 200);
+  assert.equal(again.body.alreadyRunning, true);
+  assert.equal(created.length, 1);
+
+  const voiceEvent = daemon.events.ring.find(
+    (event) => event.type === "voice.state" && event.payload.managedByDaemon,
+  );
+  assert.ok(voiceEvent, "voice.state emitted on start");
+  assert.equal(voiceEvent.payload.running, true);
+
+  const stopped = await daemon.voiceStop();
+  assert.equal(stopped.status, 200);
+  assert.equal(stopped.body.ok, true);
+  assert.deepEqual(driver.shutdownReasons, ["voice_stop"]);
+  assert.equal(stopped.body.voice.managedByDaemon, false);
+  assert.equal(stopped.body.voice.running, false);
+  assert.equal(stopped.body.voice.listening, false);
+  const stopEvent = [...daemon.events.ring]
+    .reverse()
+    .find((event) => event.type === "voice.state");
+  assert.ok(stopEvent);
+  assert.equal(stopEvent.payload.managedByDaemon, false);
+  assert.equal(stopEvent.payload.reason, "voice_stop");
+
+  const stopAgain = await daemon.voiceStop();
+  assert.equal(stopAgain.status, 200);
+  assert.equal(stopAgain.body.alreadyStopped, true);
+});
+
+test("voice start reports safe preflight errors and voice sessions use the shared supervisor", async (t) => {
+  const root = tempDir(t);
+  const stateDir = join(root, "state");
+  const env = baseEnv(root);
+  const runner = makeFakeRunner();
+  const daemon = createControllerDaemon({
+    config: testConfig(stateDir),
+    env,
+    stateDir,
+    sessionRunner: runner,
+    voiceOwnerCheck: () => ({ busy: false, pids: [] }),
+    voiceDriverFactory: () => {
+      const err = new Error(
+        "FISH_API_KEY not found in the environment or ~/.zshenv",
+      );
+      err.code = "missing_fish_api_key";
+      throw err;
+    },
+    confirmWatcher: false,
+  });
+  await daemon.start();
+  t.after(async () => {
+    await daemon.stop();
+  });
+
+  const refused = await daemon.voiceStart({});
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.ok, false);
+  assert.equal(refused.body.reason, "missing_fish_api_key");
+  assert.match(refused.body.error, /FISH_API_KEY not found/);
+  assert.equal(refused.body.error.includes("FISH_API_KEY="), false);
+  assert.equal(daemon.snapshot().voice.managedByDaemon, false);
+
+  // Voice sessions run through the same supervisor active slot as Desk goals.
+  const created = [];
+  const daemonTwo = createControllerDaemon({
+    config: testConfig(join(root, "state-two")),
+    env,
+    stateDir: join(root, "state-two"),
+    sessionRunner: runner,
+    voiceOwnerCheck: () => ({ busy: false, pids: [] }),
+    voiceDriverFactory: (opts) => {
+      const driver = {
+        opts,
+        done: new Promise(() => {}),
+        status: () => ({ running: true, listening: true }),
+        shutdown: async () => ({ ok: true }),
+      };
+      created.push(driver);
+      return driver;
+    },
+    confirmWatcher: false,
+  });
+  await daemonTwo.start();
+  t.after(async () => {
+    await daemonTwo.stop();
+  });
+  const started = await daemonTwo.voiceStart({});
+  assert.equal(started.status, 200);
+  const driver = created[0];
+  const handle = await driver.opts.sessionRunner({
+    goal: "open email and read the latest message",
+    kind: "computer",
+  });
+  assert.equal(runner.starts.length, 1);
+  assert.equal(runner.starts[0].goal, "open email and read the latest message");
+  assert.equal(runner.starts[0].ctx.source, "voice");
+  assert.equal(handle, runner.handles[0]);
+  const active = daemonTwo.snapshot().activeRun;
+  assert.equal(active.goal, "open email and read the latest message");
+  await assert.rejects(
+    () => driver.opts.sessionRunner({ goal: "second voice goal" }),
+    (err) => {
+      assert.equal(err.reason, "run_already_active");
+      return true;
+    },
+  );
+  assert.equal(runner.starts.length, 1);
+});
+
+test("voice.state repeats while a driver is active and daemon stop shuts voice down", async (t) => {
+  const root = tempDir(t);
+  const stateDir = join(root, "state");
+  const env = baseEnv(root);
+  const { factory, created } = makeFakeVoiceDriverFactory();
+  const daemon = createControllerDaemon({
+    config: testConfig(stateDir),
+    env,
+    stateDir,
+    sessionRunner: makeFakeRunner(),
+    voiceDriverFactory: factory,
+    voiceOwnerCheck: () => ({ busy: false, pids: [] }),
+    voiceStateEventMs: 20,
+    confirmWatcher: false,
+  });
+  await daemon.start();
+  t.after(async () => {
+    await daemon.stop();
+  });
+  const started = await daemon.voiceStart({});
+  assert.equal(started.status, 200);
+  await waitFor(
+    () =>
+      daemon.events.ring.filter((event) => event.type === "voice.state")
+        .length >= 2,
+  );
+  await daemon.stop();
+  assert.deepEqual(created[0].shutdownReasons, ["daemon_stopping"]);
+  assert.equal(daemon.snapshot().voice.managedByDaemon, false);
+});
+
+test("lastRun is exposed in snapshots and survives daemon state persistence", async (t) => {
+  const root = tempDir(t);
+  const stateDir = join(root, "state");
+  const env = baseEnv(root);
+  const runner = makeFakeRunner();
+  const daemon = createControllerDaemon({
+    config: testConfig(stateDir),
+    env,
+    stateDir,
+    sessionRunner: runner,
+    confirmWatcher: false,
+  });
+  await daemon.start();
+  t.after(async () => {
+    await daemon.stop();
+  });
+  assert.equal("lastRun" in daemon.snapshot(), true);
+  assert.equal(daemon.snapshot().lastRun, null);
+
+  const seeded = {
+    runId: "run-prior",
+    goal: "open settings",
+    source: "desk",
+    startedAt: 100,
+    settledAt: 200,
+    status: "needs_owner",
+    reason: "low_action_confidence",
+    steps: 3,
+    lastAction: "click_element e1",
+    question: "Which window did you mean?",
+    auditPath: join(stateDir, "runs", "run-prior.jsonl"),
+  };
+  await daemon.stop();
+  writeFileSync(
+    join(stateDir, "daemon-state.json"),
+    JSON.stringify({ activeRun: null, lastRun: seeded, updatedAt: 300 }),
+  );
+  const reopened = createControllerDaemon({
+    config: testConfig(stateDir),
+    env,
+    stateDir,
+    sessionRunner: makeFakeRunner(),
+    confirmWatcher: false,
+  });
+  await reopened.start();
+  t.after(async () => {
+    await reopened.stop();
+  });
+  assert.deepEqual(reopened.snapshot().lastRun, seeded);
+  const persisted = JSON.parse(
+    readFileSync(join(stateDir, "daemon-state.json"), "utf8"),
+  );
+  assert.deepEqual(persisted.lastRun, seeded);
+  await reopened.stop();
 });
 
 test("status writer preserves the controller snapshot keys and sets 0600 atomically", (t) => {
@@ -862,4 +1161,41 @@ test("daemon.chat reports a goal refusal honestly and emits no run.started", asy
   const chat = daemon.snapshot().chat;
   assert.equal(chat.messages.length, 2);
   assert.equal(chat.messages[1].role, "assistant");
+});
+
+test("scanVoiceOwnerPids reads ps output and excludes its own pid, child pid and the scan itself", () => {
+  const psImpl = () => ({
+    stdout: [
+      "  101 node /opt/voice/fish-realtime-voice.mjs",
+      "  102 node /opt/voice/local-voice-client.mjs",
+      "  200 node cli.mjs",
+      "  300 ps -axo pid=,args=",
+      "  58442 node fish-realtime-voice.mjs daemon-own",
+      "  999 node /opt/voice/fish-realtime-voice.mjs child",
+      "garbage line",
+    ].join("\n"),
+  });
+  assert.deepEqual(scanVoiceOwnerPids({ psImpl, pid: 58442, childPid: 999 }), {
+    busy: true,
+    pids: [101, 102],
+  });
+  assert.deepEqual(
+    scanVoiceOwnerPids({
+      psImpl: () => ({
+        stdout:
+          "  58442 node fish-realtime-voice.mjs\n  999 node local-voice-client.mjs",
+      }),
+      pid: 58442,
+      childPid: 999,
+    }),
+    { busy: false, pids: [] },
+  );
+  assert.deepEqual(
+    scanVoiceOwnerPids({
+      psImpl: () => {
+        throw new Error("ps unavailable");
+      },
+    }),
+    { busy: false, pids: [] },
+  );
 });

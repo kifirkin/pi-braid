@@ -14,6 +14,7 @@ import {
   runDecide,
   runExecutorPlan,
   runLiveProbe,
+  runLoop,
   runPerceive,
   runProbe,
   runReplay,
@@ -610,6 +611,36 @@ test("usage lists the daemon commands and the run --live --standalone flag", () 
   assert.match(USAGE, /daemon status \[--state-dir <dir>\]/);
   assert.match(USAGE, /run --live --goal <goal>.*\[--standalone\]/);
   assert.match(USAGE, /chat \[--daemon\]/);
+  assert.match(USAGE, /run --live --goal <goal>.*\[--app X\].*\[--pid N\]/);
+  assert.doesNotMatch(USAGE, /\bgames\b/);
+  assert.doesNotMatch(USAGE, /--game/);
+  assert.doesNotMatch(USAGE, /--games-dir/);
+  assert.doesNotMatch(USAGE, /--no-sound/);
+  assert.doesNotMatch(USAGE, /--keep/);
+});
+
+test("CLI rejects removed game flags and the games command", async (t) => {
+  for (const argv of [
+    ["--live", "--goal", "x", "--game", "prince"],
+    ["--live", "--goal", "x", "--games-dir", "/tmp"],
+    ["--live", "--goal", "x", "--dir", "/tmp"],
+    ["--live", "--goal", "x", "--no-sound"],
+    ["--live", "--goal", "x", "--keep"],
+  ]) {
+    await assert.rejects(
+      () => runLoop(argv, { env: {}, log: () => {} }),
+      /unknown argument/,
+      argv.join(" "),
+    );
+  }
+  const dir = mkdtempSync(join(tmpdir(), "jev-cli-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const games = spawnSync(process.execPath, [CLI, "games"], {
+    encoding: "utf8",
+    env: { ...process.env, BRAID_HOME: dir },
+  });
+  assert.notEqual(games.status, 0);
+  assert.match(games.stderr, /unknown command games/);
 });
 
 test("decide live rejects an unknown provider before any call", async () => {
