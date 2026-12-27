@@ -71,6 +71,41 @@ registered. Settings are read at extension load: restart the agent after changin
 - No skills. The skill catalog ships with `pi-braid`; the on-demand set is the `pi-braid-skills`
   package.
 
+## Release 0.14.2 notes
+
+Live desktop consolidation fixes verified end-to-end on a running desktop:
+
+- `open_app` name fallback for goals without an `open` verb: `deriveAppName`
+  and `createJevController` resolve explicit app mentions (`with calculator
+app`, `in Mail`, app words such as `email` mapped to Mail) against installed
+  macOS `.app` candidates via `resolveMacAppName` instead of failing
+  `open_app_name_missing`.
+- Confirmed labels actually execute after Allow. Labels matching
+  `forbiddenLabelWords` (such as a button labeled Delete or Send) previously
+  asked for confirmation in the controller, recorded Allow, and were then
+  refused by both the executor and the live sender, exhausting refusal budget.
+  They are now confirmable across all three layers: unconfirmed `act` refuses,
+  and a confirmed `confirm` executes once. Dangerous targets and forbidden
+  text/name patterns remain hard refusals even after confirmation.
+- Anti-loop context and guard for stateless decisions. The loop passes its last
+  ten action attempts into the next decision (`recent_actions` in screen state)
+  with a contextual instruction not to repeat unchanged no-ops, strips bidi
+  control marks from screen state labels and values, and stops `needs_owner`
+  with reason `no_progress` and a question on the third identical physical
+  action over unchanged screen state instead of spinning to `maxSteps`.
+  Screen re-perception counting now hashes screen fields only. `focus_window`
+  no longer carries an element target id.
+- Structured element state for live sessions: `createJevController` gains
+  `includeImage` (default `true`), and live desktop sessions pass
+  `includeImage: false` so decisions use the structured accessibility element
+  state rather than full-screen screenshots over background windows. The
+  `run_shell` criterion description no longer gets appended to the main action
+  instructions.
+- `scanVoiceOwnerPids` voice-owner lock now matches actual node processes
+  running a voice client script rather than any command line mentioning the
+  script name, so shell wrappers, `pgrep` or `grep` commands no longer cause
+  false `voice_owner_busy` refusals.
+
 ## Release 0.14.1 notes
 
 Hotfix for live JEV gateway acceptance of controller decisions:
