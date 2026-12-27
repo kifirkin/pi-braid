@@ -432,6 +432,26 @@ func targetPidFromRequest(_ request: [String: Any]) -> (pid_t?, String?) {
 // Verifies the session is unlocked and, when a target pid is given, that the
 // target app is frontmost (optionally activating it first with a bounded wait)
 // before any event is posted. Returns nil on success or a refusal error code.
+func activationOptions(allWindows: Bool = false) -> NSApplication.ActivationOptions {
+    var opts: NSApplication.ActivationOptions = [.activateIgnoringOtherApps]
+    if allWindows { opts.insert(.activateAllWindows) }
+    return opts
+}
+
+func waitUntilFrontmost(pid: pid_t, timeoutSec: Double) -> String? {
+    let deadline = Date(timeIntervalSinceNow: timeoutSec)
+    while true {
+        if sessionIsLockedOrInactive() { return "screen_locked" }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+            return nil
+        }
+        if Date() >= deadline { break }
+        RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.025))
+    }
+    return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        ? nil : "target_not_frontmost"
+}
+
 func ensureTargetFrontmost(targetPid: pid_t?, focusIfNeeded: Bool) -> String? {
     if sessionIsLockedOrInactive() { return "screen_locked" }
     guard let pid = targetPid else { return nil }
@@ -441,20 +461,17 @@ func ensureTargetFrontmost(targetPid: pid_t?, focusIfNeeded: Bool) -> String? {
     if app.activationPolicy == .prohibited || isForbiddenApp(app) {
         return "target_not_allowed"
     }
-    let currentFront = NSWorkspace.shared.frontmostApplication?.processIdentifier
-    if currentFront == pid { return nil }
+    if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { return nil }
     guard focusIfNeeded else { return "target_not_frontmost" }
-    _ = app.activate(options: [])
-    let deadline = Date(timeIntervalSinceNow: 0.45)
-    while Date() < deadline {
-        if sessionIsLockedOrInactive() { return "screen_locked" }
-        if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
-            return nil
+    _ = app.activate(options: activationOptions())
+    if let firstErr = waitUntilFrontmost(pid: pid, timeoutSec: 0.4) {
+        if firstErr == "screen_locked" { return firstErr }
+        _ = app.activate(options: activationOptions(allWindows: true))
+        if let secondErr = waitUntilFrontmost(pid: pid, timeoutSec: 0.4) {
+            return secondErr == "screen_locked" ? secondErr : "target_not_frontmost"
         }
-        RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.025))
     }
-    return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
-        ? nil : "target_not_frontmost"
+    return nil
 }
 
 func modifierEntries(flags: CGEventFlags) -> [(code: CGKeyCode, flag: CGEventFlags)] {
@@ -537,7 +554,7 @@ func focusWindow(
         outcome.exitCode = 2
         return outcome
     }
-    let activated = running.activate(options: allWindows ? [.activateAllWindows] : [])
+    let activated = running.activate(options: activationOptions(allWindows: allWindows))
     let appElement = AXUIElementCreateApplication(running.processIdentifier)
     if let windowsRaw = copyAttribute(appElement, kAXWindowsAttribute as String) {
         if let windows = windowsRaw as? [AXUIElement], !windows.isEmpty {
@@ -582,11 +599,19 @@ func focusWindow(
                 }
                 let attrOk = focusWinSet == .success || mainSet == .success
                 let method = raiseError == .success ? "ax_raise" : "ax_focus_attributes"
-                RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.08))
+                if let focusErr = waitUntilFrontmost(
+                    pid: running.processIdentifier, timeoutSec: 0.7)
+                {
+                    outcome.error = focusErr
+                    outcome.exitCode = focusErr == "screen_locked" ? 6 : 1
+                    return outcome
+                }
                 outcome.extra = [
                     "method": method,
                     "pid": Int(running.processIdentifier),
                     "raiseOk": raiseError == .success,
+                    "frontmost": true,
+                    "attrOk": attrOk,
                 ]
                 if !(running.isActive || attrOk) {
                     outcome.error = raiseError != .success ? "raise_failed" : "activate_failed"
@@ -595,6 +620,11 @@ func focusWindow(
                 return outcome
             }
         }
+    }
+    if let focusErr = waitUntilFrontmost(pid: running.processIdentifier, timeoutSec: 0.5) {
+        outcome.error = focusErr == "screen_locked" ? "screen_locked" : "activate_failed"
+        outcome.exitCode = focusErr == "screen_locked" ? 6 : 1
+        return outcome
     }
     if !activated && outcome.error == nil {
         outcome.error = "activate_failed"

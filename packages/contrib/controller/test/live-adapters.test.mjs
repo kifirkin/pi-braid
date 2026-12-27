@@ -685,6 +685,31 @@ test("input.swift focusWindow tries focus attributes before failing on a failed 
     ),
     "reported method must distinguish AXRaise from attribute fallback",
   );
+  assert.ok(
+    body.includes("activateIgnoringOtherApps") ||
+      src
+        .slice(src.indexOf("func activationOptions("), start)
+        .includes("activateIgnoringOtherApps"),
+    "focusWindow activation path must request activateIgnoringOtherApps so a non-frontmost caller can focus a game window",
+  );
+  assert.ok(
+    body.includes("waitUntilFrontmost("),
+    "focusWindow must verify frontmostApplication via waitUntilFrontmost before reporting ok",
+  );
+});
+
+test("input.swift ensureTargetFrontmost activates ignoring other apps with bounded retry", () => {
+  const src = readFileSync(join(MODULE_DIR, "adapters", "input.swift"), "utf8");
+  const start = src.indexOf("func ensureTargetFrontmost(");
+  const end = src.indexOf("\nfunc modifierEntries(", start);
+  assert.ok(start >= 0 && end > start);
+  const body = src.slice(start, end);
+  assert.ok(body.includes("activate(options: activationOptions())"));
+  assert.ok(
+    body.includes("activate(options: activationOptions(allWindows: true))"),
+  );
+  assert.equal(body.includes("activate(options: [])"), false);
+  assert.ok(body.includes("waitUntilFrontmost("));
 });
 
 test("live sender plugs into the executor as its injected sender", () => {

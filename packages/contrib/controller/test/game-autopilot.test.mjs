@@ -1,7 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -32,6 +38,18 @@ const FIXTURE_SHA = createHash("sha256").update(FIXTURE_BYTES).digest("hex");
 function tempDir(t, prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function fixtureGamesDir(t) {
+  const dir = tempDir(t, "game-autopilot-lib-");
+  for (const [sub, exe] of [
+    ["PERSIA", "PRINCE.EXE"],
+    ["DUNE2", "DUNE2.EXE"],
+  ]) {
+    mkdirSync(join(dir, sub), { recursive: true });
+    writeFileSync(join(dir, sub, exe), "fixture");
+  }
   return dir;
 }
 
@@ -484,15 +502,19 @@ test("config games section validates, defaults match and env config loads", () =
   );
 });
 
-test("runGamesCli returns discovered games and prints JSON", () => {
+test("runGamesCli returns discovered games and prints JSON", (t) => {
   const lines = [];
-  const games = runGamesCli(["--json"], { log: (s) => lines.push(s) });
+  const dir = fixtureGamesDir(t);
+  const games = runGamesCli(["--dir", dir, "--json"], {
+    log: (s) => lines.push(s),
+  });
   assert.ok(Array.isArray(games) && games.length >= 1);
+  assert.ok(games.some((g) => g.title === "Prince of Persia"));
   const parsed = JSON.parse(lines.join("\n"));
   assert.equal(parsed.length, games.length);
 });
 
-test("run --game lifecycle: resolves game, launches silent when --no-sound, runs loop and stops on exit", async () => {
+test("run --game lifecycle: resolves game, launches silent when --no-sound, runs loop and stops on exit", async (t) => {
   const logs = [];
   const launched = [];
   const stopped = [];
@@ -507,6 +529,8 @@ test("run --game lifecycle: resolves game, launches silent when --no-sound, runs
     [
       "--game",
       "prince",
+      "--dir",
+      fixtureGamesDir(t),
       "--goal",
       "walk around",
       "--enable",
@@ -590,12 +614,22 @@ test("run --game lifecycle: resolves game, launches silent when --no-sound, runs
   assert.equal(sentIntents[1].params.pid, 654321);
 });
 
-test("run --game --keep leaves launched game running and game_not_found never launches", async () => {
+test("run --game --keep leaves launched game running and game_not_found never launches", async (t) => {
+  const gamesDir = fixtureGamesDir(t);
   let stopCalls = 0;
   const fakeHandle = { pid: 654322, app: "dosbox-x" };
   let seq = 0;
   const kept = await runLoop(
-    ["--game", "dune", "--enable", "--keep", "--max-steps", "1"],
+    [
+      "--game",
+      "dune",
+      "--games-dir",
+      gamesDir,
+      "--enable",
+      "--keep",
+      "--max-steps",
+      "1",
+    ],
     {
       log: () => {},
       launchGameFn: () => fakeHandle,
@@ -624,7 +658,7 @@ test("run --game --keep leaves launched game running and game_not_found never la
 
   let launches = 0;
   const refused = await runLoop(
-    ["--game", "zzzznopegame", "--enable", "--json"],
+    ["--game", "zzzznopegame", "--games-dir", gamesDir, "--enable", "--json"],
     {
       log: () => {},
       launchGameFn: () => {
@@ -655,6 +689,7 @@ test("createLiveSession launches a game session, scopes perceive to pid and clos
   const runsDir = tempDir(t, "game-voice-runs-");
   const cfg = defaultConfig();
   cfg.live.enabled = true;
+  cfg.games.dir = fixtureGamesDir(t);
   cfg.games.maxSteps = 30;
   cfg.games.maxDurationMs = 5000;
   cfg.games.stepIntervalMs = 5;

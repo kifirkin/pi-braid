@@ -1758,7 +1758,7 @@ function parseRunArgs(argv) {
     } else if (arg === "--game") {
       options.game = takeValue(argv, i, arg);
       i++;
-    } else if (arg === "--games-dir") {
+    } else if (arg === "--games-dir" || arg === "--dir") {
       options.gamesDir = takeValue(argv, i, arg);
       i++;
     } else if (arg === "--duration-ms") {

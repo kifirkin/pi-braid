@@ -254,7 +254,8 @@ node packages/contrib/controller/cli.mjs run --live --game "Prince of Persia" --
 
 `games` lists games discovered under the `games.dir` config folder (default
 points at `projects/dosbox` under the user home directory; set `games.dir` or
-pass `--dir` to point at another games library). `run --live --game <name>` (also implies `--live`) runs an
+pass `--dir` to `games` or `--games-dir` (alias `--dir`) to `run` to point at
+another games library). `run --live --game <name>` (also implies `--live`) runs an
 end-to-end game session owned by the controller: it resolves `<name>` with
 `matchGame`, launches `dosbox-x` on an isolated temporary copy of the game
 directory (`quit warning = false` so exit never opens a quit modal; `--no-sound`
@@ -274,7 +275,7 @@ scoped close (`stopGame` on `--no-keep` instead of sending `cmd+q`).
 the macOS console session is locked or inactive. When `pid` and `focusIfNeeded`
 are present on `key`/`click_point`/`type_text`, it verifies (or briefly activates
 and re-verifies) that exact pid is frontmost right before posting and refuses
-with `target_not_frontmost` otherwise. <!-- doc-ref-exempt: helper error code string from input.swift, not a JS export --> `key` also accepts `holdMs` (0..3000) and
+with `target_not_frontmost` otherwise. <!-- doc-ref-exempt: helper error code string from input.swift, not a JS export --> Focus requests and focusIfNeeded activation pass activateIgnoringOtherApps and poll the workspace frontmost pid until that pid is actually frontmost (focus_window fails with activate_failed rather than reporting ok from AX window attributes alone); screen_locked during the wait refuses immediately. `key` also accepts `holdMs` (0..3000) and
 releases all held modifiers and the main key via `defer`.
 
 In `perceiveLive`, when capture returns window bounds (`capture --pid` or
