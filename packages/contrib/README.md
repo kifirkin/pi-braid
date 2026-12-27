@@ -71,6 +71,47 @@ registered. Settings are read at extension load: restart the agent after changin
 - No skills. The skill catalog ships with `pi-braid`; the on-demand set is the `pi-braid-skills`
   package.
 
+## Release 0.15.0 notes
+
+Desktop controller voice pipeline, native macOS floating capsule and supervised
+live safety controls:
+
+- Voice modes (`voice.mode`): `pipeline` is now the default and runs
+  `voice/local-voice-client.mjs` with Parakeet TDT v3 speech recognition (never
+  Whisper fallback), Fish HTTP `s3-pro` TTS with the Bridget reference voice
+  streamed per reply, a daily budget ledger (`voice.tts.dailyBudgetUsd`, default
+  `$0.25`) and local Supertonic 3 fallback (Piper behind it). Fish HTTP TTS spends
+  per utterance with zero idle WebSocket billing. `local` forces local TTS, and
+  `realtime` selects the Fish Realtime WebSocket child only when explicitly
+  configured.
+- Realtime spending gate: starting a Fish Realtime WebSocket client requires a
+  positive `spend_limit_usd` on the API key with remaining budget (checked via
+  Fish `/apikey/self` before spawning the client, fail-closed when the check
+  fails), plus a wall-clock session cap (`voice.realtime.maxSessionMinutes`,
+  default 20 minutes), idle disconnect and daily spend cap. Uncapped realtime
+  start is refused with a clear reason before any socket opens.
+- Live loop resilience and input batching: `type_text` supports `afterKey`
+  (enter, tab or escape in one step, verified after typing); steering withdraws
+  any pending confirmation so a late Allow cannot execute; confirmed labels that
+  match confirmable words execute after Allow while dangerous targets stay hard
+  refusals; repeated identical no-op actions over unchanged screen state stop
+  with a `needs_owner` question instead of spinning. JEV structured element
+  state and image-asset preparation are wired for live runs.
+- Desktop truth and visibility: cursor takeover pauses the loop and surfaces
+  `userTakeover` and `pauseReason`; passive double-Esc stops runs through a
+  non-blocking Swift monitor and surfaces a warning when Accessibility trust is
+  missing (`accessibility_not_trusted`) instead of failing silently.
+- Voice intent routing and natural speech: an LLM intent router separates chat
+  from desktop goals and conversational replies from tool goals; local client
+  replies speak once in natural phrasing rather than raw tool envelopes.
+- Desk and native capsule UI: Desk shows truthful voice states (`idle_sleep`,
+  local, cloud, mic stall, credit floor) with Skydive-inspired tokens, no mobile
+  dock overlap, and the confirmation card reachable in the first mobile
+  viewport. An optional nonactivating `NSPanel` floating capsule
+  (`capsule.enabled`, default `false`) renders run, voice, confirmation and
+  takeover states above windows and routes its Allow/Deny, Stop, Resume, voice
+  and Open Desk commands through the exact daemon handlers Desk uses.
+
 ## Release 0.14.2 notes
 
 Live desktop consolidation fixes verified end-to-end on a running desktop:
