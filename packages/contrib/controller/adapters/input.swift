@@ -140,7 +140,9 @@ if kind == "click_element", let rawTarget = request["axTarget"] {
 }
 
 // Gate before any AX call or event: no event of any kind leaves without both grants.
-if !AXIsProcessTrusted() || !CGPreflightPostEventAccess() {
+// cursor_position only reads the pointer location, so it runs without the grants.
+let readOnlyKinds: Set<String> = ["cursor_position"]
+if !readOnlyKinds.contains(kind) && (!AXIsProcessTrusted() || !CGPreflightPostEventAccess()) {
     emit(["error": "accessibility_not_granted"])
     exit(3)
 }
@@ -830,6 +832,15 @@ case "focus_window":
         appName: (request["app"] as? String) ?? (request["name"] as? String),
         allWindows: (request["allWindows"] as? Bool) ?? false,
         targetPid: targetPid)
+case "cursor_position":
+    // CGEvent.location is in global display points, the same coordinates
+    // click_point and AX bboxes use; NSEvent.mouseLocation is bottom-left flipped.
+    guard let point = CGEvent(source: nil)?.location else {
+        outcome.error = "cursor_unavailable"
+        outcome.exitCode = 1
+        break
+    }
+    outcome.extra = ["x": Double(point.x), "y": Double(point.y)]
 case "read_screen":
     break
 default:
