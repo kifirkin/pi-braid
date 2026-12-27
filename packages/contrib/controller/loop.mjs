@@ -26,6 +26,7 @@ import { NO_EFFECT_KINDS } from "./executor.mjs";
 
 export const LOOP_STATUSES = [
   "running",
+  "paused",
   "done",
   "awaiting_confirmation",
   "needs_owner",
@@ -194,6 +195,8 @@ export function createControllerLoop({
   confirmationChannel = null,
   guidance = null,
   sleepImpl = null,
+  cursorPosition = null,
+  userTakeoverPx = 15,
 } = {}) {
   if (typeof perceive !== "function") {
     throw new Error("controller loop: perceive must be a function");
@@ -239,6 +242,10 @@ export function createControllerLoop({
     Number.isFinite(confirmationTtlMs) && confirmationTtlMs > 0
       ? confirmationTtlMs
       : DEFAULT_CONFIRMATION_TTL_MS;
+  const takeoverDistance =
+    Number.isFinite(userTakeoverPx) && userTakeoverPx >= 0
+      ? userTakeoverPx
+      : 15;
 
   let auditLog = null;
   let typedText = auditTypedText === true;
@@ -303,6 +310,8 @@ export function createControllerLoop({
   let recentActions = [];
   let lastStepSignature = null;
   let sameStepCount = 0;
+  let lastObservedCursor = null;
+  let lastActionMovedCursor = false;
   const guidanceNotes = normalizeOwnerNotes(guidance);
   let abortReason = null;
   const abortController = new AbortController();
@@ -316,6 +325,116 @@ export function createControllerLoop({
 
   function auditEntry(entry) {
     if (auditLog) auditLog.append(entry);
+  }
+
+  // Cursor reads never block the loop: a throw, a malformed value or a hung
+  // provider all resolve to null within the short guard window.
+  function readCursorSafe() {
+    if (typeof cursorPosition !== "function") return Promise.resolve(null);
+    let timer = null;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), 1500);
+      if (typeof timer.unref === "function") timer.unref();
+    });
+    const read = Promise.resolve()
+      .then(() => cursorPosition())
+      .then((position) => {
+        if (!isObject(position)) return null;
+        const x = Number(position.x);
+        const y = Number(position.y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+        return { x, y };
+      })
+      .catch(() => null);
+    return Promise.race([read, timeout]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
+  function enterPause(rawReason = "paused") {
+    if (TERMINAL_STATUSES.has(status)) {
+      return { ok: false, reason: "loop_finished", status };
+    }
+    const label = nonEmptyString(rawReason) ?? "paused";
+    status = "paused";
+    reason = label;
+    question = null;
+    auditEntry({
+      at: now(),
+      type: "pause",
+      reason: label,
+      ...(label === "user_takeover" ? { userTakeover: true } : {}),
+      frameSeq: lastFrameSeq >= 0 ? lastFrameSeq : null,
+    });
+    return { ok: true, status: "paused", reason: label };
+  }
+
+  function pause(rawReason = "owner_pause") {
+    return enterPause(rawReason);
+  }
+
+  function resume() {
+    if (status !== "paused") {
+      return { ok: false, reason: "not_paused", status };
+    }
+    status = "running";
+    reason = null;
+    return { ok: true, status };
+  }
+
+  async function checkUserTakeover() {
+    if (typeof cursorPosition !== "function") return false;
+    const cur = await readCursorSafe();
+    if (!cur) return false;
+    if (lastObservedCursor && lastActionMovedCursor === false) {
+      const moved = Math.hypot(
+        cur.x - lastObservedCursor.x,
+        cur.y - lastObservedCursor.y,
+      );
+      if (moved > takeoverDistance) {
+        lastObservedCursor = cur;
+        enterPause("user_takeover");
+        return true;
+      }
+    }
+    lastObservedCursor = cur;
+    return false;
+  }
+
+  async function noteCursorAfterAction(actionName) {
+    if (typeof cursorPosition !== "function") return;
+    const name = typeof actionName === "string" ? actionName : "";
+    if (
+      name === "click_element" ||
+      name === "click_point" ||
+      name === "scroll"
+    ) {
+      // A mouse action moves the cursor itself; its landing position is the
+      // new baseline so that jump is never mistaken for a takeover.
+      const after = await readCursorSafe();
+      if (after) lastObservedCursor = after;
+      lastActionMovedCursor = true;
+      return;
+    }
+    if (
+      name === "key" ||
+      name === "type_text" ||
+      name === "open_app" ||
+      name === "focus_window" ||
+      name === "run_shell"
+    ) {
+      lastActionMovedCursor = false;
+    }
+  }
+
+  function executedRecord(record) {
+    if (!isObject(record)) return true;
+    return !(
+      record.refused === true ||
+      record.failed === true ||
+      record.status === "refused" ||
+      record.status === "failed"
+    );
   }
 
   /** Queue a short owner steering note for the next decision context. The
@@ -697,6 +816,7 @@ export function createControllerLoop({
 
   async function step() {
     if (TERMINAL_STATUSES.has(status)) return snapshot();
+    if (status === "paused") return snapshot();
     if (abortReason) {
       finish("stopped_by_owner", abortReason);
       return snapshot();
@@ -705,6 +825,7 @@ export function createControllerLoop({
       finish("max_steps", "max_steps");
       return snapshot();
     }
+    if (await checkUserTakeover()) return snapshot();
     status = "running";
 
     // 1. A perceived frame is taken once; a frame set aside by an expired
@@ -872,6 +993,9 @@ export function createControllerLoop({
         frame: frameView,
         confirmed: true,
       });
+      if (executedRecord(record)) {
+        await noteCursorAfterAction(proposed.action ?? decision.action);
+      }
       captureShellResult(record);
       pending = null;
       clearChannelFiles();
@@ -962,6 +1086,8 @@ export function createControllerLoop({
         app: state?.app ?? null,
         window_title: state?.window_title ?? state?.windowTitle ?? null,
         elements: Array.isArray(state?.elements) ? state.elements : [],
+        screenshot_sha:
+          state?.screenshot?.sha256 ?? frame?.screenshot?.sha256 ?? null,
       });
       const lastNote = guidanceNotes[guidanceNotes.length - 1];
       const actSig = JSON.stringify([
@@ -1128,6 +1254,9 @@ export function createControllerLoop({
         decision: normalized,
         frame: frameView,
       });
+      if (executedRecord(record)) {
+        await noteCursorAfterAction(normalized.action ?? decision.action);
+      }
       captureShellResult(record);
       const result = recordAttempt(record, entry, frame, state, at, {
         actionAttempt: true,
@@ -1553,6 +1682,11 @@ export function createControllerLoop({
       },
       error,
       limits: { ...limit },
+      paused: status === "paused",
+      ...(status === "paused" && reason ? { pauseReason: reason } : {}),
+      ...(status === "paused" && reason === "user_takeover"
+        ? { userTakeover: true }
+        : {}),
     });
   }
 
@@ -1564,6 +1698,8 @@ export function createControllerLoop({
     confirm,
     abort,
     steer,
+    pause,
+    resume,
     result: () => snapshot(),
     get status() {
       return status;

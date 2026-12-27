@@ -4,6 +4,8 @@
 // builder and noul classifier come from decision-client.mjs. No clock and no
 // randomness live here, so a recorded transport replays a trace deterministically.
 import { createHash } from "node:crypto";
+import { prepareDecisionImage } from "./asset-prepare.mjs";
+import { discoverHostTools } from "./host-tools.mjs";
 import { resolveMacAppName } from "./tools.mjs";
 import {
   DEFAULT_MODEL,
@@ -11,7 +13,6 @@ import {
   DEFAULT_TIMEOUT_MS,
   DEFAULT_URL,
   INTERACTIVE_TIMEOUT_MS,
-  assetFromImage,
   buildRequest,
   classify,
   decide as gatewayDecide,
@@ -712,6 +713,30 @@ function positiveSize(candidate) {
   return { width: Math.round(width), height: Math.round(height) };
 }
 
+/** Resolve a click_point cell pair (or a click_element fallback) from the
+ *  point_x/point_y answers, applying the window-bounds offset when the frame
+ *  was captured per window. Returns `{ x, y }` or null. */
+export function resolvePointFromAnswers(answers, state, screenSize) {
+  const xAnswer = choiceOf(answers?.point_x);
+  const yAnswer = choiceOf(answers?.point_y);
+  const col = xAnswer.choice != null ? Number(xAnswer.choice) : Number.NaN;
+  const row = yAnswer.choice != null ? Number(yAnswer.choice) : Number.NaN;
+  let point = pointCellToPixels(col, row, screenSize.width, screenSize.height);
+  if (
+    point &&
+    state?.captureScope === "window" &&
+    state.windowBounds &&
+    Number.isFinite(Number(state.windowBounds.x)) &&
+    Number.isFinite(Number(state.windowBounds.y))
+  ) {
+    point = {
+      x: Math.round(Number(state.windowBounds.x)) + point.x,
+      y: Math.round(Number(state.windowBounds.y)) + point.y,
+    };
+  }
+  return point;
+}
+
 /** Resolve the screen size in points used by click_point: state.screen first,
  *  then an explicit input/frame screen or captured image size, then the union
  *  of the element bounds, then DEFAULT_SCREEN (1440x900). */
@@ -871,7 +896,7 @@ function stripBidiMarks(value) {
     : value;
 }
 
-export function buildGatewayState(goal, state, { imageAsset } = {}) {
+export function buildGatewayState(goal, state, { imageAsset, hostTools } = {}) {
   const rawElements = Array.isArray(state?.elements) ? state.elements : [];
   const elements = rawElements.map((e) => {
     if (!isObject(e)) return e;
@@ -929,6 +954,13 @@ export function buildGatewayState(goal, state, { imageAsset } = {}) {
   if (typeof imageAsset === "string" && imageAsset) {
     gateway.image_asset = imageAsset;
   }
+  if (Array.isArray(hostTools) && hostTools.length > 0) {
+    const cleanTools = hostTools
+      .filter((entry) => isObject(entry) && typeof entry.token === "string")
+      .slice(0, 4)
+      .map((entry) => ({ ...entry }));
+    if (cleanTools.length > 0) gateway.screen_state.host_tools = cleanTools;
+  }
   const shell = boundShellResult(state?.lastShellResult);
   if (shell) gateway.last_shell_result = shell;
   return gateway;
@@ -981,12 +1013,21 @@ export function buildQuestions(
       if (title && !windows.includes(title)) windows.push(title);
     }
   }
+  const hostTools = Array.isArray(gatewayState?.screen_state?.host_tools)
+    ? gatewayState.screen_state.host_tools
+    : [];
+  const hasCliHostTools = hostTools.some(
+    (entry) => isObject(entry) && entry.kind === "cli",
+  );
+  const runShellCriterion = hasCliHostTools
+    ? `${RUN_SHELL_CRITERION} screen_state.host_tools lists CLI executables on PATH that open_app cannot launch (open_app only opens .app bundles): to launch a cli entry use run_shell with its exact path, and keep open_app for app entries.`
+    : RUN_SHELL_CRITERION;
   const actionQuestion = runShellEnabled
     ? {
         ...ACTION_QUESTION,
         criteria: {
           ...ACTION_QUESTION.criteria,
-          run_shell: RUN_SHELL_CRITERION,
+          run_shell: runShellCriterion,
         },
       }
     : ACTION_QUESTION;
@@ -1126,12 +1167,46 @@ export function createLiveTransport({
   zshenvText,
   fetchImpl,
   baseDir,
+  prepareImage = prepareDecisionImage,
 } = {}) {
   const direct = typeof callGateway === "function";
   const resolved = direct ? resolveKey({ env, zshenvText }) : null;
   let requests = 0;
   const transport = (request) => {
     requests++;
+    let preparedRequest = request;
+    if (request && request.image != null) {
+      let prepared = null;
+      try {
+        prepared =
+          typeof prepareImage === "function"
+            ? prepareImage(request.image, {
+                name: request.assetName ?? ASSET_NAME,
+                baseDir,
+              })
+            : null;
+      } catch {
+        prepared = null;
+      }
+      if (prepared && prepared.image && prepared.assets) {
+        preparedRequest = {
+          ...request,
+          image: prepared.image,
+          assets: prepared.assets,
+        };
+      } else {
+        const state = isObject(request.state)
+          ? { ...request.state }
+          : request.state;
+        if (isObject(state) && "image_asset" in state) delete state.image_asset;
+        preparedRequest = {
+          ...request,
+          state,
+          image: undefined,
+          assets: undefined,
+        };
+      }
+    }
     if (direct) {
       if (!resolved.key) {
         return Promise.reject(
@@ -1141,19 +1216,12 @@ export function createLiveTransport({
         );
       }
       const payload = {
-        state: request.state,
-        questions: request.questions,
-        model: request.model ?? model,
+        state: preparedRequest.state,
+        questions: preparedRequest.questions,
+        model: preparedRequest.model ?? model,
       };
-      if (request.image) {
-        try {
-          payload.assets = assetFromImage(request.image, {
-            name: request.assetName ?? ASSET_NAME,
-            baseDir,
-          }).assets;
-        } catch (err) {
-          return Promise.reject(err);
-        }
+      if (preparedRequest.assets !== undefined) {
+        payload.assets = preparedRequest.assets;
       }
       return callGateway(payload, {
         url,
@@ -1164,7 +1232,7 @@ export function createLiveTransport({
       });
     }
     return gatewayDecide(
-      { ...request, model: request.model ?? model },
+      { ...preparedRequest, model: preparedRequest.model ?? model },
       {
         providers,
         provider: providerPin,
@@ -1206,6 +1274,9 @@ export function createJevController({
   holdQuestion = false,
   resolveAppName = null,
   includeImage = true,
+  stringHelper = null,
+  hostToolsProvider = null,
+  includeHostTools = true,
 } = {}) {
   if (typeof transport !== "function") {
     throw new Error("controller: transport must be a function");
@@ -1223,6 +1294,13 @@ export function createJevController({
   const wantTextQuestion = textQuestion === true;
   const wantRunShell = runShellEnabled === true;
   const wantHoldQuestion = holdQuestion === true;
+  const helper =
+    stringHelper && typeof stringHelper === "object" ? stringHelper : null;
+  const wantHostTools = includeHostTools !== false;
+  const hostToolsResolver =
+    typeof hostToolsProvider === "function"
+      ? hostToolsProvider
+      : (goalText) => discoverHostTools(goalText);
   const appResolver =
     typeof resolveAppName === "function"
       ? resolveAppName
@@ -1244,6 +1322,20 @@ export function createJevController({
     if (goal !== currentGoal) {
       currentGoal = goal ?? null;
       resetHistory();
+    }
+  }
+
+  function readHostTools(goalText) {
+    if (!wantHostTools) return [];
+    try {
+      const found = hostToolsResolver(goalText);
+      if (!Array.isArray(found)) return [];
+      return found
+        .filter((entry) => isObject(entry) && typeof entry.token === "string")
+        .slice(0, 4)
+        .map((entry) => ({ ...entry }));
+    } catch {
+      return [];
     }
   }
 
@@ -1303,6 +1395,8 @@ export function createJevController({
     if (Number.isFinite(base.dx)) decision.dx = Number(base.dx);
     if (Number.isFinite(base.dy)) decision.dy = Number(base.dy);
     if (Number.isFinite(base.holdMs)) decision.holdMs = Number(base.holdMs);
+    if (base.fallbackFrom != null)
+      decision.fallbackFrom = String(base.fallbackFrom);
     if (extras.signals) decision.signals = extras.signals;
     if (base.proposed) decision.proposed = base.proposed;
     if (base.question != null) decision.question = String(base.question);
@@ -1372,6 +1466,7 @@ export function createJevController({
       ? sanitizedAttempts(result.attempts)
       : undefined;
     let probabilities = null;
+    let fallbackFrom = null;
     const baseExtras = () => ({
       signals,
       latencyMs,
@@ -1394,6 +1489,7 @@ export function createJevController({
           app: state?.app ?? null,
           window_title: state?.window_title ?? state?.windowTitle ?? null,
           elements: Array.isArray(state?.elements) ? state.elements : [],
+          screenshot_sha: state?.screenshot?.sha256 ?? null,
         });
         if (fingerprint === lastRePerceiveHash) {
           consecutiveRePerceives += 1;
@@ -1427,6 +1523,9 @@ export function createJevController({
       } else {
         lastRePerceiveHash = null;
         consecutiveRePerceives = 0;
+      }
+      if (fallbackFrom && decision && decision.fallbackFrom == null) {
+        decision = { ...decision, fallbackFrom };
       }
       return makeDecision(decision, baseExtras());
     };
@@ -1468,7 +1567,7 @@ export function createJevController({
       });
     }
 
-    const action = choiceOf(answers.action);
+    let action = choiceOf(answers.action);
     const target = choiceOf(answers.target);
     probabilities = normalizeProbabilities(answers.action?.probabilities);
     const goalReached = noulOf(answers.goal_reached);
@@ -1582,7 +1681,39 @@ export function createJevController({
     const targetElement = targetChoice
       ? elements.find((e) => e.id === targetChoice)
       : null;
+    let typedValue = null;
+    let keyChord = null;
+    let holdMsValue = null;
+    let point = null;
+    let scrollPulse = null;
+    let windowTitle = null;
+    let shellCommand = null;
+    // A click_element with no resolvable element falls back to the point click
+    // answers on the same frame, so pixel-only canvas and game screens keep
+    // moving; a frame with no valid point cell re-perceives instead of asking
+    // the owner immediately. The fallback passes every safety and confidence
+    // gate the same as a direct click_point.
+    if (
+      action.choice === "click_element" &&
+      (!targetChoice || !targetElement)
+    ) {
+      point = resolvePointFromAnswers(answers, state, screenSize);
+      if (!point) {
+        return emit({
+          outcome: "re-perceive",
+          action: "read_screen",
+          reason: "no_resolvable_target",
+        });
+      }
+      action = { ...action, choice: "click_point" };
+      fallbackFrom = "click_element";
+    }
     const proposal = { action: action.choice };
+    const elementTargetId =
+      targetElement &&
+      (action.choice === "click_element" || action.choice === "type_text")
+        ? targetElement.id
+        : null;
     const isConfident =
       action.prob != null && action.prob >= thresholds.minActionProb;
     const missingEscalate = (reason, question) =>
@@ -1595,40 +1726,9 @@ export function createJevController({
               "I am not confident which action comes next. What should I do?",
           })
         : emit({ outcome: "escalate", action: "ask", reason, question });
-    let typedValue = null;
-    let keyChord = null;
-    let holdMsValue = null;
-    let point = null;
-    let scrollPulse = null;
-    let windowTitle = null;
-    let shellCommand = null;
-    const requiresTarget =
-      action.choice === "click_element" || action.choice === "type_text";
-    if (requiresTarget && (!targetChoice || !targetElement)) {
-      return emit({
-        outcome: "escalate",
-        action: "ask",
-        reason: "no_resolvable_target",
-        question: `No element on this screen resolves ${action.choice}. Which control should I use?`,
-      });
-    }
     if (action.choice === "click_point") {
-      const xAnswer = choiceOf(answers.point_x);
-      const yAnswer = choiceOf(answers.point_y);
-      const col = xAnswer.choice != null ? Number(xAnswer.choice) : Number.NaN;
-      const row = yAnswer.choice != null ? Number(yAnswer.choice) : Number.NaN;
-      point = pointCellToPixels(col, row, screenSize.width, screenSize.height);
-      if (
-        point &&
-        state?.captureScope === "window" &&
-        state.windowBounds &&
-        Number.isFinite(Number(state.windowBounds.x)) &&
-        Number.isFinite(Number(state.windowBounds.y))
-      ) {
-        point = {
-          x: Math.round(Number(state.windowBounds.x)) + point.x,
-          y: Math.round(Number(state.windowBounds.y)) + point.y,
-        };
+      if (!point) {
+        point = resolvePointFromAnswers(answers, state, screenSize);
       }
       if (!point) {
         return missingEscalate(
@@ -1731,7 +1831,7 @@ export function createJevController({
     } else if (action.choice === "run_shell") {
       proposal.command = shellCommand;
     } else {
-      if (targetChoice) proposal.target = targetChoice;
+      if (elementTargetId) proposal.target = elementTargetId;
       if (action.choice === "click_point" && point) {
         proposal.x = point.x;
         proposal.y = point.y;
@@ -1868,7 +1968,7 @@ export function createJevController({
     } else if (action.choice === "run_shell") {
       finalDecision.command = shellCommand;
     } else {
-      if (targetChoice) finalDecision.target = targetChoice;
+      if (elementTargetId) finalDecision.target = elementTargetId;
       if (action.choice === "type_text" && typedValue != null) {
         finalDecision.text = typedValue;
       }
@@ -1921,6 +2021,95 @@ export function createJevController({
     return decision;
   }
 
+  function enrichmentKindFor({
+    result,
+    goal,
+    guidance,
+    frameTypedText,
+    shellCommandInput,
+  }) {
+    if (!helper || !isObject(result) || !isObject(result.answers)) return null;
+    const answers = result.answers;
+    const choice = choiceOf(answers.action).choice;
+    if (!choice) return null;
+    if (choice === "type_text") {
+      if (typeof helper.typedText !== "function") return null;
+      const answerTextValue = textOf(answers);
+      if (answerTextValue != null && answerTextValue.trim() !== "") return null;
+      if (typeof frameTypedText === "string" && frameTypedText.trim() !== "")
+        return null;
+      if (typeof fixedTypedText === "string") return null;
+      if (extractTypedText(guidance) != null) return null;
+      if (extractTypedText(goal) != null) return null;
+      return "type_text";
+    }
+    if (choice === "run_shell") {
+      if (!wantRunShell) return null;
+      if (typeof helper.shellCommand !== "function") return null;
+      const answerTextValue = textOf(answers);
+      if (answerTextValue != null && answerTextValue.trim() !== "") return null;
+      if (
+        typeof shellCommandInput === "string" &&
+        shellCommandInput.trim() !== ""
+      )
+        return null;
+      if (extractShellCommand(guidance) != null) return null;
+      if (extractShellCommand(goal) != null) return null;
+      return "run_shell";
+    }
+    if (choice === "ask") {
+      if (typeof helper.question !== "function") return null;
+      if (questionOf(answers) != null) return null;
+      return "ask";
+    }
+    return null;
+  }
+
+  async function enrichedResult({
+    kind,
+    result,
+    goal,
+    guidance,
+    state,
+    hostTools,
+  }) {
+    const answers = result.answers;
+    const baseContext = { goal, guidance, state };
+    try {
+      if (kind === "type_text") {
+        const generated = await helper.typedText(baseContext);
+        if (typeof generated === "string" && generated.trim() !== "") {
+          return {
+            ...result,
+            answers: { ...answers, text: { value: generated } },
+          };
+        }
+      } else if (kind === "run_shell") {
+        const generated = await helper.shellCommand({
+          ...baseContext,
+          hostTools,
+        });
+        if (typeof generated === "string" && generated.trim() !== "") {
+          return {
+            ...result,
+            answers: { ...answers, text: { value: generated } },
+          };
+        }
+      } else if (kind === "ask") {
+        const generated = await helper.question(baseContext);
+        if (typeof generated === "string" && generated.trim() !== "") {
+          return {
+            ...result,
+            answers: { ...answers, question: { value: generated } },
+          };
+        }
+      }
+    } catch {
+      return result;
+    }
+    return result;
+  }
+
   function controller(input = {}) {
     const goal = input.goal ?? "";
     const ownerNotes = normalizeOwnerNotes(
@@ -1942,11 +2131,11 @@ export function createJevController({
       includeImage === true
         ? (input.image ?? input.frame?.image ?? input.frame?.screenshot ?? null)
         : null;
-    const gatewayState = buildGatewayState(
-      gatewayGoal,
-      state,
-      image ? { imageAsset: ASSET_NAME } : {},
-    );
+    const hostTools = readHostTools(goal);
+    const gatewayState = buildGatewayState(gatewayGoal, state, {
+      ...(image ? { imageAsset: ASSET_NAME } : {}),
+      ...(hostTools.length > 0 ? { hostTools } : {}),
+    });
     const questions = buildQuestions(gatewayState, {
       textQuestion: wantTextQuestion,
       runShellEnabled: wantRunShell,
@@ -1988,9 +2177,47 @@ export function createJevController({
     } catch (err) {
       return transportErrorDecision({ frameSeq, questions, raw: null }, err);
     }
-    if (pending && typeof pending.then === "function") {
-      return pending
-        .then((result) =>
+    const finishResult = (result) => {
+      const kind = enrichmentKindFor({
+        result,
+        goal,
+        guidance,
+        frameTypedText,
+        shellCommandInput: frameCommandInput,
+      });
+      if (!kind) {
+        return decide({
+          goal,
+          state,
+          frameSeq,
+          result,
+          questions,
+          raw: result,
+          guidance,
+          typedText: frameTypedText,
+          shellCommandInput: frameCommandInput,
+          screen,
+        });
+      }
+      return Promise.resolve()
+        .then(() =>
+          enrichedResult({ kind, result, goal, guidance, state, hostTools }),
+        )
+        .then((enriched) =>
+          decide({
+            goal,
+            state,
+            frameSeq,
+            result: enriched,
+            questions,
+            raw: enriched,
+            guidance,
+            typedText: frameTypedText,
+            shellCommandInput: frameCommandInput,
+            screen,
+          }),
+        )
+        .catch(() =>
           decide({
             goal,
             state,
@@ -2003,23 +2230,16 @@ export function createJevController({
             shellCommandInput: frameCommandInput,
             screen,
           }),
-        )
+        );
+    };
+    if (pending && typeof pending.then === "function") {
+      return pending
+        .then((result) => finishResult(result))
         .catch((err) =>
           transportErrorDecision({ frameSeq, questions, raw: null }, err),
         );
     }
-    return decide({
-      goal,
-      state,
-      frameSeq,
-      result: pending,
-      questions,
-      raw: pending,
-      guidance,
-      typedText: frameTypedText,
-      shellCommandInput: frameCommandInput,
-      screen,
-    });
+    return finishResult(pending);
   }
 
   controller.reset = () => {
