@@ -484,6 +484,41 @@ export function extractTypedText(text) {
   return clause || null;
 }
 
+const SHELL_COLON_COMMAND =
+  /(?:shell\s+command|exact\s+command|command\s+now|команду|команда)[^:\n]{0,40}:\s*(.+)$/imu;
+const SHELL_QUOTED_COMMAND =
+  /(?:\brun\b|\bexecute\b|\bshell\b|запусти|выполни)[^\n]{0,48}?(`[^`]+`|"[^"]+"|'[^']+')/iu;
+
+/** Extract an explicit shell command literal from owner text: after a
+ *  `command ...:` label, or quoted/backticked after run/execute/shell. Returns
+ *  null when no literal is named (the gateway has no free-text question type). */
+export function extractShellCommand(text) {
+  const source = String(text ?? "");
+  if (!source.trim()) return null;
+  const colon = SHELL_COLON_COMMAND.exec(source);
+  if (colon) {
+    let cmd = String(colon[1]).split(/\r?\n/)[0].trim();
+    const wraps = [
+      ["`", "`"],
+      ['"', '"'],
+      ["'", "'"],
+    ];
+    for (const [open, close] of wraps) {
+      if (cmd.length >= 2 && cmd.startsWith(open) && cmd.endsWith(close)) {
+        cmd = cmd.slice(1, -1).trim();
+        break;
+      }
+    }
+    return cmd || null;
+  }
+  const quoted = SHELL_QUOTED_COMMAND.exec(source);
+  if (quoted) {
+    const inner = quoted[1].slice(1, -1).trim();
+    return inner || null;
+  }
+  return null;
+}
+
 function answerText(answer) {
   if (typeof answer === "string") return answer;
   if (isObject(answer)) {
@@ -783,7 +818,7 @@ function withAssetNote(question, imageAsset) {
 /** The typed questions one request carries. Wording matches the probe
  *  scenario builder when no image is attached; the controller test asserts
  *  they stay identical. `window` is present only when the state lists open
- *  windows, `text`/`question` when textQuestion or runShellEnabled is on, and
+ *  windows, `text`/`question` when textQuestion is on, and
  *  `hold_ms` only when holdQuestion is opted in. */
 const HOLD_MS_QUESTION = {
   type: "choice",
@@ -800,12 +835,6 @@ const HOLD_MS_QUESTION = {
 
 const RUN_SHELL_CRITERION =
   "Run one shell command in /bin/sh after the owner confirms the exact command.";
-
-const SHELL_TEXT_QUESTION = {
-  type: "text",
-  instructions:
-    "If the next action is type_text or run_shell, enter the exact text to type or the shell command to run. Leave it empty when neither applies.",
-};
 
 export function buildQuestions(
   gatewayState,
@@ -873,11 +902,8 @@ export function buildQuestions(
       imageAsset,
     );
   }
-  if (textQuestion === true || runShellEnabled === true) {
-    questions.text = withAssetNote(
-      runShellEnabled === true ? SHELL_TEXT_QUESTION : buildTextQuestion(),
-      imageAsset,
-    );
+  if (textQuestion === true) {
+    questions.text = withAssetNote(buildTextQuestion(), imageAsset);
     questions.question = withAssetNote(QUESTION_QUESTION, imageAsset);
   }
   if (holdQuestion === true) {
@@ -1182,6 +1208,7 @@ export function createJevController({
     raw,
     guidance = null,
     typedText: frameTypedText = null,
+    shellCommandInput = null,
     screen = null,
   }) {
     const elements = Array.isArray(state?.elements) ? state.elements : [];
@@ -1481,7 +1508,11 @@ export function createJevController({
       }
     }
     if (action.choice === "run_shell") {
-      const rawCommand = textOf(answers);
+      const inputCommand =
+        typeof shellCommandInput === "string" && shellCommandInput.trim() !== ""
+          ? shellCommandInput
+          : (extractShellCommand(guidance) ?? extractShellCommand(goal));
+      const rawCommand = textOf(answers) || inputCommand;
       const trimmedCommand = rawCommand != null ? rawCommand.trim() : "";
       if (!trimmedCommand) {
         return missingEscalate(
@@ -1713,9 +1744,9 @@ export function createJevController({
 
   function transportErrorDecision({ frameSeq, questions, raw }, err) {
     const attempts = sanitizedAttempts(err?.attempts);
-    const rawError = { error: String(err?.message ?? err) };
-    if (attempts) rawError.attempts = attempts;
-    return makeDecision(
+    const rawError = { error: String(err?.message ?? err).slice(0, 300) };
+    if (attempts) rawError.attempts = attempts.slice(0, 4);
+    const decision = makeDecision(
       {
         outcome: "escalate",
         action: "ask",
@@ -1736,6 +1767,8 @@ export function createJevController({
         raw: rawError,
       },
     );
+    decision.transportError = rawError;
+    return decision;
   }
 
   function controller(input = {}) {
@@ -1777,6 +1810,12 @@ export function createJevController({
         .join("\n") || null;
     const frameTypedText =
       typeof input.typedText === "string" ? input.typedText : null;
+    const frameCommandInput =
+      typeof input.command === "string"
+        ? input.command
+        : typeof input.shellCommand === "string"
+          ? input.shellCommand
+          : null;
     const request = {
       frameSeq,
       goal,
@@ -1809,6 +1848,7 @@ export function createJevController({
             raw: result,
             guidance,
             typedText: frameTypedText,
+            shellCommandInput: frameCommandInput,
             screen,
           }),
         )
@@ -1825,6 +1865,7 @@ export function createJevController({
       raw: pending,
       guidance,
       typedText: frameTypedText,
+      shellCommandInput: frameCommandInput,
       screen,
     });
   }

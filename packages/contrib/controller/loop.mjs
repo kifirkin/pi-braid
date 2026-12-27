@@ -362,6 +362,28 @@ export function createControllerLoop({
       reason: decision.reason ?? null,
     };
     if (decision.question != null) entry.question = String(decision.question);
+    if (
+      decision.reason === "transport_error" &&
+      isObject(decision.transportError)
+    ) {
+      const attempts = Array.isArray(decision.transportError.attempts)
+        ? decision.transportError.attempts.slice(0, 4).map((a) => ({
+            ...(isObject(a) && a.provider != null
+              ? { provider: String(a.provider).slice(0, 40) }
+              : {}),
+            ...(isObject(a) && Number.isInteger(a.status)
+              ? { status: a.status }
+              : {}),
+            ...(isObject(a) && a.error != null
+              ? { error: String(a.error).slice(0, 200) }
+              : {}),
+          }))
+        : [];
+      entry.transportError = {
+        error: String(decision.transportError.error ?? "").slice(0, 200),
+        ...(attempts.length ? { attempts } : {}),
+      };
+    }
     if (isObject(decision.proposed)) {
       entry.proposed = redactProposed(decision.proposed, state);
     }

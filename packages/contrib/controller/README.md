@@ -45,17 +45,22 @@ a pi extension.
   `ASSET_MIN_SHORT_SIDE`.
 - `controller.mjs`: `createJevController`, `createLiveTransport`,
   `deriveAppName`, `deriveFocusTitle`, `buildGatewayState`, `buildQuestions`,
-  `buildTextQuestion`, `extractTypedText`, `composeChord`, `pointCellToPixels`,
+  `buildTextQuestion`, `extractTypedText`, `extractShellCommand`, `composeChord`,
   `resolveScreenSize`, `resolveScrollPulse`, `listWindowTitles`, `stateHash`,
   `normalizeProbabilities`, `normalizeOwnerNotes`, `composeGoalWithGuidance`,
   `GUIDANCE_MAX_NOTES`, `GUIDANCE_MAX_CHARS`, `OWNER_GUIDANCE_LABEL`,
   `KEY_MODIFIERS`, `KEY_OPTIONS`, `SCROLL_PULSES`, `POINT_COLUMNS`, `POINT_ROWS`,
-  `DEFAULT_SCREEN`, `DEFAULT_THRESHOLDS`, `HOLD_MS_BY_OPTION`,
+  `pointCellToPixels`, `DEFAULT_SCREEN`, `DEFAULT_THRESHOLDS`, `HOLD_MS_BY_OPTION`,
   `HOLD_MS_OPTIONS`, `resolveHoldMs`, `DEFAULT_SAFETY`, `OUTCOMES`,
   `INTERACTIVE_TIMEOUT_MS`, `ASSET_NAME`.
   `createJevController` accepts `runShellEnabled` (boolean, default `false`):
-  when true, `buildQuestions` includes the shell command action and a text
-  question so the decision model can supply the command text, and key intents
+  when true, `buildQuestions` adds `run_shell` to the action `choice` criteria
+  without adding any free-text question (the gateway accepts only `noul`,
+  `choice` and `score` types). The shell command comes from `answers.text` if a
+  transport returns one, then `input.command` (or `input.shellCommand`), then an
+  explicit literal in the owner guidance or goal via `extractShellCommand`
+  (`command ...: <cmd>` or run/execute with a quoted command); without one it
+  escalates `command_missing` rather than inventing a command. Key intents
   carry `holdMs` (0..3000; directional arrows default to 120 ms, other single
   keys to 30 ms). `buildQuestions` also accepts `{ runShellEnabled: true }`.
 - `config.mjs`: `loadConfig`, `validateConfig`, `applyEnvOverrides`, `defaultConfig`,

@@ -1306,8 +1306,11 @@ test("hold_ms question stays opt-in and run_shell questions appear only when ena
 
   const shell = buildQuestions(gateway, { runShellEnabled: true });
   assert.ok(shell.action.criteria.run_shell);
-  assert.equal(shell.text.type, "text");
-  assert.equal(shell.question.type, "text");
+  assert.equal("text" in shell, false);
+  assert.equal("question" in shell, false);
+  for (const q of Object.values(shell)) {
+    assert.ok(["noul", "choice", "score"].includes(q.type), q.type);
+  }
 
   const transport = scriptedTransport([
     resultFor(
@@ -1353,7 +1356,29 @@ test("run_shell action is accepted only when runShellEnabled is true", () => {
   assert.ok(
     "run_shell" in enabledTransport.calls[0].body.questions.action.criteria,
   );
-  assert.equal(enabledTransport.calls[0].body.questions.text.type, "text");
+  assert.equal("text" in enabledTransport.calls[0].body.questions, false);
+
+  const fromGoalTransport = scriptedTransport([
+    resultFor(
+      makeAnswers({
+        actionChoice: "run_shell",
+        targetChoice: "none",
+        safe: 0.97,
+      }),
+    ),
+  ]);
+  const fromGoal = createJevController({
+    transport: fromGoalTransport,
+    runShellEnabled: true,
+  })({
+    goal: "run this exact shell command now: /usr/bin/printf CONSOL_YES",
+    state: SETTINGS_STATE,
+    frameSeq: 0,
+  });
+  assert.equal(fromGoal.outcome, "act");
+  assert.equal(fromGoal.action, "run_shell");
+  assert.equal(fromGoal.command, "/usr/bin/printf CONSOL_YES");
+  assert.equal("text" in fromGoalTransport.calls[0].body.questions, false);
 
   const missingTransport = scriptedTransport([
     resultFor(
