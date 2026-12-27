@@ -282,3 +282,122 @@ test("createLiveSession starts and stops the injected Esc monitor around settle"
   assert.equal(stopped, 1);
   assert.deepEqual(events, ["start", "stop"]);
 });
+
+test("withEscStopMonitor warns once when the monitor reports accessibility untrusted", async () => {
+  const loop = {
+    run: async () => ({ status: "done" }),
+    abort: () => ({ ok: true }),
+  };
+  const logs = [];
+  const warnings = [];
+  const result = await withEscStopMonitor(loop, {
+    config: defaultConfig(),
+    log: (entry) => logs.push(entry),
+    onWarning: (entry) => warnings.push(entry),
+    monitorFactory: () => ({
+      ready: Promise.resolve({ watching: true, accessibilityTrusted: false }),
+      stop: () => {},
+    }),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(result, { status: "done" });
+  assert.equal(logs.length, 1);
+  assert.deepEqual(logs[0], {
+    type: "esc_monitor_unavailable",
+    reason: "accessibility_not_trusted",
+  });
+  assert.equal(warnings.length, 1);
+  assert.deepEqual(warnings[0], logs[0]);
+});
+
+test("withEscStopMonitor stays quiet when accessibility is trusted or absent", async () => {
+  const loop = {
+    run: async () => ({ status: "done" }),
+    abort: () => ({ ok: true }),
+  };
+  for (const info of [
+    {},
+    { watching: true },
+    { watching: true, accessibilityTrusted: true },
+  ]) {
+    const logs = [];
+    const warnings = [];
+    const result = await withEscStopMonitor(loop, {
+      config: defaultConfig(),
+      log: (entry) => logs.push(entry),
+      onWarning: (entry) => warnings.push(entry),
+      monitorFactory: () => ({
+        ready: Promise.resolve(info),
+        stop: () => {},
+      }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(result, { status: "done" });
+    assert.equal(logs.length, 0, `no log for ${JSON.stringify(info)}`);
+    assert.equal(warnings.length, 0, `no warning for ${JSON.stringify(info)}`);
+  }
+});
+
+test("withEscStopMonitor contains a throwing onWarning and reads readyInfo fallback", async () => {
+  const loop = {
+    run: async () => ({ status: "done" }),
+    abort: () => ({ ok: true }),
+  };
+  const logs = [];
+  const result = await withEscStopMonitor(loop, {
+    config: defaultConfig(),
+    log: (entry) => logs.push(entry),
+    onWarning: () => {
+      throw new Error("consumer boom");
+    },
+    monitorFactory: () => ({
+      ready: Promise.resolve(null),
+      readyInfo: { watching: true, accessibilityTrusted: false },
+      stop: () => {},
+    }),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(result, { status: "done" });
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].reason, "accessibility_not_trusted");
+});
+
+test("createLiveSession logs the accessibility esc warning through the session log", async (t) => {
+  const dir = tempDir(t);
+  const logs = [];
+  const session = createLiveSession({
+    goal: "check the screen",
+    config: defaultConfig(),
+    stateDir: join(dir, "state"),
+    runsDir: join(dir, "runs"),
+    perceive: async () => ({
+      state: {
+        app: "Demo",
+        window_title: "Window",
+        focused: null,
+        elements: [{ id: "e1", role: "button", label: "Ok" }],
+      },
+      frame: { seq: 0 },
+    }),
+    decide: () => ({ outcome: "stop", action: "stop", reason: "goal_reached" }),
+    sender: async () => ({ ok: true }),
+    pollMs: 5,
+    log: (kind, data) => logs.push({ kind, data }),
+    escMonitorFactory: () => ({
+      ready: Promise.resolve({
+        ok: true,
+        watching: true,
+        accessibilityTrusted: false,
+      }),
+      stop: () => {},
+    }),
+  });
+  const result = await session.settled;
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(result.status, "done");
+  const warnings = logs.filter(
+    (entry) => entry.kind === "esc_monitor_unavailable",
+  );
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].data.reason, "accessibility_not_trusted");
+});

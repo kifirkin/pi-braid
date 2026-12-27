@@ -95,6 +95,31 @@ export const DEFAULT_VOICE = {
   clientPath: null,
   idleDisconnectMs: 45000,
   speakerMinDurationSec: 0.8,
+  mode: "pipeline",
+  asr: { engine: "parakeet" },
+  tts: {
+    referenceId: "8ff3d6856bb34a839a0aba13485b3721",
+    model: "s3-pro",
+    dailyBudgetUsd: 0.25,
+    latency: "balanced",
+    speed: 1.0,
+  },
+  realtime: {
+    enabled: false,
+    requireKeySpendLimit: true,
+    maxSessionMinutes: 20,
+    dailyMaxSpendUsd: 2.0,
+    idleDisconnectMs: 45000,
+  },
+};
+
+export const DEFAULT_CAPSULE = {
+  enabled: false,
+  pollMs: 800,
+  position: "top-center",
+  theme: "system",
+  maxWidth: 460,
+  bubbleTtlMs: 6000,
 };
 
 export const DEFAULT_CONFIRM = { stateDir: "controller" };
@@ -153,9 +178,15 @@ export function defaultConfig() {
       fallbackModels: [...DEFAULT_STRING_HELPER.fallbackModels],
       keyEnvs: [...DEFAULT_STRING_HELPER.keyEnvs],
     },
-    voice: { ...DEFAULT_VOICE },
+    voice: {
+      ...DEFAULT_VOICE,
+      asr: { ...DEFAULT_VOICE.asr },
+      tts: { ...DEFAULT_VOICE.tts },
+      realtime: { ...DEFAULT_VOICE.realtime },
+    },
     confirm: { ...DEFAULT_CONFIRM },
     live: { ...DEFAULT_LIVE },
+    capsule: { ...DEFAULT_CAPSULE },
     daemon: { ...DEFAULT_DAEMON },
     events: { ...DEFAULT_EVENTS },
   };
@@ -573,9 +604,9 @@ function validateTools(user, path, warnings) {
   }
 }
 
-function validateVoice(user, path, warnings) {
+function validateVoiceSection(user, path, base, warnings) {
   expectObject(user, path);
-  const allowed = new Set(Object.keys(DEFAULT_VOICE));
+  const allowed = new Set(Object.keys(base));
   for (const key of Object.keys(user)) {
     const at = `${path}.${key}`;
     if (!allowed.has(key)) {
@@ -589,6 +620,117 @@ function validateVoice(user, path, warnings) {
       expectFiniteNumber(value, at, { integer: true, min: 0, max: 600000 });
     } else if (key === "speakerMinDurationSec") {
       expectFiniteNumber(value, at, { min: 0.1, max: 10 });
+    } else if (key === "mode") {
+      if (!["pipeline", "local", "realtime"].includes(value)) {
+        fail(
+          at,
+          `must be "pipeline", "local" or "realtime" (got ${JSON.stringify(value)})`,
+        );
+      }
+    } else if (key === "asr") {
+      expectObject(value, at);
+      const asrAllowed = new Set(Object.keys(base.asr));
+      for (const field of Object.keys(value)) {
+        const fieldPath = `${at}.${field}`;
+        if (!asrAllowed.has(field)) {
+          warnings.push(`unknown config key "${fieldPath}" ignored`);
+          continue;
+        }
+        if (value[field] !== "parakeet" && value[field] !== "whisper") {
+          fail(
+            fieldPath,
+            `must be "parakeet" or "whisper" (got ${JSON.stringify(value[field])})`,
+          );
+        }
+      }
+    } else if (key === "tts") {
+      expectObject(value, at);
+      const ttsAllowed = new Set(Object.keys(base.tts));
+      for (const field of Object.keys(value)) {
+        const fieldPath = `${at}.${field}`;
+        if (!ttsAllowed.has(field)) {
+          warnings.push(`unknown config key "${fieldPath}" ignored`);
+          continue;
+        }
+        const fieldValue = value[field];
+        if (field === "referenceId" || field === "model") {
+          expectString(fieldValue, fieldPath);
+        } else if (field === "dailyBudgetUsd") {
+          expectFiniteNumber(fieldValue, fieldPath, { min: 0, max: 100 });
+        } else if (field === "latency") {
+          if (fieldValue !== "balanced" && fieldValue !== "low") {
+            fail(
+              fieldPath,
+              `must be "balanced" or "low" (got ${JSON.stringify(fieldValue)})`,
+            );
+          }
+        } else if (field === "speed") {
+          expectFiniteNumber(fieldValue, fieldPath, { min: 0.5, max: 2.0 });
+        }
+      }
+    } else if (key === "realtime") {
+      expectObject(value, at);
+      const rtAllowed = new Set(Object.keys(base.realtime));
+      for (const field of Object.keys(value)) {
+        const fieldPath = `${at}.${field}`;
+        if (!rtAllowed.has(field)) {
+          warnings.push(`unknown config key "${fieldPath}" ignored`);
+          continue;
+        }
+        const fieldValue = value[field];
+        if (field === "enabled" || field === "requireKeySpendLimit") {
+          if (typeof fieldValue !== "boolean") {
+            fail(fieldPath, "must be a boolean");
+          }
+        } else if (field === "maxSessionMinutes") {
+          expectFiniteNumber(fieldValue, fieldPath, { min: 1, max: 120 });
+        } else if (field === "dailyMaxSpendUsd") {
+          expectFiniteNumber(fieldValue, fieldPath, { min: 0.5, max: 50 });
+        } else if (field === "idleDisconnectMs") {
+          expectFiniteNumber(fieldValue, fieldPath, {
+            integer: true,
+            min: 10000,
+            max: 600000,
+          });
+        }
+      }
+    }
+  }
+}
+
+function validateVoice(user, path, warnings) {
+  validateVoiceSection(user, path, DEFAULT_VOICE, warnings);
+}
+
+function validateCapsule(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(Object.keys(DEFAULT_CAPSULE));
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    const value = user[key];
+    if (key === "enabled") {
+      if (typeof value !== "boolean") fail(at, "must be a boolean");
+    } else if (key === "pollMs") {
+      expectFiniteNumber(value, at, { integer: true, min: 200, max: 10000 });
+    } else if (key === "position") {
+      if (value !== "top-center") {
+        fail(at, `must be "top-center" (got ${JSON.stringify(value)})`);
+      }
+    } else if (key === "theme") {
+      if (!["system", "light", "dark"].includes(value)) {
+        fail(
+          at,
+          `must be "system", "light" or "dark" (got ${JSON.stringify(value)})`,
+        );
+      }
+    } else if (key === "maxWidth") {
+      expectFiniteNumber(value, at, { integer: true, min: 240, max: 900 });
+    } else if (key === "bubbleTtlMs") {
+      expectFiniteNumber(value, at, { integer: true, min: 1000, max: 60000 });
     }
   }
 }
@@ -732,9 +874,15 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
       fallbackModels: [...base.stringHelper.fallbackModels],
       keyEnvs: [...base.stringHelper.keyEnvs],
     },
-    voice: { ...base.voice },
+    voice: {
+      ...base.voice,
+      asr: { ...base.voice.asr },
+      tts: { ...base.voice.tts },
+      realtime: { ...base.voice.realtime },
+    },
     confirm: { ...base.confirm },
     live: { ...base.live },
+    capsule: { ...base.capsule },
     daemon: { ...base.daemon },
     events: { ...base.events },
   };
@@ -754,6 +902,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
     voice: validateVoice,
     confirm: validateConfirm,
     live: validateLive,
+    capsule: validateCapsule,
     daemon: validateDaemon,
     events: validateEvents,
   };
@@ -826,9 +975,15 @@ export function applyEnvOverrides(config, { env = process.env } = {}) {
       fallbackModels: [...config.stringHelper.fallbackModels],
       keyEnvs: [...config.stringHelper.keyEnvs],
     },
-    voice: { ...config.voice },
+    voice: {
+      ...config.voice,
+      asr: { ...config.voice.asr },
+      tts: { ...config.voice.tts },
+      realtime: { ...config.voice.realtime },
+    },
     confirm: { ...config.confirm },
     live: { ...config.live },
+    capsule: { ...(config.capsule ?? DEFAULT_CAPSULE) },
     daemon: { ...config.daemon },
     events: { ...config.events },
   };

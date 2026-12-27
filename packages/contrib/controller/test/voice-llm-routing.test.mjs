@@ -177,7 +177,7 @@ function makeFakeSessionFactory() {
   return runner;
 }
 
-function startDriver(t, overrides = {}) {
+async function startDriver(t, overrides = {}) {
   const dir = tempDir(t);
   const voiceDir = join(dir, "voice");
   const stateDir = join(dir, "state");
@@ -187,7 +187,7 @@ function startDriver(t, overrides = {}) {
   const clock = overrides.clock ?? makeClock();
   const sessionRunner = overrides.sessionRunner ?? makeFakeSessionFactory();
   const logs = [];
-  const driver = createVoiceDriver({
+  const driver = await createVoiceDriver({
     voiceDir,
     stateDir,
     runsDir,
@@ -228,7 +228,7 @@ function startDriver(t, overrides = {}) {
 
 test("LLM routing: Whisper gibberish chat decision speaks one answer and starts zero sessions", async (t) => {
   const inputs = [];
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     driver: {
       chatDecider: async (input) => {
         inputs.push(input);
@@ -264,7 +264,7 @@ test("LLM routing: Whisper gibberish chat decision speaks one answer and starts 
 });
 
 test("LLM routing: an incomplete fragment chat decision starts zero goals", async (t) => {
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     driver: {
       chatDecider: async () => ({
         ok: true,
@@ -281,7 +281,7 @@ test("LLM routing: an incomplete fragment chat decision starts zero goals", asyn
 });
 
 test("LLM routing: goal.new starts one session with the clean goal and a non-echo ack", async (t) => {
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     driver: {
       chatDecider: async () => ({
         ok: true,
@@ -302,7 +302,7 @@ test("LLM routing: goal.new starts one session with the clean goal and a non-ech
 });
 
 test("LLM routing: a goal.new with an empty or too-short goal asks for clarification and starts nothing", async (t) => {
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     driver: {
       chatDecider: async () => ({
         ok: true,
@@ -321,7 +321,7 @@ test("LLM routing: a goal.new with an empty or too-short goal asks for clarifica
 test("LLM routing: a throwing or failed decider on an action-like phrase never starts a session", async (t) => {
   let mode = "throw";
   const chatCalls = [];
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     driver: {
       chatDecider: async () => {
         if (mode === "throw") throw new Error("gateway down");
@@ -349,7 +349,7 @@ test("LLM routing: a throwing or failed decider on an action-like phrase never s
 });
 
 test("LLM routing: a hung decider times out into the chat path and starts no session", async (t) => {
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     driver: {
       chatDecider: () => new Promise(() => {}),
       chatDeciderTimeoutMs: 25,
@@ -364,7 +364,7 @@ test("LLM routing: a hung decider times out into the chat path and starts no ses
 
 test("LLM routing: explicit stop phrases bypass the decider entirely", async (t) => {
   let deciderCalls = 0;
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     driver: {
       chatDecider: async () => {
         deciderCalls += 1;
@@ -388,7 +388,7 @@ test("LLM routing: explicit stop phrases bypass the decider entirely", async (t)
 });
 
 test("LLM routing: goal.stop stops the active session cleanly", async (t) => {
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     driver: {
       chatDecider: async (input) => {
         if (input.text.includes("заканчивай")) {
@@ -416,7 +416,7 @@ test("LLM routing: goal.stop stops the active session cleanly", async (t) => {
 });
 
 test("LLM routing: goal.steer forwards the clean directive and speaks a non-echo ack", async (t) => {
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     driver: {
       chatDecider: async (input) => {
         if (input.text.includes("быстрее")) {
@@ -449,7 +449,7 @@ test("LLM routing: goal.steer forwards the clean directive and speaks a non-echo
 
 test("LLM routing: spoken dedupe suppresses a repeated reply inside 8 seconds and allows it after", async (t) => {
   let calls = 0;
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     driver: {
       chatDecider: async () => {
         calls += 1;
@@ -470,7 +470,7 @@ test("LLM routing: spoken dedupe suppresses a repeated reply inside 8 seconds an
 });
 
 test("spoken dedupe also applies to say messages", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   assert.equal(h.driver.say("Done."), true);
   assert.equal(h.driver.say("Done."), true);
   assert.equal(h.child.says().length, 1);
@@ -481,7 +481,7 @@ test("spoken dedupe also applies to say messages", async (t) => {
 });
 
 test("listening state writes truthful listeningReason and connection fields into voice-status.json", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   h.driver.handleLine(
     JSON.stringify({
       type: "listening",

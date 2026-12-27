@@ -2175,7 +2175,17 @@ async function runLiveLoop(options, config, deps) {
           : null,
       log: (entry) => {
         try {
+          if (entry?.reason === "accessibility_not_trusted") return;
           log(JSON.stringify(entry));
+        } catch {
+          /* log consumer errors never stop a run */
+        }
+      },
+      onWarning: (entry) => {
+        try {
+          if (entry?.reason === "accessibility_not_trusted") {
+            log(JSON.stringify(entry));
+          }
         } catch {
           /* log consumer errors never stop a run */
         }
@@ -2611,7 +2621,21 @@ export async function runVoice(
           refused: result.refused === true,
           reason: result.reason ?? null,
           code: result.code ?? null,
+          ...(result.error ? { error: result.error } : {}),
           plan,
+        },
+        null,
+        2,
+      ),
+    );
+  } else if (result?.refused === true) {
+    log(
+      JSON.stringify(
+        {
+          ok: false,
+          refused: true,
+          reason: result.reason ?? null,
+          ...(result.error ? { error: result.error } : {}),
         },
         null,
         2,
