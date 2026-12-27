@@ -7,9 +7,11 @@ a stdin/stdout JSON-line contract (`ask`, `listening`, `fatal` out; `answer`,
 - `fish-realtime-voice.mjs` captures the microphone, streams it to the Fish
   Realtime WebSocket, plays the spoken reply through `pcmplay`, and forwards
   `ask_braid` tool calls to the listener.
-- `local-voice-client.mjs` runs the same contract fully offline (RU+EN):
-  sherpa-onnx whisper plus silero VAD for ASR, resident `piper` TTS through
-  `pcmplay`. See "Local voice client" below.
+- `local-voice-client.mjs` runs the same contract with local ASR (RU+EN):
+  sherpa-onnx Parakeet TDT v3 int8 by default, silero VAD as the speech gate,
+  and natural TTS through Fish HTTP (`s3-pro`) with a hard daily spend cap,
+  falling back to local Supertonic 3 and then Piper. See "Local voice client"
+  below.
 
 ## Credit guard
 
@@ -77,14 +79,28 @@ loopback wallet server in tests.
 ## Local voice client (RU+EN, offline)
 
 `local-voice-client.mjs` is a second voice child that speaks the same child IPC
-contract with no network, no Fish key and no per-session cost. The microphone
-is transcribed locally by whisper (auto RU/EN language detection) after a
-silero VAD gate, and the reply is spoken by resident `piper --output-raw`
-voices through `pcmplay`; Cyrillic reply text selects the RU voice, anything
-else the EN voice. Speaker identity reuses `speaker-id.mjs` and
-`voice-memory.mjs`, the addressee gate reuses `addressee.mjs`
-(`FISH_VOICE_ADDRESSEE*` and `config.json`), and the parent still routes asks
-with `routeUtterance`.
+contract. The microphone is transcribed locally by Parakeet TDT v3 int8
+(`nemo_transducer`, auto RU/EN and 25 European languages) after a silero VAD
+gate; Whisper remains available on explicit opt-in. Replies use a TTS stack:
+
+1. `fish-http` (default): `POST https://api.fish.audio/v1/tts` with `s3-pro`
+   and reference voice `8ff3d6856bb34a839a0aba13485b3721`, streamed raw PCM at
+   24 kHz. A hard daily UTF-8 byte ledger caps spend (`$0.25` per UTC day at
+   the documented `$15` per 1M UTF-8 bytes). Missing key, exhausted budget,
+   `402`/`401`/`403`/`400` (Fish disabled for that UTC day), `429`/`5xx`,
+   network failure or timeout (15 s cooldown) route that utterance to the
+   local fallback without dropping the reply.
+2. `local`: Supertonic 3 int8 through `sherpa.OfflineTts`, synthesized sentence
+   by sentence and streamed into the player at 24 kHz. Missing model files or
+   a synthesis error fall back to Piper.
+3. `piper`: explicit legacy resident `piper --output-raw` voices.
+
+Cyrillic reply text selects the RU voice, anything else the EN voice. Speaker
+identity reuses `speaker-id.mjs` and `voice-memory.mjs`, the addressee gate
+reuses `addressee.mjs` (`FISH_VOICE_ADDRESSEE*` and `config.json`), and the
+parent still routes asks with `routeUtterance`. Every engine shares one
+serial queue, barge-in flush with late-audio discard, and an `echoTailMs`
+playback gate.
 
 Enable it by pointing the controller at the local client:
 
@@ -103,16 +119,23 @@ The model directory defaults to `<voice dir>/models` (`$FISH_VOICE_DIR/models`,
 normally `~/.pi/agent/braid/voice/models`) and is overridden by
 `LOCAL_VOICE_MODELS_DIR`. Expected layout:
 
-| Path under models dir                                               | Env override            | Source                                                              |
-| ------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------------- |
-| `sherpa-onnx-whisper-base/` (encoder/decoder int8 or fp32, tokens)  | `LOCAL_VOICE_ASR_MODEL` | sherpa-onnx `asr-models` release `sherpa-onnx-whisper-base.tar.bz2` |
-| `silero_vad.onnx`                                                   | `LOCAL_VOICE_VAD_MODEL` | sherpa-onnx `asr-models` release                                    |
-| `vits-piper-ru_RU-dmitri-medium/ru_RU-dmitri-medium.onnx` (+ .json) | `LOCAL_VOICE_RU_VOICE`  | sherpa-onnx `tts-models` release or an installed piper voice        |
-| `vits-piper-en_US-lessac-low/en_US-lessac-low.onnx` (+ .json)       | `LOCAL_VOICE_EN_VOICE`  | sherpa-onnx `tts-models` release                                    |
-| `3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx` (optional)      | `LOCAL_VOICE_SPK_MODEL` | the speaker model the Fish child already uses                       |
+| Path under models dir                                                                                      | Env override                 | Source                                           |
+| ---------------------------------------------------------------------------------------------------------- | ---------------------------- | ------------------------------------------------ |
+| `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/` (encoder/decoder/joiner int8, tokens, optional `ort.config`) | `LOCAL_VOICE_ASR_MODEL`      | sherpa-onnx Parakeet TDT v3 int8                 |
+| `sherpa-onnx-whisper-base/` (encoder/decoder int8 or fp32, tokens)                                         | `LOCAL_VOICE_ASR_MODEL`      | explicit `LOCAL_VOICE_ASR_ENGINE=whisper` opt-in |
+| `silero_vad.onnx`                                                                                          | `LOCAL_VOICE_VAD_MODEL`      | sherpa-onnx `asr-models` release                 |
+| `sherpa-onnx-supertonic-3-tts-int8-2026-05-11/` (7 model files)                                            | `LOCAL_VOICE_SUPERTONIC_DIR` | sherpa-onnx Supertonic 3 int8                    |
+| `vits-piper-ru_RU-dmitri-medium/ru_RU-dmitri-medium.onnx` (+ .json)                                        | `LOCAL_VOICE_RU_VOICE`       | Piper fallback voice for Russian                 |
+| `vits-piper-en_US-lessac-low/en_US-lessac-low.onnx` (+ .json)                                              | `LOCAL_VOICE_EN_VOICE`       | Piper fallback voice for English                 |
+| `3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx` (optional)                                             | `LOCAL_VOICE_SPK_MODEL`      | the speaker model the Fish child already uses    |
 
 Every override accepts an absolute path, or a path relative to the models dir.
-A missing ASR, VAD or TTS file makes the child exit 2 with one machine-readable
+The Parakeet external weight file (`encoder.int8.weights`) must stay beside
+`encoder.int8.onnx`. When `ort.config` is present, the recognizer is configured
+with `provider: "cpu:<dir>/ort.config"` (it keeps peak memory near 167 MiB);
+otherwise plain `cpu`. Parakeet missing files fail `asr_init_failed` and never
+silently fall back to Whisper. A missing ASR, VAD or Piper file makes the child
+exit 2 with one machine-readable
 `{"type":"fatal","code":"models_missing","missing":[...]}` line on stdout and a
 plain line on stderr. The speaker model is optional: when it is absent speaker
 gating is off and the turn gate commits unlabelled. `piper` defaults to
@@ -121,21 +144,34 @@ a user-local piper install when present, else `piper` from PATH
 
 ### Settings
 
-| Env var                                                    | Default           | Effect                                                                     |
-| ---------------------------------------------------------- | ----------------- | -------------------------------------------------------------------------- |
-| `LOCAL_VOICE_DIR`                                          | `$FISH_VOICE_DIR` | Directory for `local-voice.log` and `local-transcript.jsonl`               |
-| `LOCAL_VOICE_LOG`, `LOCAL_VOICE_TRANSCRIPT`                | under local dir   | File overrides                                                             |
-| `LOCAL_VOICE_THREADS`                                      | `4`               | Whisper thread count                                                       |
-| `LOCAL_VOICE_ASR_MAX_TOKENS_PER_SECOND`                    | `12`              | Per-stream token cap; the 6 tok/s default truncates short Russian commands |
-| `LOCAL_VOICE_TTS_IDLE_MS`                                  | `700`             | Quiet gap that ends one piper utterance                                    |
-| `LOCAL_VOICE_ECHO_TAIL_MS`                                 | `350`             | Mic mute tail after playback ends                                          |
-| `LOCAL_VOICE_BARGE_IN`                                     | off               | `1` lets a verified owner turn flush playback                              |
-| `LOCAL_VOICE_HEARTBEAT_MS`                                 | `5000`            | `listening` refresh cadence; the driver flips stale after 10 s             |
-| `LOCAL_VOICE_MIC_STALL_MS`, `LOCAL_VOICE_MIC_MAX_RESTARTS` | `5000`, `3`       | Mic watchdog and restart budget                                            |
-| `LOCAL_VOICE_INPUT_FILE`                                   | unset             | Feed raw 24 kHz s16le PCM at 1x instead of the microphone (smoke)          |
-| `LOCAL_VOICE_MIC_BINARY`                                   | unset             | Run a node script instead of the CoreAudio helper (tests)                  |
-| `LOCAL_VOICE_NO_AUDIO`                                     | off               | Load TTS but skip `pcmplay` playback                                       |
-| `LOCAL_VOICE_INPUT_DEVICE`                                 | `:0`              | Device for `mic-capture`                                                   |
+| Env var                                                      | Default                            | Effect                                                                       |
+| ------------------------------------------------------------ | ---------------------------------- | ---------------------------------------------------------------------------- |
+| `LOCAL_VOICE_DIR`                                            | `$FISH_VOICE_DIR`                  | Directory for `local-voice.log` and `local-transcript.jsonl`                 |
+| `LOCAL_VOICE_LOG`, `LOCAL_VOICE_TRANSCRIPT`                  | under local dir                    | File overrides                                                               |
+| `LOCAL_VOICE_THREADS`                                        | `4`                                | Whisper thread count                                                         |
+| `LOCAL_VOICE_ASR_MAX_TOKENS_PER_SECOND`                      | `12`                               | Per-stream token cap; the 6 tok/s default truncates short Russian commands   |
+| `LOCAL_VOICE_TTS_IDLE_MS`                                    | `700`                              | Quiet gap that ends one piper utterance                                      |
+| `LOCAL_VOICE_ECHO_TAIL_MS`                                   | `350`                              | Mic mute tail after playback ends                                            |
+| `LOCAL_VOICE_BARGE_IN`                                       | off                                | `1` lets a verified owner turn flush playback                                |
+| `LOCAL_VOICE_HEARTBEAT_MS`                                   | `5000`                             | `listening` refresh cadence; the driver flips stale after 10 s               |
+| `LOCAL_VOICE_MIC_STALL_MS`, `LOCAL_VOICE_MIC_MAX_RESTARTS`   | `5000`, `3`                        | Mic watchdog and restart budget                                              |
+| `LOCAL_VOICE_INPUT_FILE`                                     | unset                              | Feed raw 24 kHz s16le PCM at 1x instead of the microphone (smoke)            |
+| `LOCAL_VOICE_MIC_BINARY`                                     | unset                              | Run a node script instead of the CoreAudio helper (tests)                    |
+| `LOCAL_VOICE_NO_AUDIO`                                       | off                                | Load TTS but skip `pcmplay` playback                                         |
+| `LOCAL_VOICE_INPUT_DEVICE`                                   | `:0`                               | Device for `mic-capture`                                                     |
+| `LOCAL_VOICE_ASR_ENGINE`                                     | `parakeet`                         | `parakeet` (default) or `whisper` (explicit opt-in)                          |
+| `LOCAL_VOICE_MODE`                                           | `pipeline`                         | `pipeline`, `local` (sets `ttsProvider=local` unless overridden), `realtime` |
+| `LOCAL_VOICE_TTS_PROVIDER`                                   | `fish-http`                        | `fish-http`, `local` (Supertonic then Piper), or `piper`                     |
+| `LOCAL_VOICE_SUPERTONIC_SID`, `LOCAL_VOICE_SUPERTONIC_SPEED` | `0`, `1.0`                         | Supertonic voice id and speed                                                |
+| `LOCAL_VOICE_FISH_TTS_MODEL`                                 | `s3-pro`                           | Fish TTS model header (`s3-pro`, `s3-pro-free`, `s2-pro`)                    |
+| `LOCAL_VOICE_FISH_TTS_REF`                                   | `8ff3d6856bb34a839a0aba13485b3721` | Fish reference voice id                                                      |
+| `LOCAL_VOICE_FISH_TTS_LATENCY`                               | `balanced`                         | `low` or `balanced`                                                          |
+| `LOCAL_VOICE_FISH_TTS_SPEED`                                 | `1.0`                              | Clamped 0.5 to 2.0                                                           |
+| `LOCAL_VOICE_TTS_DAILY_BUDGET_USD`                           | `0.25`                             | Hard UTC-day Fish spend cap; `0` disables Fish HTTP                          |
+| `LOCAL_VOICE_FISH_TTS_PRICE_USD_PER_M_BYTES`                 | `15`                               | Price used to turn UTF-8 bytes into estimated USD                            |
+| `LOCAL_VOICE_FISH_TTS_TIMEOUT_MS`                            | `10000`                            | Header/first-byte and stall-gap timeout; aborts the fetch                    |
+| `LOCAL_VOICE_FISH_TTS_COOLDOWN_MS`                           | `15000`                            | Cooldown after network, timeout, 429 or 5xx failure                          |
+| `LOCAL_VOICE_TTS_LEDGER_PATH`                                | `<local dir>/voice-tts-spend.json` | JSON ledger `{ day, bytes, requests, updatedAt }`, written atomically        |
 
 `FISH_VOICE_LANGUAGE`, `FISH_VOICE_VAD_*`, `FISH_VOICE_SPK_*`,
 `FISH_VOICE_ADDRESSEE*` and `<voice dir>/config.json` apply to this child as
@@ -152,14 +188,25 @@ node packages/contrib/voice/local-voice-client.mjs --self-test --say "Стоп."
 For a smoke run against models extracted elsewhere, point
 `LOCAL_VOICE_MODELS_DIR` at that directory (with the layout above) and override
 `LOCAL_VOICE_RU_VOICE` / `LOCAL_VOICE_EN_VOICE` for voices installed elsewhere.
+`--self-test` never starts the microphone or `pcmplay`. With
+`LOCAL_VOICE_TTS_PROVIDER=piper`, `--say` keeps the legacy Piper synthesis
+path; the default provider routes `--say` through the Fish/local stack with no
+audio device opened. `LOCAL_VOICE_NO_AUDIO=1` applies the same no-player mode
+to the full client.
 
 ## Files
 
 - `fish-realtime-voice.mjs` - the Fish voice child process.
-- `local-voice-client.mjs` - the local whisper + piper voice child process.
+- `local-voice-client.mjs` - the local Parakeet + Fish/Supertonic/Piper voice child process.
+- `asr-engines.mjs` - Parakeet TDT v3 int8 and Whisper recognizer factories over one Silero-gated decode contract.
+- `tts-engines.mjs` - Supertonic local TTS, Fish HTTP TTS with spend ledger and fallback, and shared utterance runtime.
 - `test/local-voice-client.test.mjs` - local child tests on injected fakes
   (config, fatal on missing models, IPC sequence, language, silero/whisper and
   piper seams).
+- `test/parakeet-asr.test.mjs` - Parakeet config selection, constructor shape,
+  VAD gate and decode/error branches on a fake sherpa module.
+- `test/pipeline-tts.test.mjs` - Fish HTTP streaming, spend budget, fallback
+  policy, flush/barge-in, Supertonic synthesis order and facade delegation.
 - `credit-guard.mjs` - the pure credit/spend guard with injectable clock,
   fetch, and state path.
 - `config.mjs` - `config.json` and environment precedence for language and

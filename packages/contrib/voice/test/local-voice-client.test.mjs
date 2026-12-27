@@ -54,6 +54,17 @@ function writeDummyModels(dir) {
   ]) {
     writeFileSync(join(whisper, name), "");
   }
+  const parakeet = join(dir, LOCAL_VOICE_DEFAULTS.asrModel);
+  mkdirSync(parakeet, { recursive: true });
+  for (const name of [
+    "encoder.int8.onnx",
+    "decoder.int8.onnx",
+    "joiner.int8.onnx",
+    "tokens.txt",
+    "ort.config",
+  ]) {
+    writeFileSync(join(parakeet, name), "");
+  }
   writeFileSync(join(dir, "silero_vad.onnx"), "");
   for (const voice of [
     "vits-piper-ru_RU-dmitri-medium/ru_RU-dmitri-medium.onnx",
@@ -102,8 +113,7 @@ function startClient(t, overrides = {}) {
     },
   };
   const shutdownCalls = [];
-  let client = null;
-  client = createLocalVoiceClient({
+  const client = createLocalVoiceClient({
     config: {
       vad: {
         dbfs: -40,
@@ -179,6 +189,21 @@ test("resolveLocalVoiceConfig resolves model paths under the models dir and hono
   assert.equal(base.bargeIn, false);
   assert.equal(base.micStallMs, LOCAL_VOICE_DEFAULTS.micStallMs);
   assert.equal(base.heartbeatMs, LOCAL_VOICE_DEFAULTS.heartbeatMs);
+  assert.equal(base.asrEngine, "parakeet");
+  assert.equal(
+    base.asrModel,
+    join(voiceDir, "models", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"),
+  );
+  assert.equal(base.ttsProvider, "fish-http");
+  assert.equal(base.voiceMode, "pipeline");
+  assert.equal(base.fishTtsModel, "s3-pro");
+  assert.equal(base.fishTtsReferenceId, "8ff3d6856bb34a839a0aba13485b3721");
+  assert.equal(base.fishTtsDailyBudgetUsd, 0.25);
+  assert.equal(
+    base.supertonicDir,
+    join(voiceDir, "models", LOCAL_VOICE_DEFAULTS.supertonicDir),
+  );
+  assert.equal(base.ttsLedgerFile, join(voiceDir, "voice-tts-spend.json"));
 
   const overridden = resolveLocalVoiceConfig({
     env: {
@@ -206,6 +231,87 @@ test("resolveLocalVoiceConfig resolves model paths under the models dir and hono
   assert.equal(overridden.heartbeatMs, 2000);
   assert.equal(overridden.localDir, join(dir, "local"));
   assert.equal(overridden.language, "ru");
+});
+
+test("ASR engine and TTS provider selection follow explicit overrides", (t) => {
+  const dir = tempDir(t);
+  const voiceDir = join(dir, "voice");
+  const modelsDir = join(voiceDir, "models");
+  const whisper = join(modelsDir, "sherpa-onnx-whisper-base");
+  mkdirSync(whisper, { recursive: true });
+  for (const name of [
+    "base-encoder.int8.onnx",
+    "base-decoder.int8.onnx",
+    "base-tokens.txt",
+  ]) {
+    writeFileSync(join(whisper, name), "");
+  }
+  const byModel = resolveLocalVoiceConfig({
+    env: {
+      HOME: dir,
+      FISH_VOICE_DIR: voiceDir,
+      LOCAL_VOICE_MODELS_DIR: modelsDir,
+      LOCAL_VOICE_ASR_MODEL: "sherpa-onnx-whisper-base",
+    },
+  });
+  assert.equal(byModel.asrEngine, "whisper");
+  assert.equal(byModel.asrModel, whisper);
+
+  const byEngine = resolveLocalVoiceConfig({
+    env: {
+      HOME: dir,
+      FISH_VOICE_DIR: voiceDir,
+      LOCAL_VOICE_MODELS_DIR: modelsDir,
+      LOCAL_VOICE_ASR_ENGINE: "whisper",
+    },
+  });
+  assert.equal(byEngine.asrEngine, "whisper");
+  assert.equal(byEngine.asrModel, whisper);
+
+  const localMode = resolveLocalVoiceConfig({
+    env: {
+      HOME: dir,
+      FISH_VOICE_DIR: voiceDir,
+      LOCAL_VOICE_MODE: "local",
+    },
+  });
+  assert.equal(localMode.ttsProvider, "local");
+  assert.equal(localMode.voiceMode, "local");
+
+  const localModeExplicit = resolveLocalVoiceConfig({
+    env: {
+      HOME: dir,
+      FISH_VOICE_DIR: voiceDir,
+      LOCAL_VOICE_MODE: "local",
+      LOCAL_VOICE_TTS_PROVIDER: "fish-http",
+    },
+  });
+  assert.equal(localModeExplicit.ttsProvider, "fish-http");
+
+  const piper = resolveLocalVoiceConfig({
+    env: {
+      HOME: dir,
+      FISH_VOICE_DIR: voiceDir,
+      LOCAL_VOICE_TTS_PROVIDER: "piper",
+      LOCAL_VOICE_FISH_TTS_MODEL: "s3-pro-free",
+      LOCAL_VOICE_FISH_TTS_REF: "voice-ref",
+      LOCAL_VOICE_FISH_TTS_LATENCY: "low",
+      LOCAL_VOICE_FISH_TTS_SPEED: "1.5",
+      LOCAL_VOICE_TTS_DAILY_BUDGET_USD: "2",
+      LOCAL_VOICE_FISH_TTS_TIMEOUT_MS: "2500",
+      LOCAL_VOICE_FISH_TTS_COOLDOWN_MS: "3000",
+      LOCAL_VOICE_TTS_LEDGER_PATH: join(dir, "ledger.json"),
+    },
+  });
+  assert.equal(piper.ttsProvider, "piper");
+  assert.equal(piper.fishTtsModel, "s3-pro-free");
+  assert.equal(piper.fishTtsReferenceId, "voice-ref");
+  assert.equal(piper.fishTtsLatency, "low");
+  assert.equal(piper.fishTtsSpeed, 1.5);
+  assert.equal(piper.fishTtsDailyBudgetUsd, 2);
+  assert.equal(piper.fishTtsTimeoutMs, 2500);
+  assert.equal(piper.fishTtsCooldownMs, 3000);
+  assert.equal(piper.ttsLedgerFile, join(dir, "ledger.json"));
 });
 
 test("resolveWhisperFiles prefers int8 weights and missingModelFiles lists every absent file", (t) => {
@@ -642,6 +748,7 @@ test("createSherpaAsr configures whisper, caps tokens, gates on silero and decod
       HOME: dir,
       FISH_VOICE_DIR: join(dir, "voice"),
       LOCAL_VOICE_MODELS_DIR: dir,
+      LOCAL_VOICE_ASR_ENGINE: "whisper",
     },
   });
   const { sherpa, state } = makeFakeSherpa();
@@ -710,7 +817,7 @@ class FakePiper extends EventEmitter {
   }
 }
 
-test("piper TTS switches voices, resamples to 24 kHz and ends an utterance on the idle gap", async (t) => {
+test("piper TTS switches voices, resamples to 24 kHz and ends an utterance on the idle gap", async () => {
   const spawns = [];
   const writes = [];
   const tts = createPiperTts({
@@ -765,7 +872,7 @@ test("piper TTS switches voices, resamples to 24 kHz and ends an utterance on th
   tts.shutdown();
 });
 
-test("piper flush drops the current utterance and respawns the voice for the next line", async (t) => {
+test("piper flush drops the current utterance and respawns the voice for the next line", async () => {
   const spawns = [];
   let flushes = 0;
   const tts = createPiperTts({
