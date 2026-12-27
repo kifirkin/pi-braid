@@ -14,12 +14,14 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import { join, resolve } from "node:path";
 
 import { createApiHandler, loadOrCreateDaemonToken } from "./api.mjs";
+import { createChatBrain } from "./chat-brain.mjs";
 import { createConversation } from "./conversation.mjs";
 import {
   answerConfirm,
@@ -37,13 +39,64 @@ import {
 import { createEventBus } from "./events.mjs";
 import { GOAL_MODES, MAX_GOAL_QUEUE, createRunSupervisor } from "./runner.mjs";
 import { buildControllerStatus, writeControllerStatusFile } from "./status.mjs";
-import { createLiveSession, readVoiceStatus } from "./voice.mjs";
+import {
+  createLiveSession,
+  createVoiceDriver,
+  readVoiceStatus,
+  resolveVoiceDir,
+} from "./voice.mjs";
 
 export const LOCK_FILE = "daemon.lock";
 export const STATE_FILE = "daemon-state.json";
 export const DEFAULT_CONFIRM_POLL_MS = 250;
+export const VOICE_STATE_EVENT_MS = 2000;
+export const VOICE_SHUTDOWN_TIMEOUT_MS = 5000;
 export const CONFIRM_DECISIONS = ["allow", "deny"];
 export { GOAL_MODES, MAX_GOAL_QUEUE };
+
+const VOICE_CHILD_SCRIPTS = [
+  "fish-realtime-voice.mjs",
+  "local-voice-client.mjs",
+];
+const VOICE_STATE_LOG_KINDS = new Set([
+  "listening",
+  "voice_session_started",
+  "voice_session_settled",
+  "voice_child_exit",
+  "voice_error",
+]);
+
+/** Scan the process table read-only for another voice child. A failed scan
+ *  never blocks a start; it reports no owner. */
+export function scanVoiceOwnerPids({
+  psImpl = spawnSync,
+  pid = process.pid,
+  childPid = null,
+} = {}) {
+  let out;
+  try {
+    out = psImpl("ps", ["-axo", "pid=,args="], {
+      encoding: "utf8",
+      timeout: 5000,
+    });
+  } catch {
+    return { busy: false, pids: [] };
+  }
+  const text = typeof out?.stdout === "string" ? out.stdout : "";
+  const pids = [];
+  for (const line of text.split("\n")) {
+    const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (!match) continue;
+    const otherPid = Number(match[1]);
+    const args = match[2];
+    if (!Number.isInteger(otherPid) || otherPid <= 0) continue;
+    if (otherPid === pid || otherPid === childPid) continue;
+    if (args.includes("ps -axo")) continue;
+    if (!VOICE_CHILD_SCRIPTS.some((name) => args.includes(name))) continue;
+    pids.push(otherPid);
+  }
+  return { busy: pids.length > 0, pids };
+}
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -286,6 +339,10 @@ export function createControllerDaemon({
   now = null,
   confirmPollMs = DEFAULT_CONFIRM_POLL_MS,
   confirmWatcher = true,
+  voiceOwnerCheck = null,
+  voiceDriverFactory = createVoiceDriver,
+  voiceStateEventMs = VOICE_STATE_EVENT_MS,
+  voiceShutdownTimeoutMs = VOICE_SHUTDOWN_TIMEOUT_MS,
 } = {}) {
   const clock = resolveClock(now);
   const effectiveConfig = config ?? loadConfig({ env, configPath }).config;
@@ -308,7 +365,13 @@ export function createControllerDaemon({
     : (effectiveConfig.daemon?.port ?? 8792);
   const effectiveTokenFile =
     tokenFile ?? effectiveConfig.daemon?.tokenFile ?? null;
-  const effectiveVoiceDir = voiceDir ? resolve(voiceDir) : null;
+  const effectiveVoiceDir = resolveVoiceDir({ env, voiceDir });
+  const sharedChatAnswer =
+    typeof chatAnswer === "function" ? chatAnswer : createChatBrain({ env });
+  const persistedInitial = readPersistedState(effectiveStateDir);
+  const initialLastRun = isObject(persistedInitial?.lastRun)
+    ? persistedInitial.lastRun
+    : null;
   const runner =
     sessionRunner ??
     defaultSessionRunner({
@@ -337,6 +400,9 @@ export function createControllerDaemon({
   const closedPromise = new Promise((resolveClosed) => {
     closedResolve = resolveClosed;
   });
+  let voiceDriver = null;
+  let voiceStarting = false;
+  let voiceStateTimer = null;
 
   function emit(type, payload = null, options = {}) {
     if (!events) return null;
@@ -349,6 +415,7 @@ export function createControllerDaemon({
     clock,
     onPersist: () => persistAfterChange(),
     stopping: () => stopping,
+    lastRun: initialLastRun,
   });
 
   const sessionContext = () => ({
@@ -366,7 +433,7 @@ export function createControllerDaemon({
     if (!conversationInstance) {
       conversationInstance = createConversation({
         supervisor,
-        chatAnswer,
+        chatAnswer: sharedChatAnswer,
         stateDir: effectiveStateDir,
         now: clock,
         ...(isObject(conversationOptions) ? conversationOptions : {}),
@@ -433,6 +500,16 @@ export function createControllerDaemon({
     }
   }
 
+  function currentLastRun() {
+    const live =
+      typeof supervisor.lastRunSnapshot === "function"
+        ? supervisor.lastRunSnapshot()
+        : null;
+    if (live) return live;
+    const persisted = readPersistedState(effectiveStateDir);
+    return isObject(persisted?.lastRun) ? persisted.lastRun : initialLastRun;
+  }
+
   function persistDaemonState() {
     const active = supervisor.activeRun();
     const summary = active
@@ -448,6 +525,7 @@ export function createControllerDaemon({
     try {
       writeJsonAtomic(effectiveStateDir, STATE_FILE, {
         activeRun: summary,
+        lastRun: currentLastRun(),
         updatedAt: clock(),
       });
     } catch (err) {
@@ -539,7 +617,7 @@ export function createControllerDaemon({
     return null;
   }
 
-  function voiceSnapshot() {
+  function readVoiceFileStatus() {
     const fromState = readVoiceStatus(effectiveStateDir);
     if (fromState) return fromState;
     if (effectiveVoiceDir && effectiveVoiceDir !== effectiveStateDir) {
@@ -548,10 +626,233 @@ export function createControllerDaemon({
     return null;
   }
 
+  function voiceSnapshot() {
+    const fileStatus = readVoiceFileStatus();
+    if (voiceDriver) {
+      const live =
+        typeof voiceDriver.status === "function" ? voiceDriver.status() : null;
+      return {
+        ...(fileStatus ?? {}),
+        ...(isObject(live) ? live : {}),
+        managedByDaemon: true,
+      };
+    }
+    return {
+      ...(fileStatus ?? {}),
+      running: false,
+      listening: false,
+      managedByDaemon: false,
+    };
+  }
+
+  function emitVoiceState(reason = null) {
+    const payload = voiceSnapshot();
+    if (reason) payload.reason = reason;
+    emit("voice.state", payload);
+  }
+
+  function stopVoiceStateTimer() {
+    if (voiceStateTimer) {
+      clearInterval(voiceStateTimer);
+      voiceStateTimer = null;
+    }
+  }
+
+  function startVoiceStateTimer() {
+    if (voiceStateTimer) return;
+    const intervalMs =
+      Number.isFinite(voiceStateEventMs) && voiceStateEventMs > 0
+        ? voiceStateEventMs
+        : VOICE_STATE_EVENT_MS;
+    voiceStateTimer = setInterval(() => {
+      if (voiceDriver) emitVoiceState();
+    }, intervalMs);
+    voiceStateTimer.unref?.();
+  }
+
+  async function checkVoiceOwner(childPid = null) {
+    if (typeof voiceOwnerCheck === "function") {
+      const result = await Promise.resolve(
+        voiceOwnerCheck({ childPid, pid: process.pid }),
+      );
+      if (isObject(result)) {
+        return {
+          busy: result.busy === true,
+          pids: Array.isArray(result.pids) ? result.pids : [],
+        };
+      }
+      return { busy: Boolean(result), pids: [] };
+    }
+    return scanVoiceOwnerPids({ childPid });
+  }
+
+  async function voiceSessionRunner(ctx = {}) {
+    const goalText =
+      typeof ctx.goal === "string"
+        ? ctx.goal
+        : typeof ctx.goalText === "string"
+          ? ctx.goalText
+          : "";
+    if (typeof supervisor.runGoalHandle === "function") {
+      const res = await supervisor.runGoalHandle(goalText, "voice", ctx);
+      if (!res || res.ok !== true) {
+        const reason =
+          typeof res?.reason === "string" && res.reason
+            ? res.reason
+            : "session_start_failed";
+        throw refusalError(reason);
+      }
+      return res.handle;
+    }
+    const current =
+      typeof supervisor.activeRun === "function"
+        ? supervisor.activeRun()
+        : null;
+    if (current) throw refusalError("run_already_active");
+    const res = await supervisor.submitGoal(
+      { text: goalText, mode: "new", source: "voice" },
+      sessionContext(),
+    );
+    const startedRun =
+      typeof supervisor.activeRun === "function"
+        ? supervisor.activeRun()
+        : null;
+    if (!res || res.body?.accepted !== true || !startedRun) {
+      const reason =
+        typeof res?.body?.reason === "string" && res.body.reason
+          ? res.body.reason
+          : "session_start_failed";
+      throw refusalError(reason);
+    }
+    return startedRun.handle;
+  }
+
+  function finalizeVoiceDriver(driver, reason = null) {
+    if (voiceDriver !== driver) return;
+    voiceDriver = null;
+    stopVoiceStateTimer();
+    emitVoiceState(reason);
+  }
+
+  function watchVoiceDriver(driver) {
+    const done = driver?.done;
+    if (!done || typeof done.then !== "function") return;
+    Promise.resolve(done).then(
+      () => finalizeVoiceDriver(driver, "voice_driver_done"),
+      () => finalizeVoiceDriver(driver, "voice_driver_done"),
+    );
+  }
+
+  async function voiceStart() {
+    if (voiceDriver) {
+      return {
+        status: 200,
+        body: { ok: true, alreadyRunning: true, voice: voiceSnapshot() },
+      };
+    }
+    if (voiceStarting) {
+      return {
+        status: 409,
+        body: { ok: false, reason: "voice_starting", voice: voiceSnapshot() },
+      };
+    }
+    voiceStarting = true;
+    try {
+      const owner = await checkVoiceOwner();
+      if (owner.busy) {
+        return {
+          status: 409,
+          body: {
+            ok: false,
+            reason: "voice_owner_busy",
+            pids: owner.pids,
+          },
+        };
+      }
+      const clientPath =
+        effectiveConfig.voice?.clientPath ||
+        String(env?.FISH_VOICE_CLIENT ?? "").trim() ||
+        null;
+      let created;
+      try {
+        created = voiceDriverFactory({
+          voiceDir: effectiveVoiceDir,
+          runsDir: effectiveRunsDir,
+          stateDir: effectiveStateDir,
+          env,
+          config: effectiveConfig,
+          log: (kind, data) => {
+            log("voice", { kind, data });
+            if (VOICE_STATE_LOG_KINDS.has(kind) && voiceDriver) {
+              emitVoiceState(kind);
+            }
+          },
+          ...(clientPath ? { voiceClientPath: clientPath } : {}),
+          sessionRunner: voiceSessionRunner,
+          chatAnswer: sharedChatAnswer,
+        });
+        if (!created || typeof created !== "object") {
+          throw new Error("voice driver factory returned no handle");
+        }
+      } catch (err) {
+        const reason =
+          typeof err?.code === "string" && err.code
+            ? err.code
+            : typeof err?.reason === "string" && err.reason
+              ? err.reason
+              : "voice_start_failed";
+        const error = String(err?.message ?? err ?? "").slice(0, 200);
+        return {
+          status: 400,
+          body: { ok: false, reason, ...(error ? { error } : {}) },
+        };
+      }
+      voiceDriver = created;
+      watchVoiceDriver(created);
+      startVoiceStateTimer();
+      emitVoiceState("voice_start");
+      return { status: 200, body: { ok: true, voice: voiceSnapshot() } };
+    } finally {
+      voiceStarting = false;
+    }
+  }
+
+  async function voiceStop() {
+    const active = voiceDriver;
+    if (!active) {
+      return {
+        status: 200,
+        body: { ok: true, alreadyStopped: true, voice: voiceSnapshot() },
+      };
+    }
+    voiceDriver = null;
+    stopVoiceStateTimer();
+    let result = null;
+    if (typeof active.shutdown === "function") {
+      const limitMs =
+        Number.isFinite(voiceShutdownTimeoutMs) && voiceShutdownTimeoutMs > 0
+          ? voiceShutdownTimeoutMs
+          : VOICE_SHUTDOWN_TIMEOUT_MS;
+      result = await Promise.race([
+        Promise.resolve(active.shutdown("voice_stop")).catch(() => null),
+        new Promise((resolveTimeout) => {
+          const timer = setTimeout(() => resolveTimeout(null), limitMs);
+          timer.unref?.();
+        }),
+      ]);
+    }
+    emitVoiceState("voice_stop");
+    return {
+      status: 200,
+      body: { ok: true, voice: voiceSnapshot() },
+    };
+  }
+
   function snapshot() {
     return {
       status: statusSnapshot(),
       activeRun: supervisor.activeRunSnapshot(),
+      lastRun: currentLastRun(),
       queue: supervisor.queueSnapshot(),
       pendingConfirm: checkConfirmMailbox(),
       voice: voiceSnapshot(),
@@ -638,6 +939,8 @@ export function createControllerDaemon({
     submitGoal,
     answerConfirm: answerConfirmRequest,
     chat: chatRequest,
+    voiceStart: (body) => voiceStart(body),
+    voiceStop: () => voiceStop(),
   };
 
   async function acquireLock() {
@@ -832,6 +1135,24 @@ export function createControllerDaemon({
       clearInterval(confirmTimer);
       confirmTimer = null;
     }
+    stopVoiceStateTimer();
+    const voiceToStop = voiceDriver;
+    voiceDriver = null;
+    if (voiceToStop && typeof voiceToStop.shutdown === "function") {
+      const limitMs =
+        Number.isFinite(voiceShutdownTimeoutMs) && voiceShutdownTimeoutMs > 0
+          ? voiceShutdownTimeoutMs
+          : VOICE_SHUTDOWN_TIMEOUT_MS;
+      await Promise.race([
+        Promise.resolve(voiceToStop.shutdown("daemon_stopping")).catch(
+          () => null,
+        ),
+        new Promise((resolveTimeout) => {
+          const timer = setTimeout(() => resolveTimeout(null), limitMs);
+          timer.unref?.();
+        }),
+      ]);
+    }
     if (started && events) {
       try {
         emit("daemon.stopping", { pid: process.pid, reason });
@@ -931,6 +1252,8 @@ export function createControllerDaemon({
     submitGoal: (body) => submitGoal(body),
     answerConfirm: (body) => answerConfirmRequest(body),
     chat: (body) => chatRequest(body),
+    voiceStart: (body) => voiceStart(body),
+    voiceStop: () => voiceStop(),
     get conversation() {
       return getConversation();
     },

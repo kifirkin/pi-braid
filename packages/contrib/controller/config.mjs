@@ -18,18 +18,17 @@ import {
   DEFAULT_SAFETY_WORDS,
   REFUSAL_CODES,
 } from "./executor.mjs";
-import { DEFAULT_LOOP_LIMITS } from "./loop.mjs";
 
 export { DEFAULT_SAFETY_TEXT_PATTERNS, DEFAULT_SAFETY_WORDS, REFUSAL_CODES };
 
 export const DEFAULT_THRESHOLDS = {
   stopAt: 0.8,
   rePerceiveAt: 0.4,
-  confirmBelow: 0.5,
-  escalateSafeBelow: 0.8,
-  minActionProb: 0.6,
+  confirmBelow: 0.35,
+  escalateSafeBelow: 0.55,
+  minActionProb: 0.25,
   disagreementLimit: 3,
-  rePerceiveLimit: 3,
+  rePerceiveLimit: 5,
 };
 
 export const DEFAULT_CAPS = {
@@ -71,22 +70,16 @@ export const DEFAULT_EXECUTOR = {
   dryRunSender: true,
 };
 
-export const DEFAULT_LOOP = { ...DEFAULT_LOOP_LIMITS };
+export const DEFAULT_LOOP = { maxSteps: 40, maxConsecutiveRefusals: 4 };
 
-export const DEFAULT_GAMES = {
-  dir: "~/projects/dosbox",
-  dosboxBinary: null,
-  cycles: 3000,
-  sound: true,
-  windowWidth: 960,
-  windowHeight: 600,
-  captureMaxEdge: 640,
-  minActionProb: 0.2,
-  maxSteps: 120,
-  maxDurationMs: 300000,
-  stepIntervalMs: 250,
-  maxConsecutiveRefusals: 5,
-  launchTimeoutMs: 15000,
+export const DEFAULT_TOOLS = {
+  runShell: { enabled: true, timeoutMs: 15000, maxOutputBytes: 8192 },
+};
+
+export const DEFAULT_VOICE = {
+  clientPath: null,
+  idleDisconnectMs: 45000,
+  speakerMinDurationSec: 0.8,
 };
 
 export const DEFAULT_CONFIRM = { stateDir: "controller" };
@@ -139,7 +132,8 @@ export function defaultConfig() {
       refusalCodes: [...DEFAULT_EXECUTOR.refusalCodes],
     },
     loop: { ...DEFAULT_LOOP },
-    games: { ...DEFAULT_GAMES },
+    tools: { runShell: { ...DEFAULT_TOOLS.runShell } },
+    voice: { ...DEFAULT_VOICE },
     confirm: { ...DEFAULT_CONFIRM },
     live: { ...DEFAULT_LIVE },
     daemon: { ...DEFAULT_DAEMON },
@@ -431,52 +425,6 @@ function validateLive(user, path, warnings) {
   }
 }
 
-function validateGames(user, path, warnings) {
-  expectObject(user, path);
-  const allowed = new Set(Object.keys(DEFAULT_GAMES));
-  for (const key of Object.keys(user)) {
-    const at = `${path}.${key}`;
-    if (!allowed.has(key)) {
-      warnings.push(`unknown config key "${at}" ignored`);
-      continue;
-    }
-    const value = user[key];
-    if (key === "dir") {
-      if (typeof value !== "string" || !value.trim()) {
-        fail(at, "must be a non-empty string");
-      }
-    } else if (key === "dosboxBinary") {
-      if (value !== null && (typeof value !== "string" || !value.trim())) {
-        fail(at, "must be null or a non-empty string");
-      }
-    } else if (key === "sound") {
-      if (typeof value !== "boolean") fail(at, "must be a boolean");
-    } else if (key === "minActionProb") {
-      expectFiniteNumber(value, at, { min: 0, max: 1 });
-    } else if (key === "cycles") {
-      expectFiniteNumber(value, at, { integer: true, min: 100, max: 100000 });
-    } else if (key === "windowWidth" || key === "windowHeight") {
-      expectFiniteNumber(value, at, { integer: true, min: 320, max: 7680 });
-    } else if (key === "captureMaxEdge") {
-      expectFiniteNumber(value, at, { integer: true, min: 320, max: 8192 });
-    } else if (key === "maxSteps") {
-      expectFiniteNumber(value, at, { integer: true, min: 1, max: 10000 });
-    } else if (key === "stepIntervalMs") {
-      expectFiniteNumber(value, at, { integer: true, min: 0, max: 60000 });
-    } else if (
-      key === "maxDurationMs" ||
-      key === "maxConsecutiveRefusals" ||
-      key === "launchTimeoutMs"
-    ) {
-      expectFiniteNumber(value, at, {
-        integer: true,
-        min: key === "maxConsecutiveRefusals" ? 1 : 0,
-        max: 3600000,
-      });
-    }
-  }
-}
-
 function validateExecutor(user, path, warnings) {
   expectObject(user, path);
   const allowed = new Set(Object.keys(DEFAULT_EXECUTOR));
@@ -521,6 +469,65 @@ function validateLoop(user, path, warnings) {
       expectFiniteNumber(user[key], at, { integer: true, min: 1, max: 1000 });
     } else if (key === "maxConsecutiveRefusals") {
       expectFiniteNumber(user[key], at, { integer: true, min: 1, max: 100 });
+    }
+  }
+}
+
+function validateTools(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(Object.keys(DEFAULT_TOOLS));
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    const runShell = user.runShell;
+    expectObject(runShell, at);
+    const shellAllowed = new Set(Object.keys(DEFAULT_TOOLS.runShell));
+    for (const field of Object.keys(runShell)) {
+      const fieldPath = `${at}.${field}`;
+      if (!shellAllowed.has(field)) {
+        warnings.push(`unknown config key "${fieldPath}" ignored`);
+        continue;
+      }
+      if (field === "enabled") {
+        if (typeof runShell[field] !== "boolean") {
+          fail(fieldPath, "must be a boolean");
+        }
+      } else if (field === "timeoutMs") {
+        expectFiniteNumber(runShell[field], fieldPath, {
+          integer: true,
+          min: 1000,
+          max: 120000,
+        });
+      } else if (field === "maxOutputBytes") {
+        expectFiniteNumber(runShell[field], fieldPath, {
+          integer: true,
+          min: 1024,
+          max: 65536,
+        });
+      }
+    }
+  }
+}
+
+function validateVoice(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(Object.keys(DEFAULT_VOICE));
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    const value = user[key];
+    if (key === "clientPath") {
+      if (value !== null) expectString(value, at);
+    } else if (key === "idleDisconnectMs") {
+      expectFiniteNumber(value, at, { integer: true, min: 0, max: 600000 });
+    } else if (key === "speakerMinDurationSec") {
+      expectFiniteNumber(value, at, { min: 0.1, max: 10 });
     }
   }
 }
@@ -634,6 +641,10 @@ function validateSection(name, user, base, path, warnings, validators) {
  *  type, range or shape errors throw naming the key path. */
 export function validateConfig(input, { base = defaultConfig() } = {}) {
   expectObject(input, "root");
+  if (isPlainObject(input) && "games" in input) {
+    input = { ...input };
+    delete input.games;
+  }
   const warnings = [];
   const config = {
     ...base,
@@ -654,7 +665,8 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
       refusalCodes: [...base.executor.refusalCodes],
     },
     loop: { ...base.loop },
-    games: { ...base.games },
+    tools: { runShell: { ...base.tools.runShell } },
+    voice: { ...base.voice },
     confirm: { ...base.confirm },
     live: { ...base.live },
     daemon: { ...base.daemon },
@@ -671,7 +683,8 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
     assets: validateAssets,
     executor: validateExecutor,
     loop: validateLoop,
-    games: validateGames,
+    tools: validateTools,
+    voice: validateVoice,
     confirm: validateConfirm,
     live: validateLive,
     daemon: validateDaemon,
@@ -740,7 +753,8 @@ export function applyEnvOverrides(config, { env = process.env } = {}) {
     ocr: { ...config.ocr, languages: [...config.ocr.languages] },
     providers: config.providers.map(cloneProvider),
     loop: { ...config.loop },
-    games: { ...config.games },
+    tools: { runShell: { ...config.tools.runShell } },
+    voice: { ...config.voice },
     confirm: { ...config.confirm },
     live: { ...config.live },
     daemon: { ...config.daemon },

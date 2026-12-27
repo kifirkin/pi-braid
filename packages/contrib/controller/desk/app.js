@@ -9,6 +9,7 @@ import {
   formatModeHint,
   formatComposerPlaceholder,
   humanizeReason,
+  humanizeStatus,
   formatLastResult,
   formatRunStatus,
   formatRunControlLabel,
@@ -17,6 +18,8 @@ import {
   shortRunId,
   formatConfirmSummary,
   formatMessageTag,
+  formatVoiceStatusLabel,
+  formatVoiceAge,
 } from "./reducer.mjs";
 
 const MODES = ["auto", "chat", "new", "steer"];
@@ -39,11 +42,17 @@ let pendingChatCounter = 0;
 let composerMode = "auto";
 let confirmInFlight = false;
 let runControlInFlight = false;
+let voiceInFlight = false;
+let voiceActionError = "";
 let stopRequestedRunId = null;
 let scrollToLatest = false;
 
 function byId(id) {
   return document.getElementById(id);
+}
+
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function setText(node, text) {
@@ -145,17 +154,19 @@ function renderHeader() {
   }
   const voicePill = byId("voice-pill");
   if (voicePill) {
-    const voice = state.voice;
+    const voice = isObject(state.voice) ? state.voice : null;
+    const statusLabel = formatVoiceStatusLabel(voice);
     let label = "Voice off";
     let cls = "chip-neutral";
-    if (voice && voice.running === true) {
-      if (voice.listening === true) {
-        label = "Listening";
-        cls = "chip-ok";
-      } else {
-        label = "Voice on";
-        cls = "chip-active";
-      }
+    if (statusLabel === "Listening") {
+      label = "Listening";
+      cls = "chip-ok";
+    } else if (statusLabel === "Idle") {
+      label = "Voice on";
+      cls = "chip-active";
+    } else if (statusLabel === "Error") {
+      label = "Voice error";
+      cls = "chip-error";
     }
     voicePill.textContent = label;
     voicePill.className = `chip ${cls}`;
@@ -276,6 +287,96 @@ function renderLive() {
       }
     }
   }
+}
+
+function renderLastRun() {
+  const section = byId("last-run-section");
+  if (!section) return;
+  const lastRun = state.activeRun ? null : state.lastRun;
+  const show = isObject(lastRun);
+  section.hidden = !show;
+  if (!show) return;
+  setText(byId("last-run-status"), humanizeStatus(lastRun.status));
+  const reason =
+    typeof lastRun.reason === "string" && lastRun.reason.trim()
+      ? humanizeReason(lastRun.reason)
+      : "-";
+  setText(byId("last-run-reason"), reason);
+  const steps = Number.isInteger(lastRun.steps) ? lastRun.steps : 0;
+  setText(byId("last-run-steps"), `${steps} ${steps === 1 ? "step" : "steps"}`);
+  const question =
+    typeof lastRun.question === "string" && lastRun.question.trim()
+      ? lastRun.question.trim()
+      : "";
+  const questionLabel = byId("last-run-question-label");
+  const questionValue = byId("last-run-question");
+  if (questionLabel) questionLabel.hidden = !question;
+  if (questionValue) {
+    questionValue.hidden = !question;
+    setText(questionValue, question || "-");
+  }
+}
+
+function voiceEntryLine(entry) {
+  if (!isObject(entry) || typeof entry.text !== "string") return "-";
+  const text = entry.text.trim();
+  if (!text) return "-";
+  const age = formatVoiceAge(entry.at);
+  return age ? `${text} (${age})` : text;
+}
+
+function voiceIsRunning(voice) {
+  return Boolean(
+    isObject(voice) &&
+    (voice.running === true || voice.managedByDaemon === true),
+  );
+}
+
+function renderVoice() {
+  const voice = isObject(state.voice) ? state.voice : null;
+  const label = formatVoiceStatusLabel(voice, {
+    error: Boolean(voiceActionError),
+  });
+  const chip = byId("voice-card-status");
+  if (chip) {
+    let cls = "chip-neutral";
+    if (label === "Listening") cls = "chip-ok";
+    else if (label === "Idle") cls = "chip-active";
+    else if (label === "Error") cls = "chip-error";
+    chip.textContent = label;
+    chip.className = `chip ${cls}`;
+  }
+  setText(byId("voice-heard"), voiceEntryLine(voice?.lastAsk));
+  setText(byId("voice-said"), voiceEntryLine(voice?.lastReply));
+  const session =
+    voice && isObject(voice.activeSession) ? voice.activeSession : null;
+  const goalText =
+    session && typeof session.goal === "string" ? session.goal.trim() : "";
+  const goalLabel = byId("voice-goal-label");
+  const goalValue = byId("voice-goal");
+  if (goalLabel && goalValue) {
+    goalLabel.hidden = !goalText;
+    goalValue.hidden = !goalText;
+    setText(goalValue, goalText || "-");
+  }
+  const stepsLabel = byId("voice-steps-label");
+  const stepsValue = byId("voice-steps");
+  if (stepsLabel && stepsValue) {
+    const steps =
+      session && Number.isInteger(session.steps) ? session.steps : null;
+    stepsLabel.hidden = steps === null;
+    stepsValue.hidden = steps === null;
+    setText(
+      stepsValue,
+      steps === null ? "-" : `${steps} ${steps === 1 ? "step" : "steps"}`,
+    );
+  }
+  const button = byId("voice-toggle");
+  if (button) {
+    button.textContent = voiceIsRunning(voice) ? "Stop voice" : "Start voice";
+    button.disabled = voiceInFlight;
+  }
+  setText(byId("voice-error"), voiceActionError);
 }
 
 function renderRunCard() {
@@ -442,6 +543,8 @@ function render() {
   renderHeader();
   renderChat();
   renderLive();
+  renderLastRun();
+  renderVoice();
   renderRunCard();
   renderConfirm();
   renderEvents();
@@ -525,12 +628,16 @@ function connectEvents() {
     ) {
       stopRequestedRunId = null;
     }
+    if (type === "voice.state") voiceActionError = "";
     dispatch({ type: "event", envelope });
     if (
       type === "run.started" ||
       type === "run.resumed" ||
       type === "run.paused" ||
-      type === "run.stopped"
+      type === "run.stopped" ||
+      type === "run.settled" ||
+      type === "run.interrupted" ||
+      type === "voice.state"
     ) {
       scheduleEventRefresh();
     }
@@ -755,6 +862,55 @@ async function handleRunControl(mode) {
   render();
 }
 
+async function handleVoiceToggle() {
+  if (voiceInFlight) return;
+  const running = voiceIsRunning(state.voice);
+  const path = running ? "/v1/voice/stop" : "/v1/voice/start";
+  voiceActionError = "";
+  voiceInFlight = true;
+  renderVoice();
+  let response;
+  try {
+    response = await postJson(path, {});
+  } catch {
+    voiceInFlight = false;
+    voiceActionError = "Controller unreachable. Try again.";
+    renderVoice();
+    return;
+  }
+  if (response.status === 401) {
+    voiceInFlight = false;
+    dispatch({ type: "auth.required" });
+    return;
+  }
+  let payload = {};
+  try {
+    payload = await response.json();
+  } catch {
+    payload = {};
+  }
+  if (!response.ok) {
+    voiceInFlight = false;
+    const base = refusalText(
+      payload,
+      running
+        ? `Could not stop voice (${response.status}).`
+        : `Could not start voice (${response.status}).`,
+    );
+    const detail =
+      typeof payload.error === "string" && payload.error.trim()
+        ? payload.error.trim()
+        : "";
+    voiceActionError = detail ? `${base}: ${detail}` : base;
+    renderVoice();
+    void fetchSnapshot();
+    return;
+  }
+  await fetchSnapshot();
+  voiceInFlight = false;
+  renderVoice();
+}
+
 async function handleConfirm(decision) {
   const pending = state.pendingConfirm;
   if (!pending || !pending.confirmId || confirmInFlight) return;
@@ -843,6 +999,7 @@ function init() {
   const loginForm = el("login-form");
   const runPause = el("run-pause");
   const runStop = el("run-stop");
+  const voiceToggle = el("voice-toggle");
   const chatInput = el("chat-input");
 
   chatForm?.addEventListener("submit", handleChatSubmit);
@@ -854,6 +1011,7 @@ function init() {
     void handleRunControl(state.activeRun.paused === true ? "resume" : "pause");
   });
   runStop?.addEventListener("click", () => void handleRunControl("stop"));
+  voiceToggle?.addEventListener("click", () => void handleVoiceToggle());
   for (const button of document.querySelectorAll(".mode-button")) {
     button.addEventListener("click", () =>
       applyComposerMode(button.dataset.mode),

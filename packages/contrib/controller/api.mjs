@@ -356,7 +356,8 @@ function staticFile(deskDir, pathname) {
 
 /**
  * Build the API handler over a daemon surface. `daemon` supplies snapshot(),
- * statusSnapshot(), submitGoal(body) and answerConfirm(body); the handler owns
+ * statusSnapshot(), submitGoal(body), answerConfirm(body), voiceStart() and
+ * voiceStop(); the handler owns
  * request security, static assets, SSE delivery, heartbeats and slow-client
  * resyncs.
  */
@@ -649,6 +650,25 @@ export function createApiHandler({
           sendJson(res, result.status, result.body);
           return;
         }
+        if (
+          (pathname === "/v1/voice/start" || pathname === "/v1/voice/stop") &&
+          req.method === "POST"
+        ) {
+          const handler =
+            pathname === "/v1/voice/start"
+              ? daemon.voiceStart
+              : daemon.voiceStop;
+          if (typeof handler !== "function") {
+            sendJson(res, 503, { ok: false, reason: "voice_unavailable" });
+            return;
+          }
+          const result =
+            pathname === "/v1/voice/start"
+              ? await handler({})
+              : await handler();
+          sendJson(res, result.status, result.body);
+          return;
+        }
         if (pathname === "/v1/confirm" && req.method === "POST") {
           if (!isJsonContentType(req.headers["content-type"])) {
             sendJson(res, 415, { ok: false, reason: "unsupported_media_type" });
@@ -673,7 +693,9 @@ export function createApiHandler({
           pathname === "/v1/events" ||
           pathname === "/v1/goals" ||
           pathname === "/v1/confirm" ||
-          pathname === "/v1/chat";
+          pathname === "/v1/chat" ||
+          pathname === "/v1/voice/start" ||
+          pathname === "/v1/voice/stop";
         sendJson(res, known ? 405 : 404, {
           ok: false,
           reason: known ? "method_not_allowed" : "not_found",

@@ -291,7 +291,7 @@ Question set (carried on one call):
 - `key`: `choice` over `none`, `enter`, `space`, `escape`, `tab`, `backspace`,
   `delete` (forward delete), the four arrows, `home`, `end`, `page_up`, `page_down`,
   digits `0` through `9` and letters `a` through `z`. Criteria text is keyboard and
-  game oriented. `composeChord` maps the chosen key to an `input.swift` `keyCodes`
+  general desktop oriented. `composeChord` maps the chosen key to an `input.swift` `keyCodes`
   token (`page_up` to `pageup`, `page_down` to `pagedown`, `delete` to
   `forwarddelete`).
 - `modifier`: `choice` over `none`, `cmd`, `shift`, `ctrl`, `alt`, `cmd+shift`,
@@ -1382,10 +1382,10 @@ start a new live session over the same boundaries as `run --live`
 live sender, executor, audit log under the runs dir, loop with the confirmation
 channel). `stop`, child exit, parent `{type:"stop"}`, parent EOF and
 SIGINT/SIGTERM abort the session, send `{type:"stop"}` to the voice child, wait,
-then send SIGTERM and SIGKILL if needed. The launched window stays open unless
-`--no-keep` is passed, in which case a game-kind session receives a single
-`cmd+q` key intent after a stop. Errors are spoken and logged, and the driver
-never exits silently.
+then send SIGTERM and SIGKILL if needed. The launched window stays open by
+default; `--no-keep` asks the session handle to release a stopped target when it
+supports release. Errors are spoken and logged, and the driver never exits
+silently.
 
 The driver writes `voice-status.json` atomically (temp file plus rename, dir
 0700, file 0600) in the controller state dir with exactly this shape:

@@ -587,6 +587,17 @@ button:disabled {
   min-width: 0;
 }
 
+.voice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.voice-actions button {
+  flex: 1 1 auto;
+}
+
 .queue-list {
   list-style: none;
   margin: 0;

@@ -16,7 +16,7 @@ a pi extension.
 | `config.mjs`, `config.example.json`                                              | defaults, strict validation, env overrides, safety regex compilation, config path under the braid home                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `executor.mjs`                                                                   | action intents, final safety floor, one-shot confirmations, action ledger, effect verification                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `loop.mjs`                                                                       | controller loop over injected boundaries: perceive, decide, floor, execute, verify, confirmation turn; owner steering queue (`steer`, `guidance` audit entries) and `abort`; audit decision lines carry provider, model and Desk-shaped probabilities when known; optional `limits.stepIntervalMs` and `limits.maxDurationMs` (default 0 = off) and immediate stop on `screen_locked`                                                                                                                                                                                           |
-| `games.mjs`                                                                      | DOSBox game discovery (`discoverGames`, `matchGame`, curated exe/aliases + `game.json` override + heuristic), `dosboxBinary`, isolated `/tmp` run-copy config (`buildDosboxConfig` with `quit warning = false`), `launchGame` and `stopGame` lifecycle helpers, and `DEFAULT_GAMES_DIR` / `CURATED_GAMES`                                                                                                                                                                                                                                                                       |
+| `tools.mjs`                                                                      | general desktop helpers: app-name resolution to installed macOS .app names (resolveMacAppName) and a non-interactive bounded shell runner (createRunShellTool)                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `voice.mjs`                                                                      | spoken controller driver: spawns the Fish voice client, routes EN/RU asks, steers or runs one live session (`createLiveSession`), answers the confirmation mailbox and writes `voice-status.json` for the Desk                                                                                                                                                                                                                                                                                                                                                                  |
 | `confirm-channel.mjs`                                                            | on-disk confirmation mailbox: `pending-confirm.json` / `answer-confirm.json` in a 0700 directory (files 0600), atomic writes, tolerant reads, `pollAnswer`, answer validation                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `audit.mjs`                                                                      | JSONL audit log with redaction, file modes and size rotation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -31,7 +31,7 @@ a pi extension.
 | `runner.mjs`                                                                     | `createRunSupervisor`: one active session at a time, bounded FIFO goal queue, `new/steer/pause/resume/stop` directives and `run.*` lifecycle events                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `events.mjs`                                                                     | event bus: `{ v, seq, at, runId, type, payload }` envelopes, in-memory ring, append-only `events.jsonl` with `.1` rotation, bounded payloads, `since` replay, `resync` notices, slow-subscriber policy                                                                                                                                                                                                                                                                                                                                                                          |
 | `api.mjs`                                                                        | transport: loopback Host/Origin checks, bearer token and HttpOnly session cookie auth, body caps, `/v1/*` routes, SSE frames and heartbeats, static Desk assets with traversal refusal                                                                                                                                                                                                                                                                                                                                                                                          |
-| `desk/`                                                                          | standalone Desk page (`index.html`, `style.css`, `app.js`), token contract (`DESIGN.md`) and its pure reducers (`reducer.mjs`), served by the daemon at `/`                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `desk/`                                                                          | standalone Desk page (`index.html`, `style.css`, `app.js`), token contract (`DESIGN.md`) and its pure reducers (`reducer.mjs`): conversation thread with Auto/Chat/Task/Steer composer, active run card, `Last run` summary, Voice card with Start/Stop voice, approval card, served by the daemon at `/`                                                                                                                                                                                                                                                                       |
 | `fixtures/`, `perception/fixtures/`                                              | traces, synthetic images and screens with manifests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `test/`                                                                          | node:test suites; `node --test packages/contrib/controller/test/*.test.mjs`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `DESIGN.md`                                                                      | full design contract, measured facts, latency budget, open items                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
@@ -50,24 +50,19 @@ a pi extension.
   `normalizeProbabilities`, `normalizeOwnerNotes`, `composeGoalWithGuidance`,
   `GUIDANCE_MAX_NOTES`, `GUIDANCE_MAX_CHARS`, `OWNER_GUIDANCE_LABEL`,
   `KEY_MODIFIERS`, `KEY_OPTIONS`, `SCROLL_PULSES`, `POINT_COLUMNS`, `POINT_ROWS`,
-  `DEFAULT_SCREEN`, `DEFAULT_THRESHOLDS`, `GAME_THRESHOLDS`,
-  `GAME_ALLOWED_ACTIONS`, `GAME_APP_NAME`, `HOLD_MS_BY_OPTION`,
-  `HOLD_MS_OPTIONS`, `GAME_DIRECTIONAL_MIN_HOLD_MS`, `resolveHoldMs`,
-  `createGameScopedSender`, `buildGameGoal`, `DEFAULT_SAFETY`, `OUTCOMES`,
+  `DEFAULT_SCREEN`, `DEFAULT_THRESHOLDS`, `HOLD_MS_BY_OPTION`,
+  `HOLD_MS_OPTIONS`, `resolveHoldMs`, `DEFAULT_SAFETY`, `OUTCOMES`,
   `INTERACTIVE_TIMEOUT_MS`, `ASSET_NAME`.
-  `createJevController` also accepts `autopilot: true` and `allowedActions`:
-  game/autopilot mode adds the `hold_ms` choice question, passes up to six
-  `recent_actions` in state, floors directional arrow holds to
-  `GAME_DIRECTIONAL_MIN_HOLD_MS` (150 ms), blocks `cmd` chords, maps `click_point`
-  on window-scoped captures back to global screen points and re-perceives
-  instead of parking on `ask`/`confirm` for low-confidence steps. `buildQuestions`
-  also accepts `{ gameMode: true }`.
+  `createJevController` accepts `runShellEnabled` (boolean, default `false`):
+  when true, `buildQuestions` includes the shell command action and a text
+  question so the decision model can supply the command text, and key intents
+  carry `holdMs` (0..3000; directional arrows default to 120 ms, other single
+  keys to 30 ms). `buildQuestions` also accepts `{ runShellEnabled: true }`.
 - `config.mjs`: `loadConfig`, `validateConfig`, `applyEnvOverrides`, `defaultConfig`,
   `compileSafety`, `defaultConfigPath`, `resolveConfigPath`, `resolveAuditDir`,
-  `resolveConfirmStateDir`, `braidRoot`, `DEFAULT_CONFIRM`, `DEFAULT_GAMES`.
-- `games.mjs`: `DEFAULT_GAMES_DIR`, `CURATED_GAMES`, `normalizeGameName`,
-  `discoverGames`, `matchGame`, `dosboxBinary`, `buildDosboxConfig`,
-  `prepareGameSession`, `launchGame`, `stopGame`.
+  `resolveConfirmStateDir`, `braidRoot`, `DEFAULT_CONFIRM`, `DEFAULT_TOOLS`,
+  `DEFAULT_VOICE`, `DEFAULT_THRESHOLDS`, `DEFAULT_LOOP`.
+- `tools.mjs`: exports resolveMacAppName, createRunShellTool.
 - `confirm-channel.mjs`: `writePending`, `readPending`, `clearPending`,
   `writeAnswer`, `readAnswer`, `clearAnswer`, `answerConfirm`, `pollAnswer`,
   `isPendingExpired`, `getConfirmChannelCounters`, `resetConfirmChannelCounters`,
@@ -115,7 +110,9 @@ a pi extension.
   `ocrBinaryCached`, `parseStatusArgs`.
 - `daemon.mjs`: `createControllerDaemon`, `readDaemonLock`, `lockPathFor`,
   `isPidAlive`, `resolveDaemonStateDir`, `resolveDaemonRunsDir`, `LOCK_FILE`,
-  `STATE_FILE`, `GOAL_MODES`, `CONFIRM_DECISIONS`, `MAX_GOAL_QUEUE`.
+  `STATE_FILE`, `GOAL_MODES`, `CONFIRM_DECISIONS`, `MAX_GOAL_QUEUE`,
+  `VOICE_STATE_EVENT_MS`, `VOICE_SHUTDOWN_TIMEOUT_MS`, `scanVoiceOwnerPids`;
+  the daemon handle exposes `voiceStart` and `voiceStop`.
 - `runner.mjs`: `createRunSupervisor`, `GOAL_MODES`, `MAX_GOAL_QUEUE`.
 - `events.mjs`: `createEventBus`, `EVENT_ENVELOPE_VERSION`, `EVENTS_FILE`,
   `EVENTS_ROTATED_FILE`, `RESYNC_EVENT_TYPE`, `DEFAULT_MAX_EVENT_BYTES`.
@@ -248,27 +245,41 @@ node packages/contrib/controller/cli.mjs live transform --input packages/contrib
 node packages/contrib/controller/cli.mjs daemon start --config ~/.pi/agent/braid/controller/config.json
 node packages/contrib/controller/cli.mjs daemon status --state-dir ~/.pi/agent/braid/controller
 node packages/contrib/controller/cli.mjs run --live --goal "turn on dark mode" --standalone
-node packages/contrib/controller/cli.mjs games --json
-node packages/contrib/controller/cli.mjs run --live --game "Prince of Persia" --goal "walk right and explore" --max-steps 20 --duration-ms 120000 --no-sound --enable --runs-dir /tmp/jev-game-run --json
+node packages/contrib/controller/cli.mjs run --live --goal "fill the form" --pid 1234 --duration-ms 60000 --step-interval-ms 250 --enable
 ```
 
-`games` lists games discovered under the `games.dir` config folder (default
-points at `projects/dosbox` under the user home directory; set `games.dir` or
-pass `--dir` to `games` or `--games-dir` (alias `--dir`) to `run` to point at
-another games library). `run --live --game <name>` (also implies `--live`) runs an
-end-to-end game session owned by the controller: it resolves `<name>` with
-`matchGame`, launches `dosbox-x` on an isolated temporary copy of the game
-directory (`quit warning = false` so exit never opens a quit modal; `--no-sound`
-sets mixer `nosound`), waits for the window and focuses it by pid, runs the
-controller loop in `autopilot` with window-scoped capture (`--pid` on the capture
-helper, capped by `games.captureMaxEdge` so the game image itself fits the
-gateway's 640x400 budget instead of shrinking the whole desktop), scoped input
-(`targetPid`/`pid` and `focusIfNeeded` verified atomically in `input.swift` right
-before key events post) and visual verification, and stops the launched DOSBox
-process on exit unless `--keep` is given. Per-frame controller screenshots are
-copied into `<runs-dir>/frames/` and listed in `frameScreenshots`. Voice sessions
-classified as `kind: "game"` use the same launch, game autopilot loop and
-scoped close (`stopGame` on `--no-keep` instead of sending `cmd+q`).
+`run --live` over `--pid`/`--app` uses window-scoped capture: `capture.swift`
+captures only the target window and returns its global bounds, `perceiveLive`
+maps OCR boxes into global points and records `state.captureScope` `"window"`,
+so `click_point` on a window-scoped state resolves to global screen points and
+the image fits the gateway budget with `live.captureMaxEdge` (default 640).
+`--duration-ms` and `--step-interval-ms` set the loop's general `maxDurationMs`
+and `stepIntervalMs` limits (both off by default when omitted). General
+`key` intents may carry `holdMs` (0..3000) with guaranteed release of every held
+modifier and key through `defer`, and directional arrows default to 120 ms while
+other keys default to 30 ms.
+
+Thresholds are calibrated for general desktop work: `stopAt 0.8`,
+`rePerceiveAt 0.4`, `confirmBelow 0.35`, `escalateSafeBelow 0.55`,
+`minActionProb 0.25`, `disagreementLimit 3`, `rePerceiveLimit 5`; loop defaults
+are `maxSteps 40` and `maxConsecutiveRefusals 4`. A low-confidence proposal, a
+low-safety next action or an ask with a concrete proposal becomes a confirmation
+instead of ending the run: the loop writes `pending-confirm.json` into the shared
+confirmation mailbox and parks in `awaiting_confirmation` until an Allow/Deny
+answer lands (`answer-confirm.json`) from the Desk card, `cli.mjs confirm` or a
+spoken yes/no. Only an escalation with no concrete proposal stops the run with
+status `needs_owner` and its question recorded in the run result.
+
+`open_app` resolves the requested name against the installed macOS `.app`
+bundles (generic aliases first, then exact or unique fuzzy match) so the helper
+opens the real application name instead of inventing one. When the `tools`
+config enables `runShell` (default on, `timeoutMs 15000`, `maxOutputBytes 8192`),
+the controller may propose the shell action run_shell; it never executes
+silently: the executor always requires a confirmation whose question carries the
+exact command, and refuses with shell_confirmation_unavailable when no
+confirmation channel is armed. Confirmed commands run non-interactively under
+`/bin/sh` with a hard timeout and bounded stdout/stderr, and the next decision
+state carries last_shell_result so the model can read the output.
 
 `input.swift` refuses every event action (`key`, `type_text`, `click_point`,
 `click_element`, `scroll`, `open_app`, `focus_window`) with `screen_locked` when
@@ -334,8 +345,9 @@ controller session over the same boundaries as `run --live`, writes
 startedAt, updatedAt, lastAsk, lastReply, activeSession: {goal, steps, startedAt} |
 null, pendingConfirmId}`, text clipped to 200 chars, file 0600) and logs driver events to
 `<voice-dir>/voice-driver.log`; it refuses `live_disabled` and `missing_fish_api_key`
-before spawning any child (exit 1). `listening` in `voice-status.json` reflects child-reported mic flow (never static true) and expires to false if child liveness stops arriving; `FISH_VOICE_IDLE_DISCONNECT_MS` defaults to 45000 for the controller voice child so an idle paid Fish session closes while local mic capture keeps listening and wakes on speech; speaker matching uses `speakerPcm` without silence padding and `FISH_VOICE_SPK_MIN_DURATION_SEC` default 0.8; child `fatal` messages set `lastReply` to `Voice error: ...` on the Desk card and print a `voice_error` line in the pane. `--no-keep` closes a game-kind session target after
-a stop; the default leaves launched windows open. `live status` prints helper
+before spawning any child (exit 1). `listening` in `voice-status.json` reflects child-reported mic flow (never static true) and expires to false if child liveness stops arriving; `FISH_VOICE_IDLE_DISCONNECT_MS` defaults to 45000 for the controller voice child so an idle paid Fish session closes while local mic capture keeps listening and wakes on speech; speaker matching uses `speakerPcm` without silence padding and `FISH_VOICE_SPK_MIN_DURATION_SEC` default 0.8; child `fatal` messages set `lastReply` to `Voice error: ...` on the Desk card and print a `voice_error` line in the pane. `--no-keep` asks the driver to release
+a stopped session target when the session supports it; the default leaves
+launched windows open. `live status` prints helper
 availability and permission booleans from preflight checks only; `live transform`
 runs the capture helper in file mode; `live capture`, `live ax`, `live send` and
 `perceive --live` refuse `live_disabled` unless the config or `--enable` opts in
@@ -354,7 +366,9 @@ confirmation mailbox events, the shared event bus and the standalone Desk.
 State lives in the controller state dir (default `<braid home>/controller`, mode
 0700): `daemon.lock`, `daemon.token`, `daemon-state.json`, `events.jsonl` (with one
 `.1` rotation), and the daemon-written `status.json` next to the existing mailbox
-and `voice-status.json` files. `voice-status.json` is read-only to the daemon.
+and `voice-status.json` files. `daemon-state.json` persists the active run and
+the last settled run (lastRun) so a restarted daemon keeps the Desk `Last run`
+summary and a fresh snapshot carries `lastRun` alongside `activeRun`.
 
 Auth and sign-in: the bearer token is read from `daemon.tokenFile` (relative paths
 resolve against the state dir) or `<stateDir>/daemon.token`; the daemon generates 32
@@ -371,17 +385,19 @@ echoed into error bodies.
 
 Endpoints (`/v1/*` except `POST /v1/session` require bearer or cookie):
 
-| method and path    | purpose                                                                                                                                               |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /v1/snapshot` | status, activeRun, queue, pendingConfirm, voice, chat, `eventsCursor: { lastSeq, oldestSeq }`                                                         |
-| `GET /v1/chat`     | `chat` snapshot (`messages`, active run summary)                                                                                                      |
-| `POST /v1/chat`    | `{ text, mode? }` with mode `auto`, `chat`, `new`, `steer`, `pause`, `resume` or `stop`; returns `{ ok, result }` and emits `chat.message` SSE events |
-| `GET /v1/events`   | SSE envelopes; `?since=<seq>` or `Last-Event-ID` replay; `resync` notices; heartbeat comment every 15 s                                               |
-| `POST /v1/goals`   | `{ text, mode, source }` with mode `new`, `steer`, `pause`, `resume` or `stop`; `new` queues (`202`) when a run is active                             |
-| `POST /v1/confirm` | `{ confirmId?, decision: "allow" \| "deny" }` through `answerConfirm`; refusals answer `409` with the reason                                          |
-| `GET /v1/status`   | status snapshot with the additive `daemon` block                                                                                                      |
-| `POST /v1/session` | token in body, sets the HttpOnly session cookie                                                                                                       |
-| `GET /` + assets   | static Desk (`/app.js`, `/style.css`, `/reducer.mjs`, `/desk/*`), no data access                                                                      |
+| method and path        | purpose                                                                                                                                                                                               |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/snapshot`     | status, activeRun, lastRun, queue, pendingConfirm, voice, chat, `eventsCursor: { lastSeq, oldestSeq }`                                                                                                |
+| `GET /v1/chat`         | `chat` snapshot (`messages`, active run summary)                                                                                                                                                      |
+| `POST /v1/chat`        | `{ text, mode? }` with mode `auto`, `chat`, `new`, `steer`, `pause`, `resume` or `stop`; returns `{ ok, result }` and emits `chat.message` SSE events                                                 |
+| `GET /v1/events`       | SSE envelopes; `?since=<seq>` or `Last-Event-ID` replay; `resync` notices; heartbeat comment every 15 s                                                                                               |
+| `POST /v1/goals`       | `{ text, mode, source }` with mode `new`, `steer`, `pause`, `resume` or `stop`; `new` queues (`202`) when a run is active                                                                             |
+| `POST /v1/confirm`     | `{ confirmId?, decision: "allow" \| "deny" }` through `answerConfirm`; refusals answer `409` with the reason                                                                                          |
+| `POST /v1/voice/start` | lazily creates and owns the single voice driver (`200` with `alreadyRunning` when one is active, `409` voice_owner_busy when another voice child runs, `400` with a safe preflight reason on failure) |
+| `POST /v1/voice/stop`  | shuts the daemon-owned voice driver down cleanly and clears it (`200` with `alreadyStopped` when none is active)                                                                                      |
+| `GET /v1/status`       | status snapshot with the additive `daemon` block                                                                                                                                                      |
+| `POST /v1/session`     | token in body, sets the HttpOnly session cookie                                                                                                                                                       |
+| `GET /` + assets       | static Desk (`/app.js`, `/style.css`, `/reducer.mjs`, `/desk/*`), no data access                                                                                                                      |
 
 Events carry the fixed envelope `{ v: 1, seq, at, runId, type, payload }`. `seq` is
 monotonic across daemon restarts. SSE frames are default message events (`id: <seq>`
@@ -393,6 +409,20 @@ monotonic across daemon restarts. SSE frames are default message events (`id: <s
   (`reason: "replay_gap"`) whose `seq` equals the current head and which is never
   appended to the log. The client answers a `resync`
   by re-fetching `GET /v1/snapshot`; replay never fabricates missed deltas.
+
+Voice management: the daemon owns at most one voice driver but never starts it
+at boot. `POST /v1/voice/start` first runs a read-only process scan for another
+voice child (fish-realtime-voice.mjs or local-voice-client.mjs) and refuses with
+`409` voice_owner_busy and its pids when one runs; a missing key or other
+preflight failure answers `400` with a safe reason and no secret values. The
+driver resolves its directories with `resolveVoiceDir`, uses the same shared
+chat brain and the same supervisor active slot as Desk and CLI runs so voice
+goals emit `run.started`/`run.settled` and write the same audit files, and
+publishes `voice.state` bus events on start, stop, driver transitions and a 2 s
+interval while active. `snapshot().voice` merges the persisted status with the
+live driver status and `managedByDaemon: true`; with no driver it reports
+`running: false`, `listening: false`, `managedByDaemon: false` so a stale
+`voice-status.json` from an earlier day never shows voice as active.
 
 Crash recovery: on start a persisted active run in `running` or
 `awaiting_confirmation` is marked interrupted (`run.interrupted`, reason
@@ -416,19 +446,19 @@ and `keyEnvs` lists: agent-zero `AGENT_ZERO_API_KEY_P0`/`TYPESAFE_API_KEY`, veni
 asset guards, the `textQuestion` flag (default `false`; opt-in free-text question),
 and the executor section (`enabled`, `confirmationTtlMs`,
 `auditDir`, `auditTypedText`, `refusalCodes`, `dryRunSender`), the `loop` section
-(`maxSteps 20`, `maxConsecutiveRefusals 2`), the `confirm` section (`stateDir
-"controller"`, resolved under the braid home), and the `live` section (`enabled
-false`, `captureMaxEdge 640`, `jpegQuality 60`, `axMaxDepth`, `axMaxNodes`,
-`ocrFallbackBelow`, disabled by default; 640x400 is the proven capture size
-because larger captures hit the upstream token budget and return HTTP 400), the `daemon`
-section (`enabled false`, `host "127.0.0.1"`, `port 8792`, `tokenFile null`; `host`
-accepts only `127.0.0.1` or `::1` and every other host fails validation) and the
-`events` section (`ring 2000`, `maxBytes 4194304`, `clientQueue 256`,
-`heartbeatMs 15000`), and the `games` section (`dir "~/projects/dosbox"`,
-`dosboxBinary null`, `cycles 3000`, `sound true`, `windowWidth 960`,
-`windowHeight 600`, `captureMaxEdge 640`, `minActionProb 0.2`, `maxSteps 120`,
-`maxDurationMs 300000`, `stepIntervalMs 250`, `maxConsecutiveRefusals 5`,
-`launchTimeoutMs 15000`). Unknown keys warn;
+(`maxSteps 40`, `maxConsecutiveRefusals 4`), the `tools` section (`runShell`
+with `enabled true`, `timeoutMs 15000`, `maxOutputBytes 8192`), the `voice`
+section (`clientPath null`, `idleDisconnectMs 45000`, `speakerMinDurationSec
+0.8`), the `confirm` section (`stateDir "controller"`, resolved under the braid
+home), and the `live` section (`enabled false`, `captureMaxEdge 640`,
+`jpegQuality 60`, `axMaxDepth`, `axMaxNodes`, `ocrFallbackBelow`, disabled by
+default; 640x400 is the proven capture size because larger captures hit the
+upstream token budget and return HTTP 400), the `daemon` section (`enabled
+false`, `host "127.0.0.1"`, `port 8792`, `tokenFile null`; `host` accepts only
+`127.0.0.1` or `::1` and every other host fails validation) and the `events`
+section (`ring 2000`, `maxBytes 4194304`, `clientQueue 256`, `heartbeatMs
+15000`). A legacy `games` section in an existing config file is ignored and
+stripped silently rather than rejected. Unknown keys warn;
 wrong types or out-of-range values fail naming the key path. `JEV_CONTROLLER_*`
 environment variables override thresholds, timeouts, OCR mode/languages/persistent, the
 provider pin, `JEV_CONTROLLER_LIVE_ENABLED`, `JEV_CONTROLLER_LOOP_MAX_STEPS`,

@@ -5,10 +5,17 @@ export const MAX_EVENTS = 100;
 export const MAX_CHAT_MESSAGES = 200;
 
 export const CHAT_MODE_HINTS = {
-  auto: "Auto: answers questions in chat or starts desktop tasks for commands.",
-  chat: "Chat: answers here only and never touches your Mac.",
-  new: "Task: starts a new desktop goal (queues if one is already running).",
-  steer: "Steer: sends a follow-up instruction to the running task.",
+  auto: "Auto: answers questions or runs desktop tasks.",
+  chat: "Chat: talk only, never touches your Mac or desktop.",
+  new: "Task: run as a desktop task (queues if one is already running).",
+  steer: "Steer: guide the active run.",
+};
+
+export const VOICE_STATUS_LABELS = {
+  listening: "Listening",
+  idle: "Idle",
+  offline: "Offline",
+  error: "Error",
 };
 
 export const CHAT_MODE_PLACEHOLDERS = {
@@ -168,6 +175,33 @@ export function formatRunControlLabel(activeRun) {
   return isObject(activeRun) && activeRun.paused === true ? "Resume" : "Pause";
 }
 
+export function formatVoiceStatusLabel(voice, { error = false } = {}) {
+  if (error) return VOICE_STATUS_LABELS.error;
+  if (!isObject(voice)) return VOICE_STATUS_LABELS.offline;
+  if (voice.running === true) {
+    return voice.listening === true
+      ? VOICE_STATUS_LABELS.listening
+      : VOICE_STATUS_LABELS.idle;
+  }
+  const replyText =
+    typeof voice.lastReply?.text === "string" ? voice.lastReply.text : "";
+  if (/^voice error/i.test(replyText)) return VOICE_STATUS_LABELS.error;
+  return VOICE_STATUS_LABELS.offline;
+}
+
+export function formatVoiceAge(at, now = Date.now()) {
+  if (typeof at !== "string" || !at.trim()) return "";
+  const parsed = Date.parse(at);
+  if (!Number.isFinite(parsed)) return "";
+  const seconds = Math.max(0, Math.round((now - parsed) / 1000));
+  if (seconds < 1) return "just now";
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  return `${hours}h ago`;
+}
+
 export function shortRunId(runId) {
   if (typeof runId !== "string") return "";
   const trimmed = runId.trim();
@@ -213,6 +247,12 @@ export function describeEventSummary(envelope) {
     return `Approval answered: ${answered}`;
   }
   if (type === "confirm.expired") return "Approval expired";
+  if (type === "voice.state") {
+    if (payload.running === true) {
+      return payload.listening === true ? "Voice listening" : "Voice on";
+    }
+    return "Voice off";
+  }
   if (type === "daemon.started") return "Daemon started";
   if (type === "daemon.stopping") return "Daemon stopping";
   if (type === "resync") return "Refreshing state";
@@ -236,6 +276,14 @@ export function eventTone(envelope) {
   }
   if (type === "confirm.resolved") {
     return payload.ok === false || payload.decision === "deny" ? "warn" : "ok";
+  }
+  if (type === "voice.state") {
+    if (
+      payload.reason === "voice_error" ||
+      payload.reason === "voice_child_exit"
+    )
+      return "error";
+    return payload.running === true ? "ok" : "neutral";
   }
   if (type === "run.settled") {
     const status = typeof payload.status === "string" ? payload.status : "done";
@@ -411,6 +459,10 @@ function summarizeRun(base, payload, at) {
   const reason =
     body.reason !== undefined ? body.reason : (source.reason ?? null);
   return {
+    runId:
+      body.runId !== undefined && body.runId !== null
+        ? body.runId
+        : (source.runId ?? null),
     goal:
       typeof body.goal === "string" && body.goal
         ? body.goal
@@ -429,6 +481,12 @@ function summarizeRun(base, payload, at) {
         ? body.lastAction
         : typeof source.lastAction === "string"
           ? source.lastAction
+          : null,
+    question:
+      typeof body.question === "string" && body.question
+        ? body.question
+        : typeof source.question === "string" && source.question
+          ? source.question
           : null,
     at: typeof at === "number" ? at : null,
   };
@@ -559,6 +617,13 @@ function applyRunEvent(state, envelope) {
     }
     return { ...state, pendingConfirm: null };
   }
+  if (type === "voice.state") {
+    const next = isObject(payload.voice) ? payload.voice : payload;
+    if (!isObject(next)) return state;
+    const voice = { ...next };
+    delete voice.reason;
+    return { ...state, voice };
+  }
   if (type === "daemon.stopping") {
     return { ...state, connection: "offline" };
   }
@@ -584,6 +649,9 @@ export function reduce(state, action) {
       snapshotLoaded: true,
       status: snapshot.status ?? null,
       activeRun: snapshot.activeRun ?? null,
+      lastRun: isObject(snapshot.lastRun)
+        ? snapshot.lastRun
+        : (state.lastRun ?? null),
       queue: normalizeQueue(snapshot.queue),
       pendingConfirm: snapshot.pendingConfirm ?? null,
       voice: snapshot.voice ?? null,

@@ -124,6 +124,56 @@
                 <dd id="live-result">-</dd>
               </dl>
             </section>
+            <section
+              class="inspector-section"
+              id="last-run-section"
+              aria-labelledby="last-run-heading"
+              hidden
+            >
+              <h2 id="last-run-heading">Last run</h2>
+              <dl class="facts">
+                <dt>Status</dt>
+                <dd id="last-run-status">-</dd>
+                <dt>Reason</dt>
+                <dd id="last-run-reason">-</dd>
+                <dt>Steps</dt>
+                <dd id="last-run-steps">0 steps</dd>
+                <dt id="last-run-question-label" hidden>Question</dt>
+                <dd id="last-run-question" hidden>-</dd>
+              </dl>
+            </section>
+            <section
+              class="inspector-section"
+              id="voice-section"
+              aria-labelledby="voice-heading"
+            >
+              <div class="section-head">
+                <h2 id="voice-heading">Voice</h2>
+                <span id="voice-card-status" class="chip chip-neutral"
+                  >Offline</span
+                >
+              </div>
+              <dl class="facts">
+                <dt>Heard</dt>
+                <dd id="voice-heard">-</dd>
+                <dt>Said</dt>
+                <dd id="voice-said">-</dd>
+                <dt id="voice-goal-label" hidden>Goal</dt>
+                <dd id="voice-goal" hidden>-</dd>
+                <dt id="voice-steps-label" hidden>Steps</dt>
+                <dd id="voice-steps" hidden>-</dd>
+              </dl>
+              <div class="voice-actions">
+                <button
+                  id="voice-toggle"
+                  type="button"
+                  class="button-secondary"
+                >
+                  Start voice
+                </button>
+              </div>
+              <p id="voice-error" class="error-text" role="alert"></p>
+            </section>
             <section class="inspector-section" aria-labelledby="queue-heading">
               <h2 id="queue-heading">Queue</h2>
               <ol id="queue-list" class="queue-list"></ol>
@@ -223,8 +273,7 @@
                 </button>
               </div>
               <p id="mode-hint" class="body-sm muted">
-                Auto: answers questions in chat or starts desktop tasks for
-                commands.
+                Auto: answers questions or runs desktop tasks.
               </p>
             </div>
             <div class="composer-input-row">
