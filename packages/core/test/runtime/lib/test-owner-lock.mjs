@@ -45,6 +45,25 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function waitForContendersDone(goPath, contenders, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const wonCount = contenders.filter((id) =>
+      existsSync(`${goPath}.won.${id}`),
+    ).length;
+    const doneCount = contenders.filter((id) =>
+      existsSync(`${goPath}.done.${id}`),
+    ).length;
+    if (wonCount >= 1 && doneCount >= contenders.length - 1) return;
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `contender barrier timed out: won=${wonCount} done=${doneCount}/${contenders.length - 1}`,
+      );
+    }
+    await sleep(10);
+  }
+}
+
 function deadPid() {
   return spawnSync(process.execPath, ["-e", ""]).pid;
 }
@@ -270,7 +289,7 @@ test("a long-held lock keeps its heartbeat fresh past the ceiling and is not sto
 
 test("a dead holder's lock is stolen by exactly one contender", async () => {
   const lockPath = join(root, "dead-holder.lock");
-  const old = new Date(Date.now() - 5_000).toISOString();
+  const old = new Date(Date.now() - 2_000).toISOString();
   writeFileSync(
     lockPath,
     JSON.stringify({
@@ -288,7 +307,6 @@ test("a dead holder's lock is stolen by exactly one contender", async () => {
       `contender-${id}`,
       `
 import { existsSync, writeFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
 const [distUrl, lockPath, optionsJson, id, goPath] = process.argv.slice(2);
 const { acquireOwnerLockSync } = await import(distUrl + "/lib/utils/owner-lock.js");
 writeFileSync(goPath + "." + id + ".ready", "ready");
@@ -297,9 +315,16 @@ while (!existsSync(goPath)) {
 }
 try {
   const lock = acquireOwnerLockSync(lockPath, JSON.parse(optionsJson));
+  writeFileSync(goPath + ".won." + id, "won");
   process.stdout.write(JSON.stringify({ token: lock.token }));
+  while (!existsSync(goPath + ".release")) {
+    lock.heartbeat();
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  writeFileSync(goPath + ".done." + id, "done");
   process.exit(0);
 } catch (err) {
+  writeFileSync(goPath + ".done." + id, "done");
   process.stderr.write(String(err && err.message ? err.message : err));
   process.exit(2);
 }
@@ -308,13 +333,15 @@ try {
     return runChild(script, [
       DIST_URL,
       lockPath,
-      JSON.stringify({ timeoutMs: 80, pollMs: 10, staleMs: 200, ceilingMs: 60_000 }),
+      JSON.stringify({ timeoutMs: 400, pollMs: 10, staleMs: 500, ceilingMs: 60_000 }),
       id,
       goPath,
     ]);
   });
   await waitForBarrier(contenders.map((id) => `${goPath}.${id}.ready`));
   writeFileSync(goPath, "go\n");
+  await waitForContendersDone(goPath, contenders);
+  writeFileSync(`${goPath}.release`, "go\n");
   const results = await Promise.all(running);
 
   const winners = results.filter((result) => result.code === 0);
@@ -332,7 +359,7 @@ try {
 
 test("eight contenders racing one dead lock produce exactly one winner and no sidecar leaks", async () => {
   const lockPath = join(root, "eight-dead.lock");
-  const old = new Date(Date.now() - 5_000).toISOString();
+  const old = new Date(Date.now() - 2_000).toISOString();
   writeFileSync(
     lockPath,
     JSON.stringify({
@@ -359,9 +386,16 @@ while (!existsSync(goPath)) {
 try {
   const options = JSON.parse(optionsJson);
   const lock = id === "c4" || id === "c8" ? await acquireOwnerLock(lockPath, options) : acquireOwnerLockSync(lockPath, options);
+  writeFileSync(goPath + ".won." + id, "won");
   process.stdout.write(JSON.stringify({ token: lock.token }));
+  while (!existsSync(goPath + ".release")) {
+    lock.heartbeat();
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  writeFileSync(goPath + ".done." + id, "done");
   process.exit(0);
 } catch (err) {
+  writeFileSync(goPath + ".done." + id, "done");
   process.stderr.write(String(err && err.message ? err.message : err));
   process.exit(2);
 }
@@ -370,13 +404,15 @@ try {
     return runChild(script, [
       DIST_URL,
       lockPath,
-      JSON.stringify({ timeoutMs: 120, pollMs: 5, staleMs: 200, ceilingMs: 60_000 }),
+      JSON.stringify({ timeoutMs: 400, pollMs: 10, staleMs: 500, ceilingMs: 60_000 }),
       id,
       goPath,
     ]);
   });
   await waitForBarrier(contenders.map((id) => `${goPath}.${id}.ready`));
   writeFileSync(goPath, "go\n");
+  await waitForContendersDone(goPath, contenders);
+  writeFileSync(`${goPath}.release`, "go\n");
   const results = await Promise.all(running);
 
   const winners = results.filter((result) => result.code === 0);
