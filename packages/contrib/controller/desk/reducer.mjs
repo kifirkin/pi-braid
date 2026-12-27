@@ -13,10 +13,58 @@ export const CHAT_MODE_HINTS = {
 
 export const VOICE_STATUS_LABELS = {
   listening: "Listening",
+  listeningCloud: "Listening (cloud)",
+  listeningLocal: "Listening locally",
   idle: "Idle",
   offline: "Offline",
   error: "Error",
+  micOnVoiceAsleep: "Mic on, voice asleep",
+  voiceAsleep: "Voice asleep",
+  micStalled: "Mic stalled",
+  creditLimit: "Voice credit limit",
+  dailyLimit: "Voice daily limit",
+  coolingDown: "Voice cooling down",
+  paused: "Voice paused",
 };
+
+const PAUSED_VOICE_REASONS = {
+  credit_floor: {
+    label: VOICE_STATUS_LABELS.creditLimit,
+    detail:
+      "Fish credit is below the floor, so cloud voice is paused. Local mic stays available and voice resumes after a top-up.",
+  },
+  daily_budget: {
+    label: VOICE_STATUS_LABELS.dailyLimit,
+    detail:
+      "The daily Fish spend cap is reached, so cloud voice is paused. Voice resumes when the cap resets or the limit is raised.",
+  },
+  max_session: {
+    label: VOICE_STATUS_LABELS.coolingDown,
+    detail:
+      "The Fish session cap was reached and cloud voice is cooling down before it reconnects.",
+  },
+  credit_check_unavailable: {
+    label: VOICE_STATUS_LABELS.paused,
+    detail:
+      "The Fish credit check is unavailable, so cloud voice is paused. Local mic stays available.",
+  },
+};
+
+const VOICE_IDLE_DETAILS = {
+  mic_stall:
+    "The microphone stopped delivering audio. Restart voice if it does not recover.",
+  mic_restart: "The microphone is restarting after a capture failure.",
+  mic_stale: "The microphone has not delivered audio recently.",
+  mic_starting: "Waiting for microphone audio.",
+  model_loading:
+    "The local speech model is still loading. Listening starts when it is ready.",
+  shutdown: "Voice is shutting down.",
+};
+
+const ASLEEP_DETAIL =
+  "Local mic is listening. Cloud voice is asleep and reconnects when you speak.";
+const MIC_OFF_ASLEEP_DETAIL =
+  "Cloud voice is asleep. The microphone is not delivering audio right now.";
 
 export const CHAT_MODE_PLACEHOLDERS = {
   auto: "Ask or run a task...",
@@ -176,18 +224,124 @@ export function formatRunControlLabel(activeRun) {
   return isObject(activeRun) && activeRun.paused === true ? "Resume" : "Pause";
 }
 
-export function formatVoiceStatusLabel(voice, { error = false } = {}) {
-  if (error) return VOICE_STATUS_LABELS.error;
-  if (!isObject(voice)) return VOICE_STATUS_LABELS.offline;
-  if (voice.running === true) {
-    return voice.listening === true
-      ? VOICE_STATUS_LABELS.listening
-      : VOICE_STATUS_LABELS.idle;
-  }
+function voiceReason(voice) {
+  return typeof voice.listeningReason === "string"
+    ? voice.listeningReason.trim().toLowerCase()
+    : "";
+}
+
+function voiceConnection(voice) {
+  return typeof voice.connection === "string"
+    ? voice.connection.trim().toLowerCase()
+    : "";
+}
+
+function voiceErrorActive(voice, error) {
+  if (error) return true;
+  if (!isObject(voice)) return false;
   const replyText =
     typeof voice.lastReply?.text === "string" ? voice.lastReply.text : "";
-  if (/^voice error/i.test(replyText)) return VOICE_STATUS_LABELS.error;
-  return VOICE_STATUS_LABELS.offline;
+  if (/^voice error/i.test(replyText)) return true;
+  const reason = voiceReason(voice);
+  return (
+    voice.running !== true &&
+    (reason === "child_exit" || reason === "child_liveness_stale")
+  );
+}
+
+function resolveVoiceStatus(voice, error) {
+  if (voiceErrorActive(voice, error)) {
+    return {
+      label: VOICE_STATUS_LABELS.error,
+      tone: "error",
+      detail:
+        "Voice hit an error. Check the reply below, then restart voice if it does not recover.",
+    };
+  }
+  if (!isObject(voice) || voice.running !== true) {
+    return {
+      label: VOICE_STATUS_LABELS.offline,
+      tone: "neutral",
+      detail: "Voice is off. Use Start voice to connect.",
+    };
+  }
+  const reason = voiceReason(voice);
+  const connection = voiceConnection(voice);
+  const listening = voice.listening === true;
+  const paused = PAUSED_VOICE_REASONS[reason];
+  if (paused) {
+    return { label: paused.label, tone: "warn", detail: paused.detail };
+  }
+  if (reason === "mic_stall") {
+    return {
+      label: VOICE_STATUS_LABELS.micStalled,
+      tone: "warn",
+      detail: VOICE_IDLE_DETAILS.mic_stall,
+    };
+  }
+  if (reason === "idle_sleep") {
+    if (listening) {
+      return {
+        label: VOICE_STATUS_LABELS.micOnVoiceAsleep,
+        tone: "active",
+        detail: ASLEEP_DETAIL,
+      };
+    }
+    return {
+      label: VOICE_STATUS_LABELS.voiceAsleep,
+      tone: "active",
+      detail: MIC_OFF_ASLEEP_DETAIL,
+    };
+  }
+  if (listening) {
+    if (connection === "idle") {
+      return {
+        label: VOICE_STATUS_LABELS.micOnVoiceAsleep,
+        tone: "active",
+        detail: ASLEEP_DETAIL,
+      };
+    }
+    if (connection === "open") {
+      return {
+        label: VOICE_STATUS_LABELS.listeningCloud,
+        tone: "ok",
+        detail:
+          "Cloud voice is live and billed per use. Use Stop voice to disconnect.",
+      };
+    }
+    return {
+      label: VOICE_STATUS_LABELS.listeningLocal,
+      tone: "ok",
+      detail:
+        "Local microphone and local speech recognition are listening. No cloud voice socket is open.",
+    };
+  }
+  if (connection === "idle") {
+    return {
+      label: VOICE_STATUS_LABELS.voiceAsleep,
+      tone: "active",
+      detail: MIC_OFF_ASLEEP_DETAIL,
+    };
+  }
+  return {
+    label: VOICE_STATUS_LABELS.idle,
+    tone: "active",
+    detail:
+      VOICE_IDLE_DETAILS[reason] ??
+      "Voice is connected but not listening right now.",
+  };
+}
+
+export function formatVoiceStatusLabel(voice, { error = false } = {}) {
+  return resolveVoiceStatus(voice, error).label;
+}
+
+export function formatVoiceStatusDetail(voice, { error = false } = {}) {
+  return resolveVoiceStatus(voice, error).detail;
+}
+
+export function formatVoiceStatusTone(voice, { error = false } = {}) {
+  return resolveVoiceStatus(voice, error).tone;
 }
 
 export function formatVoiceAge(at, now = Date.now()) {
