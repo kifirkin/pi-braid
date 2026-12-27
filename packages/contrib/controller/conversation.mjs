@@ -137,7 +137,7 @@ const STATUS_PHRASES = new Set([
 
 // Imperative desktop verbs, Latin and Cyrillic, matched as whole words.
 const DESKTOP_VERB_PATTERN =
-  "открой|открыть|открывай|запусти|запустить|запускай|нажми|нажать|нажмите|кликни|кликнуть|введи|ввести|вводи|напиши\\s+в|выбери|выбрать|выбирай|создай(?:\\s+файл)?|создать|удали|удалить|перейди|перейти|покажи|показать|включи|включить|выключи|выключить|поставь|поставить|переключись|переключиться|переключи|сфокусируйся|прокрути|прокрутить|закрой|закрыть|сохрани|сохранить|скопируй|вставь|вырежь|перетащи|заполни|отправь|купи|оплати|установи|скачай|загрузи|выполни|open|launch|start|click|double-click|type|press|run|play|turn\\s+on|turn\\s+off|switch\\s+on|switch\\s+off|enable|disable|close|quit|save|copy|paste|cut|select|scroll|drag|drop|fill|submit|send|install|uninstall|download|upload|delete|remove|buy|pay|set\\s+up|change|switch\\s+to|bring\\s+up|focus|activate|maximize|minimize|toggle";
+  "открой|открыть|открывай|запусти|запустить|запускай|нажми|нажать|нажмите|кликни|кликнуть|введи|ввести|вводи|напиши\\s+в|выбери|выбрать|выбирай|создай(?:\\s+файл)?|создать|удали|удалить|перейди|перейти|покажи|показать|включи|включить|выключи|выключить|поставь|поставить|переключись|переключиться|переключи|сфокусируйся|прокрути|прокрутить|закрой|закрыть|сохрани|сохранить|скопируй|вставь|вырежь|перетащи|заполни|отправь|купи|оплати|установи|скачай|загрузи|выполни|посчитай|посчитать|вычисли|вычислить|прочитай|прочитать|проверь\\s+почту|сыграй|сыграть|перемести|переместить|read\\s+(?:(?:my|the|recent|new|latest|all)\\s+)*(?:e-?mails?|mail)|check\\s+(?:(?:my|the|recent|new)\\s+)*(?:e-?mails?|mail)|open|launch|start|click|double-click|type|press|run|play|turn\\s+on|turn\\s+off|switch\\s+on|switch\\s+off|enable|disable|close|quit|save|copy|paste|cut|select|scroll|drag|drop|fill|submit|send|install|uninstall|download|upload|delete|remove|buy|pay|set\\s+up|change|switch\\s+to|bring\\s+up|focus|activate|maximize|minimize|toggle|calculate|compute|walk|find|move";
 
 const DESKTOP_VERB_RE = new RegExp(
   `(?<![\\p{L}\\p{N}_])(?:${DESKTOP_VERB_PATTERN})(?![\\p{L}\\p{N}_])`,
@@ -145,10 +145,11 @@ const DESKTOP_VERB_RE = new RegExp(
 );
 
 // A desktop verb turns a message into a directive only when it opens a clause
-// (start of text or after punctuation), optionally behind one polite filler.
-// A verb inside a question ("How do I open Terminal?") is advice, not a task.
+// (start of text or after punctuation), optionally behind one polite filler or
+// a let's prefix. A verb inside a question ("How do I open Terminal?") is
+// advice, not a task.
 const CLAUSE_START_VERB_RE = new RegExp(
-  `(?:^|[,;:.!?\\n]\\s*)(?:(?:пожалуйста|please|then|now|next|also|а|и|and|потом|затем|дальше|сначала|теперь|сейчас|давай|давайте)\\s*,?\\s*)*${DESKTOP_VERB_RE.source}`,
+  `(?:^|[,;:.!?\\n]\\s*)(?:(?:пожалуйста|please|then|now|next|also|а|и|and|потом|затем|дальше|сначала|теперь|сейчас|давай|давайте|ок|okay|ok|alright|so|ну|так|хорошо|ладно)\\s*,?\\s*)*(?:let['’]?s\\s+)?${DESKTOP_VERB_RE.source}`,
   "iu",
 );
 
@@ -344,6 +345,15 @@ export function summarizeScreenState(raw) {
 export function needsScreenContext(text) {
   const body = String(text ?? "").trim();
   if (!body) return false;
+  // A bare screen-reading imperative ("Прочитай экран") is a screen question,
+  // not a desktop task, even though its verb also opens a task clause.
+  if (
+    /^(?:прочитай(?:те)?|прочти|посмотри(?:те)?|глянь)\s*,?\s*(?:что\s+)?(?:на\s+экране|в\s+окне|экран)\s*[?.!]*$/iu.test(
+      body,
+    )
+  ) {
+    return true;
+  }
   if (CLAUSE_START_VERB_RE.test(body)) return false;
   return SCREEN_QUESTION_RE.test(body);
 }
@@ -846,6 +856,7 @@ async function createDefaultChatAnswerer(rawOptions = {}) {
 export function createConversation({
   supervisor,
   chatAnswer = null,
+  chatDecider = null,
   answerConfirmFn = null,
   stateDir,
   now = Date.now,
@@ -884,6 +895,9 @@ export function createConversation({
   let nextMessageId = 1;
   let chain = Promise.resolve();
   let defaultAnswererPromise = null;
+  let defaultDeciderPromise = null;
+  const hasInjectedChatAnswer =
+    typeof chatAnswer === "function" && chatAnswer.__braidChatBrain !== true;
 
   const defaultChatOptions = {
     env,
@@ -1065,14 +1079,28 @@ export function createConversation({
     }
   }
 
+  function lastRunSnapshot() {
+    try {
+      return typeof supervisor?.lastRunSnapshot === "function"
+        ? supervisor.lastRunSnapshot()
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
   function goalStatus() {
-    return { activeRun: activeRunSnapshot(), queue: queueSnapshot() };
+    return {
+      activeRun: activeRunSnapshot(),
+      queue: queueSnapshot(),
+      lastRun: lastRunSnapshot(),
+    };
   }
 
   function snapshot() {
     return {
       messages: history({ limit: 20 }),
-      activeSession: goalStatus(),
+      activeSession: { activeRun: activeRunSnapshot(), queue: queueSnapshot() },
     };
   }
 
@@ -1216,18 +1244,51 @@ export function createConversation({
     return await defaultAnswererPromise;
   }
 
-  async function runChat(text, activeLocale) {
-    const prior = messages
+  async function resolveDecider() {
+    if (typeof chatDecider === "function") return chatDecider;
+    if (!defaultDeciderPromise) {
+      defaultDeciderPromise = (async () => {
+        try {
+          const mod = await import("./chat-brain.mjs");
+          if (mod && typeof mod.createChatDecider === "function") {
+            const options = {
+              env,
+              ...(typeof fetchImpl === "function" ? { fetchImpl } : {}),
+              ...(typeof callChat === "function" ? { callChat } : {}),
+              ...(baseUrl !== undefined ? { baseUrl } : {}),
+              ...(model !== undefined ? { model } : {}),
+              ...(keyEnvs !== undefined ? { keyEnvs } : {}),
+              ...(maxTokens !== undefined ? { maxTokens } : {}),
+              ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+              ...(temperature !== undefined ? { temperature } : {}),
+            };
+            return mod.createChatDecider(options);
+          }
+        } catch {
+          // chat-brain.mjs is an optional sibling; the legacy chat path below
+          // stays available when the structured decider cannot load.
+        }
+        return null;
+      })();
+    }
+    return await defaultDeciderPromise;
+  }
+
+  function priorChatHistory() {
+    return messages
       .filter(
         (message) => message.role === "user" || message.role === "assistant",
       )
       .slice(-20)
       .map((message) => ({ role: message.role, content: message.text }));
+  }
+
+  async function runChat(text, activeLocale, { readScreen = true } = {}) {
+    const prior = priorChatHistory();
     // Screen context is read-only perception for screen questions only; the
     // key is omitted when unused so chat answers keep their original shape.
-    const screenContext = needsScreenContext(text)
-      ? await runScreenPerceive()
-      : null;
+    const screenContext =
+      readScreen && needsScreenContext(text) ? await runScreenPerceive() : null;
     let answer = null;
     try {
       const answerer = await resolveAnswerer();
@@ -1271,6 +1332,89 @@ export function createConversation({
     return { ok: true, kind: "reply", text: replyText };
   }
 
+  function deciderFailureReply(activeLocale) {
+    return {
+      ok: true,
+      kind: "reply",
+      text: talk(
+        activeLocale,
+        "I could not safely classify that request. Please rephrase it.",
+        "Не удалось безопасно разобрать запрос. Переформулируйте его.",
+      ),
+    };
+  }
+
+  async function runDecider(text, activeLocale) {
+    const decider = await resolveDecider();
+    if (typeof decider !== "function") return null;
+    const screenContext = needsScreenContext(text)
+      ? await runScreenPerceive()
+      : null;
+    const pending = pendingConfirmation();
+    let decision = null;
+    try {
+      decision = await decider({
+        text,
+        history: priorChatHistory(),
+        goalStatus: { ...goalStatus(), pendingConfirm: Boolean(pending) },
+        pendingConfirm: Boolean(pending),
+        locale: activeLocale,
+        ...(screenContext !== null ? { screenContext } : {}),
+      });
+    } catch (err) {
+      if (String(env?.JEV_CONTROLLER_DEBUG_CHAT ?? "") === "1") {
+        console.error(err);
+      }
+      decision = null;
+    }
+    if (!isObject(decision) || decision.ok === false) {
+      return deciderFailureReply(activeLocale);
+    }
+    const action =
+      typeof decision.action === "string"
+        ? decision.action.trim().toLowerCase()
+        : "";
+    if (action === "chat") {
+      const replyText =
+        typeof decision.text === "string" ? decision.text.trim() : "";
+      return {
+        ok: true,
+        kind: "reply",
+        text:
+          replyText ||
+          talk(
+            activeLocale,
+            "I could not get an answer from the model right now.",
+            "Сейчас не удалось получить ответ от модели.",
+          ),
+      };
+    }
+    if (action === "goal.new" || action === "goal.steer") {
+      const goalText = String(decision.goal || text)
+        .trim()
+        .slice(0, inputLimit);
+      if (!goalText) return deciderFailureReply(activeLocale);
+      if (action === "goal.new") {
+        const result = await callSupervisor({ text: goalText, mode: "new" });
+        return goalReply(result, goalText, activeLocale);
+      }
+      const result = await callSupervisor({ text: goalText, mode: "steer" });
+      return steerReply(result, goalText, activeLocale);
+    }
+    if (
+      action === "goal.stop" ||
+      action === "goal.pause" ||
+      action === "goal.resume"
+    ) {
+      const mode = action.slice("goal.".length);
+      return await submitControl(mode, activeLocale);
+    }
+    if (action === "confirm.yes" || action === "confirm.no") {
+      return await handleConfirm(action === "confirm.yes", activeLocale);
+    }
+    return deciderFailureReply(activeLocale);
+  }
+
   function isShortFollowUp(text) {
     return SHORT_FOLLOWUP_RE.test(String(text ?? ""));
   }
@@ -1294,7 +1438,10 @@ export function createConversation({
     const rawText = typeof input?.text === "string" ? input.text : "";
     const text = rawText.trim();
     const activeLocale = resolveLocale(defaultLocale, text);
-    const modeValue = requestedMode.toLowerCase();
+    const modeValue =
+      requestedMode.toLowerCase() === "task"
+        ? "new"
+        : requestedMode.toLowerCase();
 
     if (!text) {
       if (
@@ -1346,7 +1493,7 @@ export function createConversation({
       return recordTurn(text, "control", reply, requestedMode);
     }
     if (modeValue === "chat") {
-      const reply = await runChat(text, activeLocale);
+      const reply = await runChat(text, activeLocale, { readScreen: false });
       return recordTurn(text, "chat", reply, requestedMode);
     }
     if (modeValue !== "auto") {
@@ -1402,6 +1549,18 @@ export function createConversation({
       }
       const reply = await submitNew(text, activeLocale);
       return recordTurn(text, "goal", reply, "auto");
+    }
+    if (typeof chatDecider === "function" || !hasInjectedChatAnswer) {
+      const decided = await runDecider(text, activeLocale);
+      if (decided !== null) {
+        const userKind =
+          decided.kind === "reply"
+            ? "chat"
+            : typeof decided.kind === "string"
+              ? decided.kind
+              : "chat";
+        return recordTurn(text, userKind, decided, "auto");
+      }
     }
     const reply = await runChat(text, activeLocale);
     return recordTurn(text, "chat", reply, "auto");

@@ -302,7 +302,11 @@ test("a screen question stays in the chat lane and passes compact screen context
   assert.equal(answer.kind, "reply");
   assert.equal(supervisor.calls.length, 0);
   assert.equal(requests.length, 1);
-  assert.deepEqual(requests[0].goalStatus, { activeRun: null, queue: [] });
+  assert.deepEqual(requests[0].goalStatus, {
+    activeRun: null,
+    queue: [],
+    lastRun: null,
+  });
   assert.deepEqual(requests[0].screenContext, {
     ok: true,
     app: "Safari",
@@ -420,7 +424,11 @@ test("pending confirmation state reaches the chat answerer as a boolean", async 
   });
   await conversation.handle({ text: "Привет, как дела?" });
   assert.equal(requests[0].pendingConfirm, true);
-  assert.deepEqual(requests[0].goalStatus, { activeRun: null, queue: [] });
+  assert.deepEqual(requests[0].goalStatus, {
+    activeRun: null,
+    queue: [],
+    lastRun: null,
+  });
   assert.equal(readAnswer(stateDir), null);
 
   const plain = createConversation({

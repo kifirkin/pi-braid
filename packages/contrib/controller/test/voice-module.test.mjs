@@ -437,17 +437,17 @@ test("router: EN and RU stop, pause, resume, status, help and confirmation phras
   }
 });
 
-test("router: new goal, play and change game forms produce the right goal and kind", () => {
+test("router: new goal and play forms produce ordinary computer goals", () => {
   const play = routeUtterance("play Dune 2");
   assert.deepEqual(
     { intent: play.intent, goal: play.goal, kind: play.kind, game: play.game },
-    { intent: "new_goal", goal: "Play Dune 2", kind: "game", game: "Dune 2" },
+    { intent: "new_goal", goal: "Play Dune 2", kind: "computer", game: null },
   );
   const ruPlay = routeUtterance("Поиграй в Prince of Persia!");
   assert.equal(ruPlay.intent, "new_goal");
   assert.equal(ruPlay.goal, "Play Prince of Persia");
-  assert.equal(ruPlay.kind, "game");
-  assert.equal(ruPlay.game, "Prince of Persia");
+  assert.equal(ruPlay.kind, "computer");
+  assert.equal(ruPlay.game, null);
 
   const goalEn = routeUtterance("new goal: open Calculator");
   assert.equal(goalEn.intent, "new_goal");
@@ -469,12 +469,12 @@ test("router: new goal, play and change game forms produce the right goal and ki
   const gameChange = routeUtterance("change game to Prince of Persia");
   assert.equal(gameChange.intent, "new_goal");
   assert.equal(gameChange.goal, "Play Prince of Persia");
-  assert.equal(gameChange.kind, "game");
-  assert.equal(gameChange.game, "Prince of Persia");
+  assert.equal(gameChange.kind, "computer");
+  assert.equal(gameChange.game, null);
 
   const gameRu = routeUtterance("смени игру на Doom");
   assert.equal(gameRu.goal, "Play Doom");
-  assert.equal(gameRu.game, "Doom");
+  assert.equal(gameRu.game, null);
 
   const pathPlay = routeUtterance(
     "play Prince of Persia from ~/projects/dosbox/PERSIA",
@@ -528,14 +528,14 @@ test("router: steering utterances stay free and keyword lookalikes are not contr
   assert.equal(routeUtterance("не останавливайся").intent, "free");
 });
 
-test("classifyGoal marks Play goals as game sessions and others as computer", () => {
+test("classifyGoal treats every goal as an ordinary computer session", () => {
   assert.deepEqual(classifyGoal("Play Dune 2"), {
-    kind: "game",
-    game: "Dune 2",
+    kind: "computer",
+    game: null,
   });
   assert.deepEqual(classifyGoal("поиграй в Doom"), {
-    kind: "game",
-    game: "Doom",
+    kind: "computer",
+    game: null,
   });
   assert.deepEqual(classifyGoal("open Calculator"), {
     kind: "computer",
@@ -1142,8 +1142,8 @@ test("driver: stop aborts the active session, replies stopped and clears the sta
   assert.equal(h.sessionRunner.sessions.length, 1);
   const session = h.sessionRunner.sessions[0];
   assert.equal(session.goal, "Play Dune 2");
-  assert.equal(session.kind, "game");
-  assert.equal(session.game, "Dune 2");
+  assert.equal(session.kind, "computer");
+  assert.equal(session.game, null);
   let status = h.readStatus();
   assert.equal(status.activeSession.goal, "Play Dune 2");
   assert.deepEqual(Object.keys(status.activeSession), [
@@ -1261,11 +1261,11 @@ test("driver: free speech with no session starts one with the spoken goal verbat
     second.goal,
     "Play Prince of Persia from ~/projects/dosbox/PERSIA",
   );
-  assert.equal(second.kind, "game");
-  assert.equal(second.game, "Prince of Persia from ~/projects/dosbox/PERSIA");
+  assert.equal(second.kind, "computer");
+  assert.equal(second.game, null);
 });
 
-test("driver: change game stops the old session cleanly, awaits settle and starts the new one", async (t) => {
+test("driver: replacing the goal stops the old session cleanly, awaits settle and starts the new one", async (t) => {
   const runner = makeFakeSessionFactory({ autoSettle: false });
   const h = startDriver(t, { sessionRunner: runner });
   h.child.emitAsk({ id: "a1", request: "play Dune 2" });
@@ -1289,8 +1289,8 @@ test("driver: change game stops the old session cleanly, awaits settle and start
   assert.equal(h.child.answerFor("a2"), "Starting: Play Prince of Persia.");
   const second = runner.sessions[1];
   assert.equal(second.goal, "Play Prince of Persia");
-  assert.equal(second.kind, "game");
-  assert.equal(second.game, "Prince of Persia");
+  assert.equal(second.kind, "computer");
+  assert.equal(second.game, null);
   assert.equal(
     h.child.says().some((m) => /^Stopped:/.test(m.text)),
     false,
