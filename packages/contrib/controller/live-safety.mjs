@@ -59,6 +59,7 @@ export function withEscStopMonitor(
     config = null,
     enabled = true,
     onStop = null,
+    onWarning = null,
     monitorFactory = null,
     log = null,
   } = {},
@@ -97,16 +98,47 @@ export function withEscStopMonitor(
     }
     return loop.run();
   }
-  if (monitor && monitor.ready && typeof monitor.ready.catch === "function") {
-    monitor.ready.catch((err) => {
-      if (typeof log === "function") {
-        try {
-          log({ type: "esc_monitor_unavailable", error: err });
-        } catch {
-          // Logging must not stop the loop.
+  if (monitor && monitor.ready && typeof monitor.ready.then === "function") {
+    monitor.ready.then(
+      (info) => {
+        const payload =
+          info && typeof info === "object" && !Array.isArray(info)
+            ? info
+            : monitor.readyInfo &&
+                typeof monitor.readyInfo === "object" &&
+                !Array.isArray(monitor.readyInfo)
+              ? monitor.readyInfo
+              : null;
+        if (!payload || payload.accessibilityTrusted !== false) return;
+        const entry = {
+          type: "esc_monitor_unavailable",
+          reason: "accessibility_not_trusted",
+        };
+        if (typeof log === "function") {
+          try {
+            log(entry);
+          } catch {
+            // Logging must not stop the loop.
+          }
         }
-      }
-    });
+        if (typeof onWarning === "function") {
+          try {
+            onWarning(entry);
+          } catch {
+            // Warning callbacks must not stop the loop.
+          }
+        }
+      },
+      (err) => {
+        if (typeof log === "function") {
+          try {
+            log({ type: "esc_monitor_unavailable", error: err });
+          } catch {
+            // Logging must not stop the loop.
+          }
+        }
+      },
+    );
   }
   let runPromise;
   try {

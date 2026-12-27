@@ -124,7 +124,25 @@
   "voice": {
     "clientPath": null,
     "idleDisconnectMs": 45000,
-    "speakerMinDurationSec": 0.8
+    "speakerMinDurationSec": 0.8,
+    "mode": "pipeline",
+    "asr": {
+      "engine": "parakeet"
+    },
+    "tts": {
+      "referenceId": "8ff3d6856bb34a839a0aba13485b3721",
+      "model": "s3-pro",
+      "dailyBudgetUsd": 0.25,
+      "latency": "balanced",
+      "speed": 1
+    },
+    "realtime": {
+      "enabled": false,
+      "requireKeySpendLimit": true,
+      "maxSessionMinutes": 20,
+      "dailyMaxSpendUsd": 2,
+      "idleDisconnectMs": 45000
+    }
   },
   "confirm": {
     "stateDir": "controller"
@@ -139,6 +157,14 @@
     "userTakeover": true,
     "userTakeoverPx": 15,
     "escStop": true
+  },
+  "capsule": {
+    "enabled": false,
+    "pollMs": 800,
+    "position": "top-center",
+    "theme": "system",
+    "maxWidth": 460,
+    "bubbleTtlMs": 6000
   },
   "daemon": {
     "enabled": false,

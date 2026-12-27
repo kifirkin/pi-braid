@@ -14,13 +14,14 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import { join, resolve } from "node:path";
 
 import { createApiHandler, loadOrCreateDaemonToken } from "./api.mjs";
+import { startCapsuleBridge } from "./capsule/capsule-bridge.mjs";
 import { createChatBrain } from "./chat-brain.mjs";
 import { createConversation } from "./conversation.mjs";
 import {
@@ -357,6 +358,8 @@ export function createControllerDaemon({
   voiceDriverFactory = createVoiceDriver,
   voiceStateEventMs = VOICE_STATE_EVENT_MS,
   voiceShutdownTimeoutMs = VOICE_SHUTDOWN_TIMEOUT_MS,
+  capsuleBridgeFactory = null,
+  openDeskImpl = null,
 } = {}) {
   const clock = resolveClock(now);
   const effectiveConfig = config ?? loadConfig({ env, configPath }).config;
@@ -417,6 +420,7 @@ export function createControllerDaemon({
   let voiceDriver = null;
   let voiceStarting = false;
   let voiceStateTimer = null;
+  let capsuleBridge = null;
 
   function emit(type, payload = null, options = {}) {
     if (!events) return null;
@@ -789,7 +793,7 @@ export function createControllerDaemon({
         null;
       let created;
       try {
-        created = voiceDriverFactory({
+        created = await voiceDriverFactory({
           voiceDir: effectiveVoiceDir,
           runsDir: effectiveRunsDir,
           stateDir: effectiveStateDir,
@@ -809,6 +813,18 @@ export function createControllerDaemon({
           throw new Error("voice driver factory returned no handle");
         }
       } catch (err) {
+        if (err?.code === "realtime_spend_gate_refused") {
+          emitVoiceState("realtime_spend_gate_refused");
+          return {
+            status: 403,
+            body: {
+              ok: false,
+              reason: err.gateReason ?? "realtime_spend_gate_refused",
+              error: String(err?.message ?? "").slice(0, 300),
+              voice: voiceSnapshot(),
+            },
+          };
+        }
         const reason =
           typeof err?.code === "string" && err.code
             ? err.code
@@ -1036,6 +1052,184 @@ export function createControllerDaemon({
     checkConfirmMailbox({ recovery: true });
   }
 
+  function toCapsuleCommandResult(result, fallbackReason = "command_failed") {
+    const status =
+      result && typeof result.status === "number" ? result.status : null;
+    const body = isObject(result?.body) ? result.body : {};
+    const ok =
+      status !== null
+        ? status >= 200 &&
+          status < 300 &&
+          body.ok !== false &&
+          body.accepted !== false
+        : Boolean(result?.ok);
+    if (ok) return { ok: true };
+    const reason =
+      typeof body.reason === "string" && body.reason
+        ? body.reason
+        : typeof result?.reason === "string" && result.reason
+          ? result.reason
+          : fallbackReason;
+    const message =
+      typeof body.error === "string" && body.error.trim()
+        ? body.error.trim().slice(0, 140)
+        : typeof result?.error === "string" && result.error.trim()
+          ? result.error.trim().slice(0, 140)
+          : "";
+    return { ok: false, reason, ...(message ? { message } : {}) };
+  }
+
+  async function openDeskFromCapsule() {
+    const url = `http://127.0.0.1:${portValue}/`;
+    if (typeof openDeskImpl === "function") {
+      try {
+        const result = await Promise.resolve(openDeskImpl(url));
+        if (result && typeof result === "object" && result.ok === false) {
+          return {
+            ok: false,
+            reason:
+              typeof result.reason === "string"
+                ? result.reason
+                : "open_desk_failed",
+          };
+        }
+        return { ok: true };
+      } catch {
+        return { ok: false, reason: "open_desk_failed" };
+      }
+    }
+    if (process.platform !== "darwin") {
+      return { ok: false, reason: "unsupported_platform" };
+    }
+    try {
+      const child = spawn("open", [url], { stdio: "ignore", detached: true });
+      child.unref?.();
+      return { ok: true };
+    } catch {
+      return { ok: false, reason: "open_desk_failed" };
+    }
+  }
+
+  async function handleCapsuleCommand(cmd, meta = {}) {
+    try {
+      if (cmd === "toggle_voice") {
+        const running = voiceSnapshot().running === true;
+        const result = running ? await voiceStop() : await voiceStart();
+        try {
+          emitVoiceState(cmd);
+        } catch {
+          // Event emission never breaks a capsule command.
+        }
+        return toCapsuleCommandResult(result, "voice_toggle_failed");
+      }
+      if (cmd === "disconnect_voice") {
+        const result = await voiceStop();
+        try {
+          emitVoiceState(cmd);
+        } catch {
+          // Event emission never breaks a capsule command.
+        }
+        return toCapsuleCommandResult(result, "voice_stop_failed");
+      }
+      if (cmd === "allow" || cmd === "deny") {
+        const result = await answerConfirmRequest({
+          decision: cmd,
+          confirmId: meta?.confirmId ?? null,
+        });
+        return toCapsuleCommandResult(result, "confirm_failed");
+      }
+      if (cmd === "stop_action") {
+        const result = await submitGoal({
+          text: "",
+          mode: "stop",
+          source: "capsule",
+        });
+        return toCapsuleCommandResult(result, "no_active_run");
+      }
+      if (cmd === "resume") {
+        const result = await submitGoal({
+          text: "",
+          mode: "resume",
+          source: "capsule",
+        });
+        return toCapsuleCommandResult(result, "no_active_run");
+      }
+      if (cmd === "open_desk") return await openDeskFromCapsule();
+      return { ok: false, reason: "unknown_command" };
+    } catch (err) {
+      return {
+        ok: false,
+        reason: "command_failed",
+        message: String(err?.message ?? err).slice(0, 140),
+      };
+    }
+  }
+
+  async function startCapsuleBridgeIfEnabled() {
+    if (effectiveConfig.capsule?.enabled !== true || capsuleBridge !== null) {
+      return;
+    }
+    const capsuleConfig = effectiveConfig.capsule;
+    const factory =
+      typeof capsuleBridgeFactory === "function"
+        ? capsuleBridgeFactory
+        : startCapsuleBridge;
+    const getState = async () => ({ ...snapshot(), nowMs: clock() });
+    try {
+      capsuleBridge = await factory({
+        enabled: true,
+        pollMs: capsuleConfig.pollMs,
+        position: capsuleConfig.position,
+        theme: capsuleConfig.theme,
+        maxWidth: capsuleConfig.maxWidth,
+        bubbleTtlMs: capsuleConfig.bubbleTtlMs,
+        getState,
+        onCommand: handleCapsuleCommand,
+        logger: (kind, data) => log("capsule", { kind, data }),
+      });
+    } catch (err) {
+      capsuleBridge = null;
+      log("capsule", {
+        kind: "capsule_ready_failed",
+        error: String(err?.message ?? err).slice(0, 200),
+      });
+      return;
+    }
+    const ready = capsuleBridge?.ready;
+    if (ready && typeof ready.then === "function") {
+      Promise.resolve(ready).catch((err) => {
+        log("capsule", {
+          kind: "capsule_ready_failed",
+          error: String(err?.message ?? err).slice(0, 200),
+        });
+      });
+    }
+    if (typeof capsuleBridge?.pushSnapshot === "function") {
+      try {
+        await Promise.resolve(capsuleBridge.pushSnapshot(await getState()));
+      } catch {
+        // Initial push is best-effort; the poll loop will retry.
+      }
+    }
+  }
+
+  async function stopCapsuleBridgeSafe() {
+    const bridge = capsuleBridge;
+    capsuleBridge = null;
+    if (!bridge || typeof bridge.stop !== "function") return;
+    try {
+      await Promise.race([
+        Promise.resolve(bridge.stop()).catch(() => null),
+        new Promise((resolveTimeout) => {
+          const timer = setTimeout(resolveTimeout, 4000);
+          timer.unref?.();
+        }),
+      ]);
+    } catch {
+      // Capsule stop is best-effort on daemon shutdown.
+    }
+  }
+
   async function start() {
     if (started) {
       return { pid: process.pid, port: portValue, host: effectiveHost };
@@ -1116,8 +1310,10 @@ export function createControllerDaemon({
         );
         confirmTimer.unref?.();
       }
+      await startCapsuleBridgeIfEnabled();
       return { pid: process.pid, port: portValue, host: effectiveHost };
     } catch (err) {
+      await stopCapsuleBridgeSafe();
       if (server) {
         try {
           server.close();
@@ -1150,6 +1346,7 @@ export function createControllerDaemon({
       confirmTimer = null;
     }
     stopVoiceStateTimer();
+    await stopCapsuleBridgeSafe();
     const voiceToStop = voiceDriver;
     voiceDriver = null;
     if (voiceToStop && typeof voiceToStop.shutdown === "function") {

@@ -50,6 +50,8 @@ export function createRunSupervisor({
       startedAt: active.startedAt,
       status: typeof status.status === "string" ? status.status : "running",
       reason: status.reason ?? null,
+      pauseReason: status.pauseReason ?? null,
+      userTakeover: status.userTakeover === true,
       paused: status.paused === true,
       steps: Number.isInteger(status.steps) ? status.steps : 0,
       lastAction: status.lastAction ?? null,
@@ -109,6 +111,7 @@ export function createRunSupervisor({
       steps,
       lastAction: status.lastAction ?? null,
       question: result?.question ?? status.question ?? null,
+      answer: typeof result?.answer === "string" ? result.answer : null,
       auditPath,
     };
     active = null;

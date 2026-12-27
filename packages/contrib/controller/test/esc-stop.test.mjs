@@ -171,6 +171,7 @@ test("startEscStopMonitor resolves ready on the ready line and stops idempotentl
   const ready = await monitor.ready;
   assert.equal(ready.ok, true);
   assert.equal(ready.watching, true);
+  assert.equal(ready.accessibilityTrusted, false);
 
   monitor.stop();
   monitor.stop();

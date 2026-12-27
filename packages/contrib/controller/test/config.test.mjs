@@ -53,6 +53,30 @@ test("defaults carry the thresholds, caps, provider order and Cyrillic safety wo
     clientPath: null,
     idleDisconnectMs: 45000,
     speakerMinDurationSec: 0.8,
+    mode: "pipeline",
+    asr: { engine: "parakeet" },
+    tts: {
+      referenceId: "8ff3d6856bb34a839a0aba13485b3721",
+      model: "s3-pro",
+      dailyBudgetUsd: 0.25,
+      latency: "balanced",
+      speed: 1.0,
+    },
+    realtime: {
+      enabled: false,
+      requireKeySpendLimit: true,
+      maxSessionMinutes: 20,
+      dailyMaxSpendUsd: 2.0,
+      idleDisconnectMs: 45000,
+    },
+  });
+  assert.deepEqual(config.capsule, {
+    enabled: false,
+    pollMs: 800,
+    position: "top-center",
+    theme: "system",
+    maxWidth: 460,
+    bubbleTtlMs: 6000,
   });
   assert.equal(config.caps.maxElements, 120);
   assert.equal(config.caps.maxLabelChars, 200);
@@ -574,6 +598,22 @@ test("tools.runShell and voice blocks validate types, ranges and unknown keys", 
     clientPath: "/opt/local-voice.mjs",
     idleDisconnectMs: 0,
     speakerMinDurationSec: 1.5,
+    mode: "pipeline",
+    asr: { engine: "parakeet" },
+    tts: {
+      referenceId: "8ff3d6856bb34a839a0aba13485b3721",
+      model: "s3-pro",
+      dailyBudgetUsd: 0.25,
+      latency: "balanced",
+      speed: 1.0,
+    },
+    realtime: {
+      enabled: false,
+      requireKeySpendLimit: true,
+      maxSessionMinutes: 20,
+      dailyMaxSpendUsd: 2.0,
+      idleDisconnectMs: 45000,
+    },
   });
   assert.equal(
     validateConfig({ voice: { clientPath: null } }).config.voice.clientPath,
@@ -638,6 +678,143 @@ test("tools.runShell and voice blocks validate types, ranges and unknown keys", 
   assert.match(warnings, /voice\.mystery/);
   assert.equal("mystery" in warned.config.tools.runShell, false);
   assert.equal("mystery" in warned.config.voice, false);
+});
+
+test("voice mode, ASR, TTS, realtime and capsule blocks validate and merge partials", () => {
+  const accepted = validateConfig({
+    voice: {
+      mode: "realtime",
+      asr: { engine: "whisper" },
+      tts: {
+        model: "s2-pro",
+        dailyBudgetUsd: 1.5,
+        latency: "low",
+        speed: 1.25,
+      },
+      realtime: {
+        enabled: true,
+        requireKeySpendLimit: false,
+        maxSessionMinutes: 30,
+        dailyMaxSpendUsd: 3.5,
+        idleDisconnectMs: 60000,
+      },
+    },
+    capsule: {
+      enabled: true,
+      pollMs: 1000,
+      theme: "dark",
+      maxWidth: 520,
+      bubbleTtlMs: 8000,
+    },
+  });
+  assert.deepEqual(accepted.warnings, []);
+  assert.equal(accepted.config.voice.mode, "realtime");
+  assert.deepEqual(accepted.config.voice.asr, { engine: "whisper" });
+  assert.equal(accepted.config.voice.tts.model, "s2-pro");
+  assert.equal(accepted.config.voice.tts.dailyBudgetUsd, 1.5);
+  assert.equal(accepted.config.voice.tts.latency, "low");
+  assert.equal(accepted.config.voice.tts.speed, 1.25);
+  assert.equal(
+    accepted.config.voice.tts.referenceId,
+    "8ff3d6856bb34a839a0aba13485b3721",
+  );
+  assert.deepEqual(accepted.config.voice.realtime, {
+    enabled: true,
+    requireKeySpendLimit: false,
+    maxSessionMinutes: 30,
+    dailyMaxSpendUsd: 3.5,
+    idleDisconnectMs: 60000,
+  });
+  assert.deepEqual(accepted.config.capsule, {
+    enabled: true,
+    pollMs: 1000,
+    position: "top-center",
+    theme: "dark",
+    maxWidth: 520,
+    bubbleTtlMs: 8000,
+  });
+
+  const partial = validateConfig({
+    voice: { mode: "local", tts: { dailyBudgetUsd: 0.5 } },
+    capsule: { theme: "light" },
+  });
+  assert.equal(partial.config.voice.mode, "local");
+  assert.equal(partial.config.voice.tts.dailyBudgetUsd, 0.5);
+  assert.equal(partial.config.voice.tts.model, "s3-pro");
+  assert.equal(partial.config.voice.realtime.enabled, false);
+  assert.equal(partial.config.capsule.theme, "light");
+  assert.equal(partial.config.capsule.enabled, false);
+
+  for (const [input, pattern] of [
+    [{ voice: { mode: "turbo" } }, /voice\.mode/],
+    [{ voice: { asr: { engine: "deepspeech" } } }, /voice\.asr\.engine/],
+    [{ voice: { asr: "parakeet" } }, /voice\.asr/],
+    [{ voice: { tts: { referenceId: "" } } }, /voice\.tts\.referenceId/],
+    [{ voice: { tts: { model: "" } } }, /voice\.tts\.model/],
+    [{ voice: { tts: { dailyBudgetUsd: 101 } } }, /voice\.tts\.dailyBudgetUsd/],
+    [{ voice: { tts: { dailyBudgetUsd: -1 } } }, /voice\.tts\.dailyBudgetUsd/],
+    [{ voice: { tts: { latency: "fast" } } }, /voice\.tts\.latency/],
+    [{ voice: { tts: { speed: 0.25 } } }, /voice\.tts\.speed/],
+    [{ voice: { tts: { speed: 2.5 } } }, /voice\.tts\.speed/],
+    [{ voice: { realtime: { enabled: "yes" } } }, /voice\.realtime\.enabled/],
+    [
+      { voice: { realtime: { requireKeySpendLimit: 1 } } },
+      /voice\.realtime\.requireKeySpendLimit/,
+    ],
+    [
+      { voice: { realtime: { maxSessionMinutes: 0 } } },
+      /voice\.realtime\.maxSessionMinutes/,
+    ],
+    [
+      { voice: { realtime: { maxSessionMinutes: 121 } } },
+      /voice\.realtime\.maxSessionMinutes/,
+    ],
+    [
+      { voice: { realtime: { dailyMaxSpendUsd: 0.25 } } },
+      /voice\.realtime\.dailyMaxSpendUsd/,
+    ],
+    [
+      { voice: { realtime: { dailyMaxSpendUsd: 51 } } },
+      /voice\.realtime\.dailyMaxSpendUsd/,
+    ],
+    [
+      { voice: { realtime: { idleDisconnectMs: 9999 } } },
+      /voice\.realtime\.idleDisconnectMs/,
+    ],
+    [
+      { voice: { realtime: { idleDisconnectMs: 600001 } } },
+      /voice\.realtime\.idleDisconnectMs/,
+    ],
+    [{ capsule: { enabled: "on" } }, /capsule\.enabled/],
+    [{ capsule: { pollMs: 100 } }, /capsule\.pollMs/],
+    [{ capsule: { pollMs: 10001 } }, /capsule\.pollMs/],
+    [{ capsule: { position: "bottom" } }, /capsule\.position/],
+    [{ capsule: { theme: "neon" } }, /capsule\.theme/],
+    [{ capsule: { maxWidth: 239 } }, /capsule\.maxWidth/],
+    [{ capsule: { maxWidth: 901 } }, /capsule\.maxWidth/],
+    [{ capsule: { bubbleTtlMs: 999 } }, /capsule\.bubbleTtlMs/],
+    [{ capsule: { bubbleTtlMs: 60001 } }, /capsule\.bubbleTtlMs/],
+  ]) {
+    assert.throws(() => validateConfig(input), pattern, JSON.stringify(input));
+  }
+
+  const warned = validateConfig({
+    voice: {
+      asr: { mystery: 1 },
+      tts: { mystery: 1 },
+      realtime: { mystery: 1 },
+    },
+    capsule: { mystery: 1 },
+  });
+  const warnings = warned.warnings.join("\n");
+  assert.match(warnings, /voice\.asr\.mystery/);
+  assert.match(warnings, /voice\.tts\.mystery/);
+  assert.match(warnings, /voice\.realtime\.mystery/);
+  assert.match(warnings, /capsule\.mystery/);
+  assert.equal("mystery" in warned.config.voice.asr, false);
+  assert.equal("mystery" in warned.config.voice.tts, false);
+  assert.equal("mystery" in warned.config.voice.realtime, false);
+  assert.equal("mystery" in warned.config.capsule, false);
 });
 
 test("compiled safety patterns match English and Cyrillic destructive words", () => {

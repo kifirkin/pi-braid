@@ -237,7 +237,7 @@ function deterministicDecider(input) {
   });
 }
 
-function startDriver(
+async function startDriver(
   t,
   {
     chatAnswer = null,
@@ -255,7 +255,7 @@ function startDriver(
   const logs = [];
   const clock = makeClock();
   const runner = sessionRunner ?? makeFakeSessionFactory();
-  const driver = createVoiceDriver({
+  const driver = await createVoiceDriver({
     voiceDir,
     stateDir,
     runsDir,
@@ -611,7 +611,7 @@ test("classifier: active session context does not turn a question into a goal", 
 
 test("driver: a chat question while idle calls chatAnswer, never a desktop session, and tracks history", async (t) => {
   const calls = [];
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     chatAnswer: async (args) => {
       calls.push(args);
       return { ok: true, text: `Ответ ${calls.length}.` };
@@ -646,7 +646,7 @@ test("driver: a chat question while idle calls chatAnswer, never a desktop sessi
 
 test("driver: a question while an active session runs answers via chatAnswer with goalStatus and never steers", async (t) => {
   const calls = [];
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     chatAnswer: async (args) => {
       calls.push(args);
       return { ok: true, text: "Идёт сессия open Calculator." };
@@ -674,7 +674,7 @@ test("driver: a question while an active session runs answers via chatAnswer wit
 
 test("driver: a clock question answers locally without calling the model and enters history", async (t) => {
   const calls = [];
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     chatAnswer: async (args) => {
       calls.push(args);
       return { ok: true, text: "ok" };
@@ -697,7 +697,7 @@ test("driver: a clock question answers locally without calling the model and ent
 
 test("driver: chatAnswer failure or throw replies an honest fallback and logs ok false", async (t) => {
   let mode = "fail";
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     chatAnswer: async () => {
       if (mode === "throw") throw new Error("boom");
       return {
@@ -729,7 +729,7 @@ test("driver: chatAnswer failure or throw replies an honest fallback and logs ok
 
 test("driver: the Dustbox directive replaces a bogus active session with an honest start ack", async (t) => {
   const chatCalls = [];
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     chatAnswer: async (args) => {
       chatCalls.push(args);
       return { ok: true, text: "chat" };
@@ -757,7 +757,7 @@ test("driver: the Dustbox directive replaces a bogus active session with an hone
 });
 
 test("driver: short steering directives steer with honest acks and unrelated directives replace", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   h.child.emitAsk({ id: "s1", request: "play Dune 2" });
   await waitFor(() => h.child.answerFor("s1") !== null, "start reply");
   const first = h.sessionRunner.sessions[0];
@@ -782,7 +782,7 @@ test("driver: short steering directives steer with honest acks and unrelated dir
 });
 
 test("driver: a finished loop falls back to a fresh goal without a double reply", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   h.child.emitAsk({ id: "s1", request: "open Calculator" });
   await waitFor(() => h.child.answerFor("s1") !== null, "start reply");
   const first = h.sessionRunner.sessions[0];
@@ -798,7 +798,7 @@ test("driver: a finished loop falls back to a fresh goal without a double reply"
 
 test("driver: pending confirmation blocks new goal directives, allows chat and confirm", async (t) => {
   const chatCalls = [];
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     chatAnswer: async (args) => {
       chatCalls.push(args);
       return { ok: true, text: "Отвечаю на вопрос." };
@@ -856,7 +856,7 @@ test("driver: pending confirmation blocks new goal directives, allows chat and c
 });
 
 test("driver: Russian start ack and Russian settled speech follow the caller's language", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   h.child.emitAsk({ id: "s1", request: "открой блокнот" });
   await waitFor(() => h.child.answerFor("s1") !== null, "ru start reply");
   assert.equal(h.child.answerFor("s1"), "Хорошо, делаю.");
@@ -1079,7 +1079,7 @@ test("classifier: spoken task imperatives are computer goals while small talk st
 
 test("driver: fabricated Starting and Запускаю chat replies become honest fallbacks", async (t) => {
   const calls = [];
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     chatAnswer: async (args) => {
       calls.push(args);
       if (args.text.includes("\u043a\u0430\u043a")) {
@@ -1121,7 +1121,7 @@ test("driver: fabricated Starting and Запускаю chat replies become hones
 
 test("driver: chat goalStatus carries lastRun after a settled session", async (t) => {
   const calls = [];
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     chatAnswer: async (args) => {
       calls.push(args);
       return { ok: true, text: "The last run stopped with decide_error." };

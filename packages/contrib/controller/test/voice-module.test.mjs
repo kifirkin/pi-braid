@@ -342,7 +342,7 @@ function deterministicDecider(input) {
   });
 }
 
-function startDriver(t, overrides = {}) {
+async function startDriver(t, overrides = {}) {
   const dir = tempDir(t, "jev-voice-driver-");
   const voiceDir = join(dir, "voice");
   const stateDir = join(dir, "state");
@@ -352,7 +352,7 @@ function startDriver(t, overrides = {}) {
   const logs = [];
   const clock = overrides.clock ?? makeClock();
   const sessionRunner = overrides.sessionRunner ?? makeFakeSessionFactory();
-  const driver = createVoiceDriver({
+  const driver = await createVoiceDriver({
     voiceDir,
     stateDir,
     runsDir,
@@ -1201,7 +1201,7 @@ test("confirmation and status speech helpers describe actions and TTLs", () => {
 // ── Driver over a fake voice child ──────────────────────────────────────────
 
 test("driver: stop aborts the active session, replies stopped and clears the status feed", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   h.child.emitAsk({ id: "a1", request: "play Dune 2" });
   await waitFor(() => h.child.answerFor("a1") !== null, "start reply");
   assert.equal(h.child.answerFor("a1"), "On it, starting now.");
@@ -1240,7 +1240,7 @@ test("driver: stop aborts the active session, replies stopped and clears the sta
 });
 
 test("driver: stop with --no-keep releases the session target", async (t) => {
-  const h = startDriver(t, { driver: { keep: false } });
+  const h = await startDriver(t, { driver: { keep: false } });
   h.child.emitAsk({ id: "a1", request: "play Doom" });
   await waitFor(() => h.child.answerFor("a1") !== null, "start reply");
   const session = h.sessionRunner.sessions[0];
@@ -1251,7 +1251,7 @@ test("driver: stop with --no-keep releases the session target", async (t) => {
 });
 
 test("driver: pause, resume, status and help over EN and RU asks", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   h.child.emitAsk({ id: "h1", request: "что умеешь?" });
   await waitFor(() => h.child.answerFor("h1") !== null, "help reply");
   assert.equal(h.child.answerFor("h1"), HELP_TEXT);
@@ -1284,7 +1284,7 @@ test("driver: pause, resume, status and help over EN and RU asks", async (t) => 
 });
 
 test("driver: free speech steers the active session with a language-matched ack", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   h.child.emitAsk({ id: "a1", request: "play Dune 2" });
   await waitFor(() => h.child.answerFor("a1") !== null, "start reply");
   const session = h.sessionRunner.sessions[0];
@@ -1301,7 +1301,7 @@ test("driver: free speech steers the active session with a language-matched ack"
 });
 
 test("driver: free speech with no session starts one with the spoken goal verbatim", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   h.child.emitAsk({ id: "s1", request: "open Calculator" });
   await waitFor(() => h.child.answerFor("s1") !== null, "start reply");
   assert.equal(h.child.answerFor("s1"), "On it, starting now.");
@@ -1332,7 +1332,7 @@ test("driver: free speech with no session starts one with the spoken goal verbat
 
 test("driver: replacing the goal stops the old session cleanly, awaits settle and starts the new one", async (t) => {
   const runner = makeFakeSessionFactory({ autoSettle: false });
-  const h = startDriver(t, { sessionRunner: runner });
+  const h = await startDriver(t, { sessionRunner: runner });
   h.child.emitAsk({ id: "a1", request: "play Dune 2" });
   await waitFor(() => h.child.answerFor("a1") !== null, "first start");
   const first = runner.sessions[0];
@@ -1365,7 +1365,7 @@ test("driver: replacing the goal stops the old session cleanly, awaits settle an
 });
 
 test("driver: explicit new goal and RU new goal replace the active session", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   h.child.emitAsk({ id: "a1", request: "play Dune 2" });
   await waitFor(() => h.child.answerFor("a1") !== null, "start reply");
   h.clock.advance(9000);
@@ -1384,7 +1384,7 @@ test("driver: explicit new goal and RU new goal replace the active session", asy
 
 test("driver: stop stays responsive while a change-game transition waits on settle", async (t) => {
   const runner = makeFakeSessionFactory({ autoSettle: false });
-  const h = startDriver(t, { sessionRunner: runner });
+  const h = await startDriver(t, { sessionRunner: runner });
   h.child.emitAsk({ id: "a1", request: "play Dune 2" });
   await waitFor(() => h.child.answerFor("a1") !== null, "first start");
   const first = runner.sessions[0];
@@ -1400,7 +1400,7 @@ test("driver: stop stays responsive while a change-game transition waits on sett
 });
 
 test("driver: confirmation questions are spoken once and yes/no answers write the mailbox", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   h.child.emitAsk({ id: "s1", request: "open Calculator" });
   await waitFor(() => h.child.answerFor("s1") !== null, "start reply");
   const confirmId = "confirm-0123456789abcdef";
@@ -1473,7 +1473,7 @@ test("driver: confirmation questions are spoken once and yes/no answers write th
 });
 
 test("driver: a yes or no with no pending confirmation answers without writing files", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   h.child.emitAsk({ id: "y0", request: "yes" });
   await waitFor(() => h.child.answerFor("y0") !== null, "no pending reply");
   assert.equal(h.child.answerFor("y0"), "There is no pending confirmation.");
@@ -1481,7 +1481,7 @@ test("driver: a yes or no with no pending confirmation answers without writing f
 });
 
 test("driver: an expired confirmation is spoken once and a late yes is refused", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   const confirmId = "confirm-aaaaaaaaaaaaaaaa";
   const now = h.clock.peek();
   writePending(h.stateDir, {
@@ -1513,7 +1513,7 @@ test("driver: an expired confirmation is spoken once and a late yes is refused",
 });
 
 test("driver: an answer written elsewhere (CLI or Desk) clears the pending status", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   const confirmId = "confirm-bbbbbbbbbbbbbbbb";
   const now = h.clock.peek();
   writePending(h.stateDir, {
@@ -1541,7 +1541,7 @@ test("driver: an answer written elsewhere (CLI or Desk) clears the pending statu
 });
 
 test("driver: natural session finish speaks a summary via say and clears the session", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   h.child.emitAsk({ id: "a1", request: "open Calculator" });
   await waitFor(() => h.child.answerFor("a1") !== null, "start reply");
   const session = h.sessionRunner.sessions[0];
@@ -1563,7 +1563,7 @@ test("driver: natural session finish speaks a summary via say and clears the ses
 });
 
 test("driver: a long controller step does not block reading the next ask", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   h.child.emitAsk({ id: "a1", request: "open Calculator" });
   h.child.emitAsk({ id: "a2", request: "status" });
   await waitFor(() => h.child.answerFor("a2") !== null, "status answered fast");
@@ -1573,7 +1573,7 @@ test("driver: a long controller step does not block reading the next ask", async
 });
 
 test("driver: child exit shuts down the session and writes a not-running status", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   h.child.emitAsk({ id: "a1", request: "open Calculator" });
   await waitFor(() => h.child.answerFor("a1") !== null, "start reply");
   const session = h.sessionRunner.sessions[0];
@@ -1591,7 +1591,7 @@ test("driver: child exit shuts down the session and writes a not-running status"
 });
 
 test("driver: shutdown sends stop to the child, closes the session and clears the feed", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   h.child.emitAsk({ id: "a1", request: "open Calculator" });
   await waitFor(() => h.child.answerFor("a1") !== null, "start reply");
   const session = h.sessionRunner.sessions[0];
@@ -1612,7 +1612,7 @@ test("driver: shutdown sends stop to the child, closes the session and clears th
 });
 
 test("driver: voice-status.json stays fresh, clipped and key-free across ask, reply and session", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   const initial = h.readStatus();
   assert.equal(initial.running, true);
   assert.equal(initial.listening, false);
@@ -1742,7 +1742,7 @@ test("driver guidance reaches a real loop decision and lands in the run audit", 
     });
     return session;
   };
-  const driver = createVoiceDriver({
+  const driver = await createVoiceDriver({
     voiceDir,
     stateDir,
     runsDir,
@@ -1835,6 +1835,7 @@ test("runVoiceDriver refuses a missing key without spawning a child", async (t) 
     voiceDir: join(dir, "voice"),
     stateDir: join(dir, "state"),
     runsDir: join(dir, "runs"),
+    voiceClientPath: join(MODULE_DIR, "..", "voice", "fish-realtime-voice.mjs"),
     childFactory: () => {
       spawned = true;
       return new FakeVoiceChild();
@@ -1850,7 +1851,22 @@ test("runVoiceDriver refuses a missing key without spawning a child", async (t) 
 
 test("requiresFishKey asks for the key only on the Fish client path", () => {
   const fish = join(MODULE_DIR, "..", "voice", "fish-realtime-voice.mjs");
-  assert.equal(defaultVoiceClientPath({ env: {} }), fish);
+  const local = join(MODULE_DIR, "..", "voice", "local-voice-client.mjs");
+  assert.equal(defaultVoiceClientPath({ env: {} }), local);
+  assert.equal(
+    defaultVoiceClientPath({
+      env: {},
+      config: { voice: { mode: "realtime" } },
+    }),
+    fish,
+  );
+  assert.equal(
+    defaultVoiceClientPath({
+      env: {},
+      config: { voice: { mode: "local" } },
+    }),
+    local,
+  );
   assert.equal(requiresFishKey(fish), true);
   assert.equal(
     requiresFishKey(
@@ -1935,16 +1951,26 @@ test("createVoiceDriver refuses the default Fish client without a key and accept
     logFile: join(dir, "driver.log"),
     childStopTimeoutMs: 50,
   };
-  assert.throws(
-    () => createVoiceDriver({ ...base, env: minimalEnv(dir) }),
+  await assert.rejects(
+    createVoiceDriver({
+      ...base,
+      env: minimalEnv(dir),
+      voiceClientPath: join(
+        MODULE_DIR,
+        "..",
+        "voice",
+        "fish-realtime-voice.mjs",
+      ),
+    }),
     (err) => err?.code === "missing_fish_api_key",
   );
   const child = new FakeVoiceChild();
-  const driver = createVoiceDriver({
+  const driver = await createVoiceDriver({
     ...base,
     env: minimalEnv(dir, {
       FISH_VOICE_CLIENT: join(dir, "local-voice-client.mjs"),
     }),
+    voiceClientPath: join(dir, "local-voice-client.mjs"),
     childFactory: () => child,
     pollMs: 5,
   });
@@ -2004,7 +2030,14 @@ test("runVoice CLI live path starts a local client without a key and still refus
       "--json",
     ],
     {
-      env: minimalEnv(dir),
+      env: minimalEnv(dir, {
+        FISH_VOICE_CLIENT: join(
+          MODULE_DIR,
+          "..",
+          "voice",
+          "fish-realtime-voice.mjs",
+        ),
+      }),
       zshenvText: "",
       log: () => {},
       childFactory: () => {
@@ -2021,7 +2054,14 @@ test("runVoiceDriver spawns the injected child factory with the voice environmen
   const child = new FakeVoiceChild();
   let seen = null;
   const result = await runVoiceDriver({
-    env: minimalEnv(dir),
+    env: minimalEnv(dir, {
+      FISH_VOICE_CLIENT: join(
+        MODULE_DIR,
+        "..",
+        "voice",
+        "fish-realtime-voice.mjs",
+      ),
+    }),
     zshenvText: "export FISH_API_KEY='fish-zsh-value'\n",
     voiceDir: join(dir, "voice"),
     stateDir: join(dir, "state"),
@@ -2044,7 +2084,7 @@ test("runVoiceDriver spawns the injected child factory with the voice environmen
 });
 
 test("driver IPC logs land in the voice directory by default", async (t) => {
-  const h = startDriver(t, { driver: { logFile: null } });
+  const h = await startDriver(t, { driver: { logFile: null } });
   h.child.emitAsk({ id: "a1", request: "help" });
   await waitFor(() => h.child.answerFor("a1") !== null, "help reply");
   await h.shutdown?.();
@@ -2094,7 +2134,8 @@ test("runVoice --dry-run prints the plan, never the key, and spawns nothing", as
   assert.equal(printed.enable, false);
   assert.equal(printed.maxSteps, 7);
   assert.equal(printed.voiceClientExists, true);
-  assert.match(printed.voiceClient, /fish-realtime-voice\.mjs$/);
+  assert.match(printed.voiceClient, /local-voice-client\.mjs$/);
+  assert.equal(printed.keyRequired, false);
   assert.equal(JSON.stringify(printed).includes("fish-cli-secret"), false);
   assert.deepEqual(printed.ipc, { in: ["ask"], out: ["answer", "say"] });
 });
@@ -2140,7 +2181,14 @@ test("runVoice live path refuses live_disabled and a missing key before any chil
       join(dir, "r"),
     ],
     {
-      env: minimalEnv(dir),
+      env: minimalEnv(dir, {
+        FISH_VOICE_CLIENT: join(
+          MODULE_DIR,
+          "..",
+          "voice",
+          "fish-realtime-voice.mjs",
+        ),
+      }),
       zshenvText: "",
       log: (line) => logs.push(String(line)),
       childFactory: () => {
@@ -2322,7 +2370,7 @@ test("tamper controls: dropping the steer call or the mailbox write reddens the 
     const dir = tempDir(t, "jev-voice-tamper-base-");
     const child = new FakeVoiceChild();
     const runner = makeFakeSessionFactory();
-    const driver = baseline.createVoiceDriver({
+    const driver = await baseline.createVoiceDriver({
       voiceDir: join(dir, "voice"),
       stateDir: join(dir, "state"),
       runsDir: join(dir, "runs"),
@@ -2375,7 +2423,7 @@ test("tamper controls: dropping the steer call or the mailbox write reddens the 
     const dir = tempDir(t, "jev-voice-tamper-nosteer-");
     const child = new FakeVoiceChild();
     const runner = makeFakeSessionFactory();
-    const driver = noSteer.createVoiceDriver({
+    const driver = await noSteer.createVoiceDriver({
       voiceDir: join(dir, "voice"),
       stateDir: join(dir, "state"),
       runsDir: join(dir, "runs"),
@@ -2420,7 +2468,7 @@ test("tamper controls: dropping the steer call or the mailbox write reddens the 
     const dir = tempDir(t, "jev-voice-tamper-nowrite-");
     const child = new FakeVoiceChild();
     const runner = makeFakeSessionFactory();
-    const driver = noWrite.createVoiceDriver({
+    const driver = await noWrite.createVoiceDriver({
       voiceDir: join(dir, "voice"),
       stateDir: join(dir, "state"),
       runsDir: join(dir, "runs"),
@@ -2452,7 +2500,7 @@ test("tamper controls: dropping the steer call or the mailbox write reddens the 
 });
 
 test("driver: tick heartbeat keeps voice-status.json updatedAt fresh while idle", async (t) => {
-  const h = startDriver(t, { driver: { statusHeartbeatMs: 20 } });
+  const h = await startDriver(t, { driver: { statusHeartbeatMs: 20 } });
   const before = h.readStatus().updatedAt;
   await new Promise((resolve) => setTimeout(resolve, 120));
   const after = h.readStatus().updatedAt;
@@ -2466,7 +2514,7 @@ test("driver: drains child stderr lines without blocking the child pipe", async 
   const { PassThrough } = await import("node:stream");
   const child = new FakeVoiceChild();
   child.stderr = new PassThrough();
-  const h = startDriver(t, { child });
+  const h = await startDriver(t, { child });
   for (let i = 0; i < 200; i++) {
     child.stderr.write(`line ${i} ${"x".repeat(400)}\n`);
   }
@@ -2484,7 +2532,7 @@ test("driver: drains child stderr lines without blocking the child pipe", async 
 });
 
 test("driver: listening starts false, follows child listening IPC and expires when liveness goes stale", async (t) => {
-  const h = startDriver(t, {
+  const h = await startDriver(t, {
     driver: { childListeningStaleMs: 180, pollMs: 20 },
   });
   assert.equal(h.readStatus().listening, false);
@@ -2526,7 +2574,7 @@ test("driver: listening starts false, follows child listening IPC and expires wh
 });
 
 test("driver: fatal IPC marks not listening, surfaces error on Desk lastReply and keeps it on exit", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   h.child.emitRaw(
     `${JSON.stringify({ type: "listening", listening: true, connection: "open" })}\n`,
   );
@@ -2560,7 +2608,7 @@ test("driver: fatal IPC marks not listening, surfaces error on Desk lastReply an
 test("driver: child env defaults FISH_VOICE_IDLE_DISCONNECT_MS to 45000 and respects override", async (t) => {
   const child1 = new FakeVoiceChild();
   let seenEnv1 = null;
-  startDriver(t, {
+  await startDriver(t, {
     child: child1,
     driver: {
       childFactory: (opts) => {
@@ -2581,7 +2629,7 @@ test("driver: child env defaults FISH_VOICE_IDLE_DISCONNECT_MS to 45000 and resp
   const child2 = new FakeVoiceChild();
   let seenEnv2 = null;
   const root2 = tempDir(t, "jev-voice-env2-");
-  startDriver(t, {
+  await startDriver(t, {
     child: child2,
     driver: {
       env: minimalEnv(root2, {
@@ -2606,7 +2654,7 @@ test("driver: child env defaults FISH_VOICE_IDLE_DISCONNECT_MS to 45000 and resp
 });
 
 test("driver: guard IPC surfaces credit pause on Desk lastReply once per transition and keeps the status shape", async (t) => {
-  const h = startDriver(t);
+  const h = await startDriver(t);
   h.child.emitRaw(
     `${JSON.stringify({ type: "listening", listening: true, connection: "idle", reason: "credit_floor" })}\n`,
   );

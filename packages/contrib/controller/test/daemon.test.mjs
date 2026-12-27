@@ -951,6 +951,44 @@ test("voice start reports safe preflight errors and voice sessions use the share
   assert.equal(runner.starts.length, 1);
 });
 
+test("voice start surfaces a realtime spend gate refusal as 403 without a driver", async (t) => {
+  const root = tempDir(t);
+  const stateDir = join(root, "state");
+  const env = baseEnv(root);
+  const daemon = createControllerDaemon({
+    config: testConfig(stateDir),
+    env,
+    stateDir,
+    sessionRunner: makeFakeRunner(),
+    confirmWatcher: false,
+    voiceOwnerCheck: () => ({ busy: false, pids: [] }),
+    voiceDriverFactory: () => {
+      const err = new Error(
+        "Fish API key has no spend cap (spend_limit_usd is null).",
+      );
+      err.code = "realtime_spend_gate_refused";
+      err.gateReason = "spend_cap_unset";
+      throw err;
+    },
+  });
+  await daemon.start();
+  t.after(async () => {
+    await daemon.stop();
+  });
+
+  const refused = await daemon.voiceStart({});
+  assert.equal(refused.status, 403);
+  assert.equal(refused.body.ok, false);
+  assert.equal(refused.body.reason, "spend_cap_unset");
+  assert.match(refused.body.error, /spend_limit_usd is null/);
+  assert.equal(refused.body.voice.managedByDaemon, false);
+  assert.equal(daemon.snapshot().voice.running, false);
+  const event = [...daemon.events.ring]
+    .reverse()
+    .find((entry) => entry.type === "voice.state");
+  assert.equal(event.payload.reason, "realtime_spend_gate_refused");
+});
+
 test("voice.state repeats while a driver is active and daemon stop shuts voice down", async (t) => {
   const root = tempDir(t);
   const stateDir = join(root, "state");

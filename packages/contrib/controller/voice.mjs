@@ -56,6 +56,10 @@ import {
   withEscStopMonitor,
 } from "./live-safety.mjs";
 import { createPersistentOcrRunner } from "./perception/ocr-helper.mjs";
+import {
+  checkRealtimeSpendingGate,
+  realtimeGateApplies,
+} from "./realtime-spend-gate.mjs";
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -131,14 +135,41 @@ export function resolveVoiceRunsDir({
   return join(state, "runs");
 }
 
-/** Default voice client script: FISH_VOICE_CLIENT or the sibling voice module. */
-export function defaultVoiceClientPath({ env = process.env } = {}) {
+/** Default voice client script: FISH_VOICE_CLIENT, else the client for the
+ *  configured voice mode. Pipeline and local modes use the local audio child
+ *  (Parakeet ASR with Fish HTTP TTS or local TTS); realtime mode uses the Fish
+ *  Realtime WebSocket child. */
+export function defaultVoiceClientPath({
+  env = process.env,
+  config = null,
+} = {}) {
   const fromEnv = String(env?.FISH_VOICE_CLIENT ?? "").trim();
   if (fromEnv) return resolve(fromEnv);
-  return resolve(MODULE_DIR, "..", "voice", "fish-realtime-voice.mjs");
+  const mode = config?.voice?.mode ?? "pipeline";
+  if (mode === "realtime") {
+    return resolve(MODULE_DIR, "..", "voice", "fish-realtime-voice.mjs");
+  }
+  return resolve(MODULE_DIR, "..", "voice", "local-voice-client.mjs");
 }
 
 export const FISH_VOICE_CLIENT_NAME = "fish-realtime-voice.mjs";
+
+/** Resolve the voice client path in priority order: explicit argument, then
+ *  config.voice.clientPath, then the mode default. */
+function resolveVoiceClientPath({
+  voiceClientPath = null,
+  config = null,
+  env = process.env,
+} = {}) {
+  if (typeof voiceClientPath === "string" && voiceClientPath.trim()) {
+    return resolve(voiceClientPath);
+  }
+  const fromConfig = config?.voice?.clientPath;
+  if (typeof fromConfig === "string" && fromConfig.trim()) {
+    return resolve(fromConfig);
+  }
+  return defaultVoiceClientPath({ env, config });
+}
 
 /**
  * Whether a resolved client path is the Fish Realtime child, the one client
@@ -1162,9 +1193,21 @@ export function createLiveSession({
           typeof escMonitorFactory === "function" ? escMonitorFactory : null,
         log: (entry) => {
           try {
+            if (entry?.reason === "accessibility_not_trusted") return;
             log(entry?.type ?? "esc_monitor_unavailable", {
               error: String(entry?.error?.message ?? entry?.error ?? ""),
             });
+          } catch {
+            /* log consumer errors never stop a session */
+          }
+        },
+        onWarning: (entry) => {
+          try {
+            if (entry?.reason === "accessibility_not_trusted") {
+              log("esc_monitor_unavailable", {
+                reason: "accessibility_not_trusted",
+              });
+            }
           } catch {
             /* log consumer errors never stop a session */
           }
@@ -1347,7 +1390,7 @@ function withTimeout(promise, ms) {
  * when the child exits or the driver stops), `shutdown`, `tick`, `handleLine`,
  * `status`, `child` and `send`.
  */
-export function createVoiceDriver({
+export async function createVoiceDriver({
   voiceDir,
   runsDir,
   stateDir,
@@ -1356,6 +1399,8 @@ export function createVoiceDriver({
   log = () => {},
   childFactory = defaultSpawnVoiceChild,
   voiceClientPath = null,
+  enforceRealtimeGate = null,
+  realtimeFetchImpl = null,
   sessionRunner = null,
   sessionDeps = null,
   chatAnswer = null,
@@ -1391,7 +1436,11 @@ export function createVoiceDriver({
     throw new Error("voice driver: runsDir is required");
   }
   const cfg = config ?? loadConfig({ env }).config;
-  const clientPath = voiceClientPath || defaultVoiceClientPath({ env });
+  const clientPath = resolveVoiceClientPath({
+    voiceClientPath,
+    config: cfg,
+    env,
+  });
   const keyRequired = requiresFishKey(clientPath);
   const resolvedKey =
     typeof fishKey === "string" && fishKey.trim()
@@ -1403,6 +1452,26 @@ export function createVoiceDriver({
     );
     err.code = "missing_fish_api_key";
     throw err;
+  }
+  const gateEnforced =
+    enforceRealtimeGate === true || enforceRealtimeGate === false
+      ? enforceRealtimeGate
+      : childFactory === defaultSpawnVoiceChild;
+  if (realtimeGateApplies(clientPath) && gateEnforced) {
+    const gate = await checkRealtimeSpendingGate({
+      config: cfg,
+      fishKey: resolvedKey.key,
+      fetchImpl:
+        typeof realtimeFetchImpl === "function"
+          ? realtimeFetchImpl
+          : globalThis.fetch,
+    });
+    if (!gate.ok) {
+      const err = new Error(gate.message);
+      err.code = "realtime_spend_gate_refused";
+      err.gateReason = gate.reason;
+      throw err;
+    }
   }
   const effectiveLogFile =
     logFile === null ? join(voiceDir, VOICE_DRIVER_LOG) : logFile;
@@ -1431,11 +1500,23 @@ export function createVoiceDriver({
             ...(sessionDeps ?? {}),
           });
 
+  const clientName = basename(clientPath);
+  const isLocalChild = clientName === "local-voice-client.mjs";
+  const isRealtimeChild = clientName === "fish-realtime-voice.mjs";
+  const voiceMode = cfg?.voice?.mode ?? "pipeline";
+  const realtimeConfig = cfg?.voice?.realtime ?? {};
+  const realtimeOn = isRealtimeChild && voiceMode === "realtime";
+  const envOverride = (name, fallback) =>
+    env[name] !== undefined && String(env[name]).trim() !== ""
+      ? String(env[name])
+      : String(fallback);
   const idleEnv = env.FISH_VOICE_IDLE_DISCONNECT_MS;
   const idleValue =
     idleEnv !== undefined && String(idleEnv).trim() !== ""
       ? Number(idleEnv)
-      : VOICE_IDLE_DISCONNECT_DEFAULT_MS;
+      : realtimeOn && Number.isFinite(Number(realtimeConfig.idleDisconnectMs))
+        ? Number(realtimeConfig.idleDisconnectMs)
+        : VOICE_IDLE_DISCONNECT_DEFAULT_MS;
   const childEnv = {
     ...env,
     FISH_VOICE_DIR: voiceDir,
@@ -1453,16 +1534,59 @@ export function createVoiceDriver({
   };
   // Controller mode never cuts an open answer off at a 180 s session cap; the
   // credit floor and daily spend guards stay on. An explicit user value wins.
+  // Opt-in realtime mode instead bounds each session by voice.realtime.
   const creditGuardDefaults = {
     FISH_VOICE_CREDIT_GUARD: "on",
     FISH_VOICE_MIN_CREDIT_USD: "0.50",
-    FISH_VOICE_MAX_SESSION_SEC: "0",
-    FISH_VOICE_DAILY_MAX_SPEND_USD: "1.00",
+    FISH_VOICE_MAX_SESSION_SEC: realtimeOn
+      ? String(
+          Math.round((Number(realtimeConfig.maxSessionMinutes) || 20) * 60),
+        )
+      : "0",
+    FISH_VOICE_DAILY_MAX_SPEND_USD: realtimeOn
+      ? String(realtimeConfig.dailyMaxSpendUsd ?? 2)
+      : "1.00",
   };
   for (const [name, fallback] of Object.entries(creditGuardDefaults)) {
     if (env[name] === undefined || String(env[name]).trim() === "") {
       childEnv[name] = fallback;
     }
+  }
+  if (isLocalChild) {
+    const tts = cfg?.voice?.tts ?? {};
+    const asr = cfg?.voice?.asr ?? {};
+    childEnv.LOCAL_VOICE_MODE = envOverride(
+      "LOCAL_VOICE_MODE",
+      voiceMode === "local" ? "local" : "pipeline",
+    );
+    childEnv.LOCAL_VOICE_TTS_PROVIDER = envOverride(
+      "LOCAL_VOICE_TTS_PROVIDER",
+      voiceMode === "local" ? "local" : "fish-http",
+    );
+    childEnv.LOCAL_VOICE_ASR_ENGINE = envOverride(
+      "LOCAL_VOICE_ASR_ENGINE",
+      asr.engine ?? "parakeet",
+    );
+    childEnv.LOCAL_VOICE_FISH_TTS_REF = envOverride(
+      "LOCAL_VOICE_FISH_TTS_REF",
+      tts.referenceId ?? "8ff3d6856bb34a839a0aba13485b3721",
+    );
+    childEnv.LOCAL_VOICE_FISH_TTS_MODEL = envOverride(
+      "LOCAL_VOICE_FISH_TTS_MODEL",
+      tts.model ?? "s3-pro",
+    );
+    childEnv.LOCAL_VOICE_FISH_TTS_LATENCY = envOverride(
+      "LOCAL_VOICE_FISH_TTS_LATENCY",
+      tts.latency ?? "balanced",
+    );
+    childEnv.LOCAL_VOICE_FISH_TTS_SPEED = envOverride(
+      "LOCAL_VOICE_FISH_TTS_SPEED",
+      String(tts.speed ?? 1.0),
+    );
+    childEnv.LOCAL_VOICE_TTS_DAILY_BUDGET_USD = envOverride(
+      "LOCAL_VOICE_TTS_DAILY_BUDGET_USD",
+      String(tts.dailyBudgetUsd ?? 0.25),
+    );
   }
   if (!childEnv.FISH_API_KEY && resolvedKey.key) {
     childEnv.FISH_API_KEY = resolvedKey.key;
@@ -2834,7 +2958,11 @@ export function prepareVoice({
     config: cfg,
     stateDir: resolvedStateDir,
   });
-  const resolvedClientPath = voiceClientPath || defaultVoiceClientPath({ env });
+  const resolvedClientPath = resolveVoiceClientPath({
+    voiceClientPath,
+    config: cfg,
+    env,
+  });
   const keyResult = resolveFishKey({ env, zshenvText, home });
   const plan = buildVoicePlan({
     voiceDir: resolvedVoiceDir,
@@ -2880,6 +3008,8 @@ export async function runVoiceDriver({
   now = Date.now,
   pollMs = DEFAULT_POLL_MS,
   childFactory = defaultSpawnVoiceChild,
+  enforceRealtimeGate = null,
+  realtimeFetchImpl = null,
   sessionRunner = null,
   sessionDeps = null,
   chatAnswer = null,
@@ -2927,7 +3057,7 @@ export async function runVoiceDriver({
   }
   let driver;
   try {
-    driver = createVoiceDriver({
+    driver = await createVoiceDriver({
       voiceDir: prepared.voiceDir,
       stateDir: prepared.stateDir,
       runsDir: prepared.runsDir,
@@ -2936,6 +3066,8 @@ export async function runVoiceDriver({
       log,
       childFactory,
       voiceClientPath: prepared.voiceClientPath,
+      enforceRealtimeGate,
+      realtimeFetchImpl,
       sessionRunner,
       sessionDeps,
       chatAnswer,
@@ -2965,7 +3097,9 @@ export async function runVoiceDriver({
       reason:
         err?.code === "missing_fish_api_key"
           ? "missing_fish_api_key"
-          : "voice_start_failed",
+          : err?.code === "realtime_spend_gate_refused"
+            ? (err?.gateReason ?? "realtime_spend_gate_refused")
+            : "voice_start_failed",
       error: String(err?.message ?? err),
       plan: prepared.plan,
     };

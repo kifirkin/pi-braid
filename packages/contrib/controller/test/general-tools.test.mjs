@@ -361,6 +361,7 @@ test("run supervisor captures lastRun on settle and returns JSON clones", async 
     steps: 3,
     lastAction: "ask",
     question: "Result question?",
+    answer: null,
     auditPath: "/tmp/runs/test.jsonl",
   });
   assert.equal(
