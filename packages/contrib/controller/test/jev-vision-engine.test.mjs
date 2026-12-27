@@ -779,16 +779,27 @@ test("cursor takeover pauses before the next execute after a non-mouse action", 
     cursorPosition,
     limits: { maxSteps: 4 },
   });
-  const paused = await loop.run();
+  const runPromise = loop.run();
+  for (let i = 0; i < 200 && loop.result().status !== "paused"; i++) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  const paused = loop.result();
   assert.equal(paused.status, "paused");
   assert.equal(paused.reason, "user_takeover");
   assert.equal(paused.paused, true);
   assert.equal(executor.executed.length, 1);
   assert.equal(executor.executed[0], "type_text");
 
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(
+    executor.executed.length,
+    1,
+    "no execute while run stays paused",
+  );
+
   const resumed = loop.resume();
   assert.equal(resumed.ok, true);
-  const settled = await loop.run();
+  const settled = await runPromise;
   assert.equal(settled.status, "done");
   assert.equal(
     executor.executed.filter((action) => action === "type_text").length,
@@ -855,8 +866,15 @@ test("a click_point cursor jump is not a takeover while a later jump after a key
     cursorPosition: () => ({ ...cursor }),
     limits: { maxSteps: 5 },
   });
-  const paused = await loop.run();
+  const runPromise = loop.run();
+  for (let i = 0; i < 200 && loop.result().status !== "paused"; i++) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  const paused = loop.result();
   assert.equal(paused.status, "paused");
   assert.equal(paused.reason, "user_takeover");
   assert.deepEqual(executor.executed, ["click_point", "key"]);
+  loop.abort("test_done");
+  const settled = await runPromise;
+  assert.equal(settled.status, "stopped_by_owner");
 });

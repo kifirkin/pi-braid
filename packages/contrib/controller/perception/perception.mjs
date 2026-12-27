@@ -161,6 +161,41 @@ function axBboxPixels(node) {
  * maxValueChars, labels at maxLabelChars. Elements beyond maxElements are cut
  * and `truncated: true` plus `elements_total` admit the gap.
  */
+const PRIORITY_INTERACTIVE_ROLES = new Set([
+  "button",
+  "link",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "checkbox",
+  "radio",
+  "tab",
+  "textbox",
+  "textfield",
+  "combobox",
+  "searchfield",
+  "slider",
+  "switch",
+  "stepper",
+]);
+
+// Under the maxElements cap a raw DFS prefix fills up with sidebar rows and
+// unlabeled wrappers before message content or main controls appear. Rank
+// informative records higher, then restore original DFS order among kept ones.
+function elementCompactionPriority(record) {
+  const role = String(record?.role ?? "").toLowerCase();
+  const hasText = Boolean(
+    (typeof record?.label === "string" && record.label.trim()) ||
+    (typeof record?.value === "string" && record.value.trim()),
+  );
+  if (record?.focused === true) return 4;
+  if ((role === "text" && hasText) || PRIORITY_INTERACTIVE_ROLES.has(role)) {
+    return 3;
+  }
+  if (record?.pressable === true || hasText) return 2;
+  return 1;
+}
+
 export function buildState({
   app = "",
   windowTitle = "",
@@ -259,7 +294,19 @@ export function buildState({
   const merged = [...axRecords, ...ocrRecords];
   const elementsTotal = merged.length;
   const truncated = merged.length > limit.maxElements;
-  const kept = truncated ? merged.slice(0, limit.maxElements) : merged;
+  let kept = merged;
+  if (truncated) {
+    const ranked = merged.map((record, index) => ({
+      index,
+      priority: elementCompactionPriority(record),
+    }));
+    ranked.sort((a, b) => b.priority - a.priority || a.index - b.index);
+    const chosenIndices = ranked
+      .slice(0, limit.maxElements)
+      .map((entry) => entry.index)
+      .sort((a, b) => a - b);
+    kept = chosenIndices.map((index) => merged[index]);
+  }
 
   const elements = kept.map((record, i) => {
     const id = `e${i + 1}`;

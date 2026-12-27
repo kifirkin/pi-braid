@@ -71,6 +71,35 @@ registered. Settings are read at extension load: restart the agent after changin
 - No skills. The skill catalog ships with `pi-braid`; the on-demand set is the `pi-braid-skills`
   package.
 
+## Release 0.15.2 notes
+
+Supersedes the unpublished `0.15.1` staging commit (whose CI failed on one
+platform-dependent `focus_window` test expectation). Carries all `0.15.1` notes
+below plus three fixes from live desktop E2E and CI:
+
+- Cursor takeover pause/resume: when the pointer moves more than
+  `live.userTakeoverPx` while the agent is idle, `loop.run()` now stays pending
+  through the takeover pause instead of returning early, records the `pause`
+  entry in the audit log (added to the audit entry type allowlist) instead of
+  failing with an unknown entry type, and surfaces `paused`, `pauseReason` and
+  `userTakeover` through session status onto daemon `activeRun`. Resuming (via
+  `mode: "resume"` or capsule Resume) wakes the loop and continues steps.
+- Function keys: `input.swift` `key` chords now include `f1` through `f12` (for
+  example `ctrl+f9` and `f5`), which previously failed `unknown_key_chord` in DOS
+  games, terminals and IDEs.
+- Cross-platform `focus_window` `app` fallback: when `resolveAppName` cannot
+  resolve a window title (for example off macOS), the fallback is the target
+  window title rather than frontmost `state.app`, which may belong to a different
+  app and sent `focusWindow` searching the wrong app's windows.
+- Over-cap AX compaction priority: when `buildState` truncates at
+  `caps.maxElements`, focused, interactive and labeled text elements are kept
+  ahead of empty wrappers and sidebar prefixes, then restored to original tree
+  order. On Mail's default caps (`maxElements 120`) this surfaces real message
+  senders and subjects that prefix slicing dropped entirely.
+- Native capsule label width: the pill's title label frame now allows 12 pt for
+  the AppKit text cell's internal horizontal inset, fixing tail truncation of
+  full labels (`type_text` and `You have control` now render complete).
+
 ## Release 0.15.1 notes
 
 Desktop controller text entry, post-action settling and launch recovery fixes

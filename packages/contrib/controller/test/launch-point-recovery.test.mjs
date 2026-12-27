@@ -12,6 +12,11 @@ import { createExecutor } from "../executor.mjs";
 import { createControllerLoop } from "../loop.mjs";
 import { createStringHelper } from "../string-helper.mjs";
 import { validateConfig } from "../config.mjs";
+import { buildState } from "../perception/perception.mjs";
+import { createLiveSession } from "../voice.mjs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 function makeAnswers({
   actionChoice = "click_element",
@@ -411,6 +416,260 @@ test("loop.stepIntervalMs defaults to 150 and validates range and zero disable",
     () => validateConfig({ loop: { stepIntervalMs: 1.5 } }),
     /stepIntervalMs/,
   );
+});
+
+test("focus_window app fallback never substitutes frontmost state.app for target window title", async () => {
+  const state = {
+    app: "Finder",
+    window_title: "Desktop",
+    windows: ["Safari"],
+    elements: [{ id: "e1", role: "window", label: "Desktop" }],
+    screen: { width: 1440, height: 900 },
+  };
+  const answers = makeAnswers({
+    actionChoice: "focus_window",
+    targetChoice: "none",
+    safe: 0.3,
+    extra: {
+      window: {
+        type: "choice",
+        choice: "Safari",
+        probabilities: { Safari: 0.97 },
+      },
+    },
+  });
+  const withoutResolver = createJevController({
+    transport: scriptedTransport([{ answers }]),
+    includeImage: false,
+    resolveAppName: () => null,
+  });
+  const d1 = await withoutResolver({
+    goal: "Focus Safari",
+    state,
+    frameSeq: 0,
+  });
+  assert.equal(d1.outcome, "confirm");
+  assert.deepEqual(d1.proposed, {
+    action: "focus_window",
+    title: "Safari",
+    app: "Safari",
+  });
+
+  const withResolver = createJevController({
+    transport: scriptedTransport([{ answers }]),
+    includeImage: false,
+    resolveAppName: () => "Safari",
+  });
+  const d2 = await withResolver({ goal: "Focus Safari", state, frameSeq: 0 });
+  assert.equal(d2.proposed.app, "Safari");
+});
+
+test("buildState over-cap compaction keeps labeled text and interactive controls ahead of sidebar wrappers in original order", () => {
+  const axNodes = [];
+  for (let i = 0; i < 30; i++) {
+    const y = 80 + i * 26;
+    axNodes.push({ role: "row", label: "", bbox: { x: 10, y, w: 260, h: 24 } });
+    axNodes.push({
+      role: "cell",
+      label: `Sidebar box ${i}`,
+      bbox: { x: 14, y, w: 240, h: 20 },
+    });
+    axNodes.push({
+      role: "text",
+      label: `Sidebar label ${i}`,
+      value: `Sidebar label ${i}`,
+      bbox: { x: 24, y: y + 2, w: 180, h: 16 },
+    });
+  }
+  const messageLabels = [];
+  for (let i = 0; i < 40; i++) {
+    const label = `Sender ${i}`;
+    const subject = `Subject ${i}`;
+    messageLabels.push(label, subject);
+    axNodes.push({
+      role: "text",
+      label,
+      value: label,
+      bbox: { x: 320, y: 130 + i * 80, w: 120, h: 18 },
+    });
+    axNodes.push({
+      role: "text",
+      label: subject,
+      value: subject,
+      bbox: { x: 320, y: 150 + i * 80, w: 200, h: 16 },
+    });
+  }
+  const full = buildState({
+    app: "Mail",
+    windowTitle: "Inbox",
+    width: 1440,
+    height: 900,
+    axNodes,
+    caps: { maxElements: 200, maxLabelChars: 200, maxValueChars: 200 },
+  });
+  assert.equal(full.truncated, false);
+  assert.equal(full.elements.length, axNodes.length);
+  assert.equal(full.elements[0].role, "row");
+  assert.equal(full.elements[0].label, "");
+
+  const capped = buildState({
+    app: "Mail",
+    windowTitle: "Inbox",
+    width: 1440,
+    height: 900,
+    axNodes,
+    caps: { maxElements: 120, maxLabelChars: 200, maxValueChars: 200 },
+  });
+  assert.equal(capped.truncated, true);
+  assert.equal(capped.elements.length, 120);
+  const labels = capped.elements.map((e) => e.label);
+  for (const label of messageLabels) {
+    assert.ok(labels.includes(label), `missing informative label ${label}`);
+  }
+  // Unique message labels must appear in their original relative DFS order.
+  const msgIndices = capped.elements
+    .map((e) =>
+      e.label.startsWith("Sender ") || e.label.startsWith("Subject ")
+        ? messageLabels.indexOf(e.label)
+        : null,
+    )
+    .filter((v) => v !== null);
+  assert.deepEqual(
+    msgIndices,
+    messageLabels.map((_, index) => index),
+  );
+});
+
+test("cursor takeover keeps run pending with truthful pause fields and resumes via session.resume or stops via abort", async () => {
+  const baseCfg = validateConfig({}).config;
+  const config = {
+    ...baseCfg,
+    live: {
+      ...baseCfg.live,
+      enabled: true,
+      userTakeover: true,
+      userTakeoverPx: 15,
+      escStop: false,
+    },
+    loop: { ...baseCfg.loop, stepIntervalMs: 0, maxSteps: 200 },
+  };
+
+  async function runScenario({ resumeBeforeAbort }) {
+    const root = mkdtempSync(join(tmpdir(), "takeover-test-"));
+    let cursor = { x: 500, y: 400 };
+    let seq = 0;
+    const session = createLiveSession({
+      goal: "takeover test",
+      config,
+      runsDir: join(root, "runs"),
+      stateDir: join(root, "state"),
+      maxSteps: 200,
+      cursorPosition: async () => ({ ...cursor }),
+      perceive: async () => {
+        seq += 1;
+        const st = {
+          app: "Demo",
+          elements: [{ id: "e1", role: "button", label: `tick ${seq}` }],
+        };
+        return { state: st, frame: { seq, state: st } };
+      },
+      decide: async () => {
+        await new Promise((r) => setTimeout(r, 25));
+        return { outcome: "act", action: "key", key: "tab" };
+      },
+      sender: () => ({ ok: true }),
+      escMonitorFactory: null,
+    });
+    let settledResult = null;
+    const settledWatch = session.settled.then((r) => {
+      settledResult = r;
+      return r;
+    });
+    try {
+      const deadline = Date.now() + 4000;
+      while (session.status().steps < 2 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.ok(
+        session.status().steps >= 2,
+        "loop started executing baseline steps",
+      );
+
+      cursor = { x: 560, y: 450 }; // 78px controlled pointer delta (> 15px userTakeoverPx)
+      const pDeadline = Date.now() + 3000;
+      while (!session.status().paused && Date.now() < pDeadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const pausedSnap = session.status();
+      assert.equal(pausedSnap.paused, true, "takeover paused session");
+      assert.equal(pausedSnap.status, "paused");
+      assert.equal(pausedSnap.pauseReason, "user_takeover");
+      assert.equal(pausedSnap.userTakeover, true);
+      const stepsAtPause = pausedSnap.steps;
+      await new Promise((r) => setTimeout(r, 250));
+      assert.equal(
+        settledResult,
+        null,
+        "session.settled stays pending during takeover pause",
+      );
+      assert.equal(
+        session.status().steps,
+        stepsAtPause,
+        "no steps execute while paused on takeover",
+      );
+
+      if (resumeBeforeAbort) {
+        // Owner moves cursor again (e.g. returns pointer to its pre-takeover spot) while paused.
+        cursor = { x: 500, y: 400 };
+        session.resume();
+        const rDeadline = Date.now() + 3000;
+        while (
+          (session.status().paused || session.status().steps <= stepsAtPause) &&
+          Date.now() < rDeadline
+        ) {
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        assert.equal(
+          session.status().paused,
+          false,
+          "session.resume unpaused takeover",
+        );
+        assert.ok(
+          session.status().steps > stepsAtPause,
+          "steps resumed after session.resume",
+        );
+        session.abort("test_done");
+      } else {
+        // Abort directly while paused (owner stop while cursor has control)
+        session.abort("owner_stop_during_takeover");
+      }
+      const res = await Promise.race([
+        settledWatch,
+        new Promise((r) => setTimeout(() => r({ timeout: true }), 4000)),
+      ]);
+      assert.equal(
+        res.timeout,
+        undefined,
+        "loop.run settled after abort without hanging in pause",
+      );
+      assert.equal(res.status, "stopped_by_owner");
+    } finally {
+      try {
+        session.abort("test_cleanup");
+      } catch {
+        void 0;
+      }
+      try {
+        await settledWatch;
+      } catch {
+        void 0;
+      }
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  await runScenario({ resumeBeforeAbort: true });
+  await runScenario({ resumeBeforeAbort: false });
 });
 
 test("action criteria steer multi-character entry to type_text and warn click_element off digit-by-digit", () => {

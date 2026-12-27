@@ -310,6 +310,7 @@ export function createControllerLoop({
   let pending = null;
   let pendingFrame = null;
   let activeChannelWait = null;
+  let pauseWaiter = null;
   let pendingVerify = null;
   let lastFrameSeq = -1;
   let consecutiveRefusals = 0;
@@ -388,7 +389,24 @@ export function createControllerLoop({
     }
     status = "running";
     reason = null;
+    // Re-baseline pointer position on resume so cursor movement made during
+    // the pause is not re-counted as a new takeover on the very next step.
+    lastObservedCursor = null;
+    wakePauseWaiter();
     return { ok: true, status };
+  }
+
+  function wakePauseWaiter() {
+    const wake = pauseWaiter;
+    pauseWaiter = null;
+    if (typeof wake === "function") wake();
+  }
+
+  function waitForResume() {
+    if (status !== "paused" || abortReason) return Promise.resolve();
+    return new Promise((resolve) => {
+      pauseWaiter = resolve;
+    });
   }
 
   async function checkUserTakeover() {
@@ -1618,6 +1636,10 @@ export function createControllerLoop({
         finish("max_steps", "max_duration_ms");
         break;
       }
+      if (status === "paused") {
+        await waitForResume();
+        continue;
+      }
       if (status === "running") {
         await step();
         if (status === "running" && !abortReason && stepIntervalMs > 0) {
@@ -1649,6 +1671,7 @@ export function createControllerLoop({
     }
     abortReason = label;
     abortController.abort();
+    wakePauseWaiter();
     if (pending) {
       const aborted = pending;
       pending = null;

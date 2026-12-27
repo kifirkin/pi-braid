@@ -400,7 +400,9 @@ final class CapsuleContentView: NSView {
         } else {
             capsuleH = 36
             let dotW: CGFloat = showDot ? 14 : 0
-            let labelW = measureWidth(vm.label, font: barFont)
+            // +12pt covers NSTextFieldCell's internal horizontal text inset;
+            // without it .byTruncatingTail clips the last 2-3 characters of full labels.
+            let labelW = measureWidth(vm.label, font: barFont) + 12
             let badgeW: CGFloat = hasBadge ? measureWidth(vm.sublabel, font: badgeFont) + 14 : 0
             let badgeGap: CGFloat = hasBadge ? 6 : 0
             let buttonTotal = specs.reduce(0) { $0 + $1.width } + (specs.isEmpty ? 0 : CGFloat(specs.count - 1) * 6)

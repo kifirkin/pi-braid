@@ -19,6 +19,7 @@ export const AUDIT_ENTRY_TYPES = [
   "confirm",
   "verify",
   "guidance",
+  "pause",
 ];
 
 export const DEFAULT_AUDIT_MAX_BYTES = 4 * 1024 * 1024;

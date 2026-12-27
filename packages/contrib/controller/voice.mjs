@@ -1103,6 +1103,7 @@ export function createLiveSession({
   function resume() {
     paused = false;
     while (pauseWaiters.length > 0) pauseWaiters.shift()();
+    if (typeof loop.resume === "function") loop.resume();
   }
   function waitWhilePaused() {
     if (!paused) return Promise.resolve();
@@ -1294,7 +1295,9 @@ export function createLiveSession({
     return {
       status: snap.status,
       reason: snap.reason ?? null,
-      paused,
+      paused: paused || snap.paused === true,
+      ...(snap.pauseReason != null ? { pauseReason: snap.pauseReason } : {}),
+      ...(snap.userTakeover === true ? { userTakeover: true } : {}),
       steps: snap.steps.length,
       lastAction: last
         ? last.target != null

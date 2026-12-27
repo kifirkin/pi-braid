@@ -43,7 +43,8 @@ pixels changed starts a new count while an unchanged static screen still repeats
 identically. The loop also watches the physical cursor: when `cursorPosition` is
 supplied and the pointer moves more than `userTakeoverPx` while the agent is idle and
 its action did not move the cursor, it pauses with reason `user_takeover` and audits a
-`pause` entry carrying `userTakeover: true`; `loop.resume()` continues.
+`pause` entry carrying `userTakeover: true`; `loop.run()` stays pending in a pause
+wait without executing steps until `loop.resume()` (or `abort()`) wakes it.
 
 ## Frame source
 
@@ -101,8 +102,10 @@ Compaction to stay under the 32k-token state budget:
 1. Drop elements outside the frontmost window unless the goal names another app.
 2. Keep role, label, id, bbox, and checked/value folded to one line per element; drop
    timestamps and any text longer than 200 characters.
-3. Cap elements at 120; when the cap cuts elements, set `truncated: true` and
-   `elements_total` so the state admits the gap instead of hiding it.
+3. Cap elements at 120; when the cap cuts elements, select focused, interactive
+   and labeled text records first and restore original tree order among the kept
+   ids (a raw prefix fills with sidebar rows before message text), then set
+   `truncated: true` and `elements_total` so the state admits the gap.
 4. Never include raw OCR blocks that failed the role or label filter. Unrelated text
    costs accuracy on JEV (context rot), so a thin state is better than a full one.
 5. The probe's eight states are 2.6 to 2.9 KB of request JSON each, far below the
@@ -1121,7 +1124,7 @@ axPath? } ] }`; `width` and `height` are the main screen point size.
     on both events and modifier flags cleared, sliced into at most 20 UTF-16 units
     within one grapheme cluster, 4 ms down-to-up and 12 ms inter-key delay, and a
     400 ms post-burst HID drain before returning), `key`
-    (modifier plus key table for letters, digits, arrows, `esc`, `tab`,
+    (modifier plus key table for letters, digits, arrows, `f1`-`f12`, `esc`, `tab`,
     `return`, `space`, ...; an unknown chord returns `unknown_key_chord`), `scroll`
     (pixel wheel, `wheel1 = dy`, `wheel2 = dx`), `open_app` (resolves `path` or an
     application name in `/Applications`, `/System/Applications` and the per-user
@@ -1199,7 +1202,11 @@ a missing helper, non-zero exit or malformed output yields `null`. The live loop
 this reader as `cursorPosition`; `loop.mjs` compares successive reads against
 `userTakeoverPx` (default 15, config `live.userTakeoverPx`) and pauses with reason
 `user_takeover` when the pointer moved while the agent was idle and its last action did
-not move it. `live.userTakeover false` disables the reader.
+not move it. `live.userTakeover false` disables the reader. While paused on
+takeover the loop stays pending (`run()` does not return), session `status()` reports
+`paused: true`, `pauseReason` and `userTakeover`, and `session.resume()` resumes both
+the session gate and the loop pause so daemon `mode: "resume"` and capsule Resume
+continue the run.
 
 `esc-stop.mjs` exports `ensureEscStopBinary` and `startEscStopMonitor`. The helper
 `adapters/esc-stop.swift` is a passive, listen-only event monitor compiled into the

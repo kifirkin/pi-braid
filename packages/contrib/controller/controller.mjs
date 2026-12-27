@@ -1890,8 +1890,11 @@ export function createJevController({
       } catch {
         windowApp = null;
       }
-      if (!windowApp && typeof state?.app === "string" && state.app.trim()) {
-        windowApp = state.app.trim();
+      if (!windowApp) {
+        // Prefer the target window's own title over frontmost state.app: the
+        // frontmost app may be another app (Finder while focusing Safari), and
+        // focus_window searches appName's windows for title.
+        windowApp = windowTitle;
       }
     }
     // A confirmed proposal has to carry everything the confirmed action needs:

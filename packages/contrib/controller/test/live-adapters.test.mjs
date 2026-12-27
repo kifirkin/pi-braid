@@ -688,6 +688,30 @@ test("compiled input helper prevalidates click_element axTarget without crashing
   assert.equal(typeof parsed.error, "string");
 });
 
+test("input.swift keyCodes includes f1-f12 function keys with standard macOS virtual keycodes", () => {
+  const src = readFileSync(join(MODULE_DIR, "adapters", "input.swift"), "utf8");
+  const start = src.indexOf("let keyCodes:");
+  const end = src.indexOf("\n]", start);
+  assert.ok(start >= 0 && end > start);
+  const body = src.slice(start, end);
+  for (const pair of [
+    '"f1": 122',
+    '"f2": 120',
+    '"f3": 99',
+    '"f4": 118',
+    '"f5": 96',
+    '"f6": 97',
+    '"f7": 98',
+    '"f8": 100',
+    '"f9": 101',
+    '"f10": 109',
+    '"f11": 103',
+    '"f12": 111',
+  ]) {
+    assert.ok(body.includes(pair), `missing keycode entry ${pair}`);
+  }
+});
+
 test("input.swift typeText posts one keyDown/keyUp pair per character with flags cleared and unicode on both events", () => {
   const src = readFileSync(join(MODULE_DIR, "adapters", "input.swift"), "utf8");
   const start = src.indexOf("func typeText(");
