@@ -290,6 +290,9 @@ function sanitizePending(pending, nowValue) {
     goal: pending.goal,
     proposed: pending.proposed,
     label: pending.label ?? null,
+    ...(typeof pending.question === "string"
+      ? { question: pending.question }
+      : {}),
     frameSeq: pending.frameSeq ?? null,
     askedAt: pending.askedAt ?? null,
     expiresAt: pending.expiresAt,

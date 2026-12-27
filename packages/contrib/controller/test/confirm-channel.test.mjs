@@ -636,7 +636,7 @@ test("loop with a channel writes the pending mailbox, waits for an ok answer, ex
   assert.equal(readAnswer(stateDir), null);
 });
 
-test("loop with a channel ends stopped_by_owner on a decline answer and clears the mailbox", async (t) => {
+test("loop with a channel records decline as refusal, continues loop and clears the mailbox", async (t) => {
   const trace = readTrace(RISKY_TRACE);
   const stateDir = join(tempDir(t), "state");
   const auditDir = join(tempDir(t), "runs");
@@ -657,24 +657,26 @@ test("loop with a channel ends stopped_by_owner on a decline answer and clears t
   });
 
   const result = await loop.run();
-  assert.equal(result.status, "stopped_by_owner");
-  assert.equal(result.reason, "owner_declined");
+  assert.notEqual(result.status, "stopped_by_owner");
+  assert.notEqual(result.reason, "stopped_by_owner");
+  assert.equal(result.steps[0].refusal, "owner_declined");
   assert.equal(result.pending, null);
-  assert.equal(result.steps.length, 1);
   assert.equal(result.summary.executed, 0);
   assert.equal(result.summary.confirmationsAsked, 1);
+  assert.ok(result.summary.refused >= 1);
   assert.equal(readPending(stateDir), null);
   assert.equal(readAnswer(stateDir), null);
 
   const entries = auditLines(join(auditDir, "run-channel.jsonl"));
   assert.deepEqual(
-    entries.map((e) => e.type),
-    ["decision", "confirm"],
+    entries.slice(0, 3).map((e) => e.type),
+    ["decision", "confirm", "refused"],
   );
   assert.equal(entries[1].accepted, false);
   assert.equal(entries[1].id, askedId);
+  assert.equal(entries[2].reason, "owner_declined");
   assert.equal(
-    entries.some((e) => e.type === "execute" || e.type === "refused"),
+    entries.some((e) => e.type === "execute"),
     false,
   );
 });
@@ -823,7 +825,9 @@ test("the pending mailbox redacts typed text the same way the audit decision ent
   });
 
   const result = await loop.run();
-  assert.equal(result.status, "stopped_by_owner");
+  assert.notEqual(result.status, "stopped_by_owner");
+  assert.equal(result.steps[0].refusal, "owner_declined");
+  assert.equal(result.summary.executed, 0);
   assert.ok(rawFile && parsed);
   assert.equal(rawFile.includes("hunter2"), false);
   assert.equal(parsed.proposed.text, "[text:7]");

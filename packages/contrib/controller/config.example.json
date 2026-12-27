@@ -92,7 +92,11 @@
       "safety_floor_forbidden_label",
       "safety_floor_forbidden_text",
       "safety_floor_forbidden_name",
-      "no_sender_configured"
+      "no_sender_configured",
+      "shell_disabled",
+      "shell_command_missing",
+      "shell_confirmation_unavailable",
+      "shell_error"
     ],
     "dryRunSender": true
   },

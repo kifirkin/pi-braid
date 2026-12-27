@@ -58,6 +58,7 @@ const STATUS_LABELS = {
   running: "Running",
   paused: "Paused",
   awaiting_confirmation: "Needs approval",
+  needs_owner: "Needs your answer",
   stopped_by_owner: "Stopped by you",
   stopped: "Stopped",
   done: "Finished",

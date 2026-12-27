@@ -682,7 +682,7 @@ export function sessionSettledSpeech(goal, result, lang = "en") {
       ? `Остановлено по лимиту шагов: ${name}.`
       : `Stopped at the step limit: ${name}.`;
   }
-  if (status === "escalated") {
+  if (status === "needs_owner" || status === "escalated") {
     const question = result?.question
       ? ` ${clipText(result.question, 160)}`
       : "";

@@ -159,6 +159,9 @@ export function writePending(dir, pending) {
     confirmId: pending.confirmId,
     proposed: sanitizeProposed(pending.proposed),
     label: typeof pending.label === "string" ? pending.label : null,
+    ...(typeof pending.question === "string"
+      ? { question: pending.question }
+      : {}),
     frameSeq: Number.isInteger(pending.frameSeq) ? pending.frameSeq : null,
     askedAt: pending.askedAt,
     expiresAt: pending.expiresAt,
@@ -189,6 +192,7 @@ export function readPending(dir, { counters = null } = {}) {
     confirmId: raw.confirmId,
     proposed: sanitizeProposed(raw.proposed),
     label: typeof raw.label === "string" ? raw.label : null,
+    ...(typeof raw.question === "string" ? { question: raw.question } : {}),
     frameSeq: Number.isInteger(raw.frameSeq) ? raw.frameSeq : null,
     askedAt: Number.isFinite(raw.askedAt) ? raw.askedAt : null,
     expiresAt: raw.expiresAt,
