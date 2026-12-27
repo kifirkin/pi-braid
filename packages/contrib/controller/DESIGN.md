@@ -659,7 +659,10 @@ reason, intentId }` and never throws):
    refused attempt is recorded for audit but does not consume the id;
 5. target resolution against the current element table: `target_missing`;
 6. dangerous target (`safety_floor_dangerous_target`) and forbidden label
-   (`safety_floor_forbidden_label`), from config words including the Cyrillic set;
+   (`safety_floor_forbidden_label`), from config words including the Cyrillic set
+   (dangerous targets refuse even after confirmation; forbidden labels refuse an
+   unconfirmed `act` and execute once when `outcome` is `confirm` with a
+   confirmation, in both the executor and the live sender safety check);
 7. forbidden text on `type_text` (`safety_floor_forbidden_text`) and forbidden key
    chord or app name (`safety_floor_forbidden_name`);
 8. sender presence (`no_sender_configured`), then the sender call.

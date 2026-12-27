@@ -2072,6 +2072,7 @@ async function runLiveLoop(options, config, deps) {
       }),
       thresholds: config.thresholds,
       safety,
+      includeImage: false,
       typedText: options.text ?? null,
       textQuestion: config.textQuestion === true,
       runShellEnabled: config.tools?.runShell?.enabled === true,

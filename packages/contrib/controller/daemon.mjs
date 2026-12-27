@@ -92,7 +92,18 @@ export function scanVoiceOwnerPids({
     if (!Number.isInteger(otherPid) || otherPid <= 0) continue;
     if (otherPid === pid || otherPid === childPid) continue;
     if (args.includes("ps -axo")) continue;
-    if (!VOICE_CHILD_SCRIPTS.some((name) => args.includes(name))) continue;
+    const tokens = args.trim().split(/\s+/);
+    const exe = (tokens[0] || "").split("/").pop();
+    if (!/^(?:node|nodejs)(?:\d+(?:\.\d+)*)?$/i.test(exe)) continue;
+    if (tokens.includes("-e") || tokens.includes("--eval")) continue;
+    const hasScript = tokens
+      .slice(1, 6)
+      .some((t) =>
+        VOICE_CHILD_SCRIPTS.some(
+          (name) => t === name || t.endsWith(`/${name}`),
+        ),
+      );
+    if (!hasScript) continue;
     pids.push(otherPid);
   }
   return { busy: pids.length > 0, pids };

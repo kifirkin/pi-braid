@@ -16,6 +16,7 @@ import {
   resolveHoldMs,
   stateHash,
 } from "../controller.mjs";
+import { resolveMacAppName } from "../tools.mjs";
 import { buildRequest } from "../decision-client.mjs";
 import {
   createFixtureTransport,
@@ -1108,6 +1109,79 @@ test("deriveAppName reads English and Russian open goals and strips clauses, quo
   ]) {
     assert.equal(deriveAppName(goal), null, goal);
   }
+});
+
+test("createJevController includeImage false omits screenshot asset from gateway state", async () => {
+  const baseResult = resultFor(
+    makeAnswers({ actionChoice: "key", targetChoice: "none", key: "enter" }),
+  );
+  const withImageTransport = scriptedTransport([baseResult]);
+  await createJevController({ transport: withImageTransport })({
+    goal: GOAL,
+    state: SETTINGS_STATE,
+    frameSeq: 0,
+    frame: { seq: 0, image: "aGVsbG8=" },
+  });
+  assert.ok(withImageTransport.calls[0].state.image_asset);
+
+  const noImageTransport = scriptedTransport([baseResult]);
+  await createJevController({
+    transport: noImageTransport,
+    includeImage: false,
+  })({
+    goal: GOAL,
+    state: SETTINGS_STATE,
+    frameSeq: 0,
+    frame: { seq: 0, image: "aGVsbG8=" },
+  });
+  assert.equal("image_asset" in noImageTransport.calls[0].state, false);
+});
+
+test("open_app resolves app mentions without open verb through resolver candidates", () => {
+  const candidates = ["Calculator", "Mail", "Safari"];
+  const opts = {
+    resolveAppName: (raw) => resolveMacAppName(raw, { candidates }),
+  };
+  assert.equal(
+    deriveAppName("calculate 380000+15% with calculator app", opts),
+    "Calculator",
+  );
+  assert.equal(deriveAppName("ok let's read recent email", opts), "Mail");
+  assert.equal(deriveAppName("read news in Safari", opts), "Safari");
+  assert.equal(deriveAppName("turn on dark mode", opts), null);
+  assert.equal(deriveAppName("open the app", opts), null);
+  assert.equal(deriveAppName("calculate 380000+15% with calculator app"), null);
+
+  const transport = scriptedTransport([
+    resultFor(
+      makeAnswers({ actionChoice: "open_app", targetChoice: "e1", safe: 0.97 }),
+    ),
+  ]);
+  const decision = createJevController({
+    transport,
+    resolveAppName: () => null,
+  })({
+    goal: "calculate 380000+15% with calculator app",
+    state: SETTINGS_STATE,
+    frameSeq: 0,
+  });
+  assert.equal(decision.reason, "open_app_name_missing");
+
+  const enabledTransport = scriptedTransport([
+    resultFor(
+      makeAnswers({ actionChoice: "open_app", targetChoice: "e1", safe: 0.97 }),
+    ),
+  ]);
+  const enabledDecision = createJevController({
+    transport: enabledTransport,
+    resolveAppName: opts.resolveAppName,
+  })({
+    goal: "calculate 380000+15% with calculator app",
+    state: SETTINGS_STATE,
+    frameSeq: 0,
+  });
+  assert.equal(enabledDecision.action, "open_app");
+  assert.equal(enabledDecision.name, "Calculator");
 });
 
 test("open_app derives the application name from the goal and drops the element target", () => {

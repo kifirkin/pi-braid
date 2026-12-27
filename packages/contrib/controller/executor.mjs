@@ -897,6 +897,7 @@ export function createExecutor({
     const needsConfirmation =
       intent.outcome === "confirm" ||
       (intent.kind === "run_shell" && intent.outcome === "act");
+    let confirmedPass = confirmed === true;
     if (needsConfirmation) {
       const keys = [intent.id];
       if (isObject(decision)) {
@@ -912,6 +913,7 @@ export function createExecutor({
         }
       }
       if (storedKey !== null) {
+        confirmedPass = true;
         const stored = confirmationMap.get(storedKey);
         confirmationMap.delete(storedKey);
         if (
@@ -993,10 +995,13 @@ export function createExecutor({
       });
     }
     if (intent.kind === "click_element") {
+      const labelConfirmed =
+        intent.outcome === "confirm" && confirmedPass === true;
       for (const candidate of [element?.label, intent.params.label]) {
         if (
           typeof candidate === "string" &&
-          patterns.forbiddenLabelPattern.test(candidate)
+          patterns.forbiddenLabelPattern.test(candidate) &&
+          !labelConfirmed
         ) {
           return refusal(intent, "safety_floor_forbidden_label", at, {
             safetyViolation: true,
@@ -1106,6 +1111,7 @@ export function createExecutor({
       label,
     });
 
+    intent.confirmed = confirmedPass;
     let senderResult;
     try {
       senderResult = sender(intent);

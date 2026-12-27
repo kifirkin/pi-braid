@@ -531,6 +531,29 @@ test("enabled live sender re-checks the safety floor before any helper call", ()
   const name = sender({ kind: "open_app", params: { name: "Install" } });
   assert.equal(name.reason, "safety_floor_forbidden_name");
   assert.equal(run.calls.length, 0);
+
+  const confirmedLabel = sender({
+    kind: "click_element",
+    outcome: "confirm",
+    confirmed: true,
+    params: { target: "e2", label: "Delete", bbox: [0, 0, 10, 10] },
+  });
+  assert.notEqual(confirmedLabel.reason, "safety_floor_forbidden_label");
+  assert.equal(run.calls.length, 1);
+
+  const confirmedDanger = sender({
+    kind: "click_element",
+    outcome: "confirm",
+    confirmed: true,
+    params: {
+      target: "e1",
+      label: "OK",
+      bbox: [0, 0, 10, 10],
+      dangerous: true,
+    },
+  });
+  assert.equal(confirmedDanger.reason, "safety_floor_dangerous_target");
+  assert.equal(run.calls.length, 1);
 });
 
 test("live sender maps helper exit 3 and helper error codes", () => {

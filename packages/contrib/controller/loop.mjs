@@ -300,6 +300,9 @@ export function createControllerLoop({
   let lastFrameSeq = -1;
   let consecutiveRefusals = 0;
   let lastShellResult = null;
+  let recentActions = [];
+  let lastStepSignature = null;
+  let sameStepCount = 0;
   const guidanceNotes = normalizeOwnerNotes(guidance);
   let abortReason = null;
   const abortController = new AbortController();
@@ -612,6 +615,22 @@ export function createControllerLoop({
     };
   }
 
+  function noteRecentAttempt(record, step, actionAttempt) {
+    if (!actionAttempt) return;
+    recentActions = [
+      ...recentActions,
+      {
+        kind: record?.kind ?? record?.action ?? step.action ?? null,
+        target: step.target ?? null,
+        label: record?.params?.label ?? record?.label ?? null,
+        name: record?.params?.name ?? null,
+        title: record?.params?.title ?? null,
+        status:
+          record?.status ?? (record?.refused === true ? "refused" : "done"),
+      },
+    ].slice(-10);
+  }
+
   function recordAttempt(
     record,
     step,
@@ -621,6 +640,7 @@ export function createControllerLoop({
     { actionAttempt = true } = {},
   ) {
     auditEntry(executionAuditEntry(record, at, frame));
+    noteRecentAttempt(record, step, actionAttempt);
     if (record?.refused === true || record?.status === "refused") {
       step.executed = false;
       step.refusal = record.reason ?? "refused";
@@ -879,9 +899,11 @@ export function createControllerLoop({
     //    with the state so the next decision can see command output.
     let raw;
     try {
-      const decideState = lastShellResult
-        ? { ...state, lastShellResult }
-        : state;
+      const decideState = {
+        ...state,
+        ...(lastShellResult ? { lastShellResult } : {}),
+        ...(recentActions.length ? { recentActions } : {}),
+      };
       const decideInput = { goal, state: decideState, frame: frameView };
       if (guidanceNotes.length > 0) decideInput.ownerNotes = [...guidanceNotes];
       raw = await decide(decideInput);
@@ -922,6 +944,52 @@ export function createControllerLoop({
         ? decision.outcome
         : "act";
     let normalized = { ...decision, outcome };
+
+    // Stateless model calls see only screen state: stop deterministic
+    // repetition of the same act over an unchanged screen before maxSteps.
+    if (
+      outcome === "act" &&
+      [
+        "click_element",
+        "click_point",
+        "key",
+        "type_text",
+        "open_app",
+        "focus_window",
+      ].includes(normalized.action)
+    ) {
+      const screenSig = stateHash({
+        app: state?.app ?? null,
+        window_title: state?.window_title ?? state?.windowTitle ?? null,
+        elements: Array.isArray(state?.elements) ? state.elements : [],
+      });
+      const lastNote = guidanceNotes[guidanceNotes.length - 1];
+      const actSig = JSON.stringify([
+        screenSig,
+        typeof lastNote === "string" ? lastNote.slice(0, 80) : null,
+        normalized.action ?? null,
+        normalized.target ?? null,
+        normalized.name ?? null,
+        normalized.title ?? null,
+        normalized.key ?? normalized.chord ?? null,
+        normalized.text ?? null,
+        normalized.command ?? null,
+        normalized.x ?? null,
+        normalized.y ?? null,
+      ]);
+      if (actSig === lastStepSignature) {
+        sameStepCount += 1;
+      } else {
+        lastStepSignature = actSig;
+        sameStepCount = 1;
+      }
+      if (sameStepCount >= 3) {
+        finish("needs_owner", "no_progress", {
+          question: `I tried ${String(normalized.action).slice(0, 40)} repeatedly with no visible change on screen. What should I try differently for "${String(goal).slice(0, 120)}"?`,
+        });
+        return snapshot();
+      }
+    }
 
     // An escalation that still carries a concrete proposal parks in the
     // confirmation mailbox instead of ending the run; only an escalation with

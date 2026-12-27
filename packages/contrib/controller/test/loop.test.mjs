@@ -669,6 +669,60 @@ test("(c) a declined confirmation refuses and the loop continues deciding on the
   );
 });
 
+test("repeated identical act over unchanged screen stops needs_owner no_progress and passes recentActions", async () => {
+  let tick = 0;
+  const perceive = () => ({
+    state: {
+      app: "Calculator",
+      window_title: "Calculator",
+      focused: null,
+      elements: [{ id: "e1", role: "button", label: "Focus" }],
+    },
+    frame: { seq: tick++ },
+  });
+  const decideInputs = [];
+  const decide = (input) => {
+    decideInputs.push(input);
+    return {
+      outcome: "act",
+      action: "focus_window",
+      title: "Calculator",
+      target: null,
+      reason: "model_choice",
+      frameSeq: input.frame.seq,
+    };
+  };
+  let senderCalls = 0;
+  const executor = createExecutor({
+    sender: () => {
+      senderCalls++;
+      return { ok: true, effect: "no_change" };
+    },
+    clock: createVirtualClock(0),
+    goal: "calculate",
+  });
+  const loop = createControllerLoop({
+    goal: "calculate",
+    perceive,
+    decide,
+    executor,
+    clock: createVirtualClock(0),
+    limits: { maxSteps: 20, maxConsecutiveRefusals: 2 },
+  });
+  const result = await loop.run();
+  assert.equal(result.status, "needs_owner");
+  assert.equal(result.reason, "no_progress");
+  assert.ok(typeof result.question === "string" && result.question.length > 0);
+  assert.ok(result.steps.length < 10, `steps=${result.steps.length}`);
+  assert.ok(
+    decideInputs.some(
+      (d) =>
+        Array.isArray(d.state.recentActions) &&
+        d.state.recentActions.length > 0,
+    ),
+  );
+});
+
 test("(c) repeated denials exhaust the consecutive refusal budget", async () => {
   let tick = 0;
   const perceive = () => ({

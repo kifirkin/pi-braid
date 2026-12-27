@@ -662,11 +662,14 @@ function safetyRefusal(kind, intent, params, patterns) {
     return "safety_floor_dangerous_target";
   }
   if (kind === "click_element") {
+    const labelConfirmed =
+      intent.confirmed === true && intent.outcome === "confirm";
     for (const candidate of [params.label, intent.label]) {
       if (
         typeof candidate === "string" &&
         candidate &&
-        patterns.forbiddenLabelPattern.test(candidate)
+        patterns.forbiddenLabelPattern.test(candidate) &&
+        !labelConfirmed
       ) {
         return "safety_floor_forbidden_label";
       }

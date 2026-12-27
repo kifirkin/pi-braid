@@ -321,6 +321,60 @@ test("(d) a forbidden Cyrillic label refuses even for an act outcome", () => {
   assert.equal(sender.calls.length, 0);
 });
 
+test("forbidden label is a confirmable gate: act refuses, confirmed confirm executes once", async () => {
+  const sender = fakeSender();
+  const exec = createExecutor({
+    sender,
+    safety: { forbiddenLabelWords: ["delete"], forbiddenTextPatterns: [] },
+  });
+  const el = { id: "e1", role: "button", label: "Delete" };
+
+  const actRes = exec.execute({
+    decision: { ...actClick("e1"), frameSeq: 0 },
+    frame: frameOf(0, stateOf([el])),
+  });
+  assert.equal(actRes.refused, true);
+  assert.equal(actRes.reason, "safety_floor_forbidden_label");
+  assert.equal(sender.calls.length, 0);
+
+  const confirmDecision = {
+    outcome: "confirm",
+    action: "click_element",
+    target: "e1",
+    frameSeq: 1,
+  };
+  const f1 = frameOf(1, stateOf([el]));
+  const id = plan(confirmDecision, { goal: "" }).id;
+  assert.equal(exec.confirm(id).ok, true);
+  const viaToken = await exec.execute({ decision: confirmDecision, frame: f1 });
+  assert.equal(viaToken.status, "executed");
+  assert.equal(sender.calls.length, 1);
+
+  const f2 = frameOf(2, stateOf([el]));
+  const inline = await exec.execute({
+    decision: { ...confirmDecision, frameSeq: 2 },
+    frame: f2,
+    confirmed: true,
+  });
+  assert.equal(inline.status, "executed");
+  assert.equal(sender.calls.length, 2);
+
+  const danger = { id: "e9", role: "button", label: "Delete", dangerous: true };
+  const dangerRes = await exec.execute({
+    decision: {
+      outcome: "confirm",
+      action: "click_element",
+      target: "e9",
+      frameSeq: 3,
+    },
+    frame: frameOf(3, stateOf([danger])),
+    confirmed: true,
+  });
+  assert.equal(dangerRes.refused, true);
+  assert.equal(dangerRes.reason, "safety_floor_dangerous_target");
+  assert.equal(sender.calls.length, 2);
+});
+
 test("(e) type_text matching a forbidden pattern refuses", () => {
   const sender = fakeSender();
   const exec = createExecutor({ sender });

@@ -954,6 +954,7 @@ export function createLiveSession({
       safety,
       textQuestion: config.textQuestion === true,
       runShellEnabled: config.tools?.runShell?.enabled === true,
+      includeImage: false,
     });
     const liveDecide = ({ goal: goalText, state, frame, ownerNotes }) =>
       controller({

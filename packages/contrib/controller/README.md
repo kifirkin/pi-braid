@@ -277,7 +277,13 @@ status `needs_owner` and its question recorded in the run result.
 
 `open_app` resolves the requested name against the installed macOS `.app`
 bundles (generic aliases first, then exact or unique fuzzy match) so the helper
-opens the real application name instead of inventing one. When the `tools`
+opens the real application name instead of inventing one. `deriveAppName` reads
+the name after an open verb first; when the goal names no open verb (for example
+"calculate 380000+15% with calculator app"), `createJevController` also resolves
+explicit `<noun> app`, prepositional and common app-word mentions through
+`resolveMacAppName` (`resolveAppName` option on `deriveAppName` and
+`createJevController` overrides resolution for tests), so the action opens
+Calculator or Mail instead of failing `open_app_name_missing`. When the `tools`
 config enables `runShell` (default on, `timeoutMs 15000`, `maxOutputBytes 8192`),
 the controller may propose the shell action run_shell; it never executes
 silently: the executor always requires a confirmation whose question carries the

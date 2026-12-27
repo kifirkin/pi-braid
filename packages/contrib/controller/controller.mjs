@@ -4,6 +4,7 @@
 // builder and noul classifier come from decision-client.mjs. No clock and no
 // randomness live here, so a recorded transport replays a trace deterministically.
 import { createHash } from "node:crypto";
+import { resolveMacAppName } from "./tools.mjs";
 import {
   DEFAULT_MODEL,
   DEFAULT_PROVIDERS,
@@ -389,14 +390,95 @@ function cleanAppName(raw) {
 
 /** Derive the application name for an open_app decision from the goal text:
  *  English open/launch/start/switch to/bring up <name>, Russian
- *  открой/открыть/запусти/запустить/переключись на/покажи <name>. Returns null
- *  when the goal names no application. */
-export function deriveAppName(goal) {
+ *  открой/открыть/запусти/запустить/переключись на/покажи <name>. When no open
+ *  verb is present, `options.resolveAppName` (or `options.candidates` via
+ *  `resolveMacAppName`) resolves an explicit `<noun> app`, prepositional app
+ *  mention or known app word to an installed app. Returns null otherwise. */
+export function deriveAppName(goal, options = {}) {
   const text = String(goal ?? "").trim();
   if (!text) return null;
   const match = OPEN_APP_VERB_PATTERN.exec(text);
-  if (!match) return null;
-  return cleanAppName(text.slice(match.index + match[0].length));
+  if (match) {
+    return cleanAppName(text.slice(match.index + match[0].length));
+  }
+  const candidates =
+    options && Object.prototype.hasOwnProperty.call(options, "candidates")
+      ? options.candidates
+      : null;
+  const resolve =
+    typeof options?.resolveAppName === "function"
+      ? options.resolveAppName
+      : options &&
+          (options.candidates !== undefined ||
+            options.fallbackToInstalled === true)
+        ? (raw) => resolveMacAppName(raw, { candidates })
+        : null;
+  if (!resolve) return null;
+  const tryResolve = (raw) => {
+    const cleaned = raw == null ? null : String(raw).trim();
+    if (!cleaned) return null;
+    try {
+      const resolved = resolve(cleaned);
+      return typeof resolved === "string" && resolved.trim()
+        ? resolved.trim()
+        : null;
+    } catch {
+      return null;
+    }
+  };
+  const nounApp =
+    /\b([\p{L}][\p{L}\p{N}.+-]*(?:\s+[\p{L}][\p{L}\p{N}.+-]*){0,2}?)\s+apps?\b/iu.exec(
+      text,
+    );
+  if (nounApp) {
+    const phrase = nounApp[1].replace(/^the\s+/iu, "").trim();
+    const hit = tryResolve(phrase) ?? tryResolve(nounApp[0]);
+    if (hit) return hit;
+  }
+  const prep =
+    /(?:\b(?:with|using|in|inside)\b|\b(?:в|через)\b)\s+(?:the\s+)?([\p{L}][\p{L}\p{N}.+-]{1,28})/iu.exec(
+      text,
+    );
+  if (prep) {
+    const hit = tryResolve(prep[1]);
+    if (hit) return hit;
+  }
+  const knownTokens = [
+    "calculator",
+    "calc",
+    "emails",
+    "email",
+    "mail",
+    "terminal",
+    "notes",
+    "safari",
+    "browser",
+    "finder",
+    "messages",
+    "calendar",
+    "reminders",
+    "music",
+    "settings",
+    "photos",
+    "maps",
+    "textedit",
+    "telegram",
+    "slack",
+    "chrome",
+    "firefox",
+  ];
+  const lower = text.toLowerCase();
+  for (const token of knownTokens) {
+    const pattern = new RegExp(
+      `(?<![\\p{L}\\p{N}])${token}(?![\\p{L}\\p{N}])`,
+      "u",
+    );
+    if (pattern.test(lower)) {
+      const hit = tryResolve(token);
+      if (hit) return hit;
+    }
+  }
+  return null;
 }
 
 const FOCUS_VERBS = [
@@ -783,15 +865,41 @@ export function boundShellResult(raw) {
  *  The shape matches the probe scenario builder so recorded probe answers stay
  *  valid for the same state. An attached image is named by asset so the
  *  questions can refer to it. */
+function stripBidiMarks(value) {
+  return typeof value === "string"
+    ? value.replace(/[\u200e\u200f\u202a-\u202e]/g, "")
+    : value;
+}
+
 export function buildGatewayState(goal, state, { imageAsset } = {}) {
-  const elements = Array.isArray(state?.elements) ? state.elements : [];
+  const rawElements = Array.isArray(state?.elements) ? state.elements : [];
+  const elements = rawElements.map((e) => {
+    if (!isObject(e)) return e;
+    const cleanLabel = stripBidiMarks(e.label);
+    const cleanValue = stripBidiMarks(e.value);
+    if (cleanLabel === e.label && cleanValue === e.value) return e;
+    const copy = { ...e };
+    if (cleanLabel !== e.label) copy.label = cleanLabel;
+    if (cleanValue !== e.value) copy.value = cleanValue;
+    return copy;
+  });
   const windows = listWindowTitles(state);
   const gateway = {
     goal_text: goal ?? "",
     screen_state: {
       app: state?.app ?? "",
       window_title: state?.window_title ?? state?.windowTitle ?? "",
-      focused: state?.focused ?? null,
+      focused: isObject(state?.focused)
+        ? {
+            ...state.focused,
+            ...(state.focused.label !== undefined
+              ? { label: stripBidiMarks(state.focused.label) }
+              : {}),
+            ...(state.focused.value !== undefined
+              ? { value: stripBidiMarks(state.focused.value) }
+              : {}),
+          }
+        : (state?.focused ?? null),
       elements,
     },
     state_version: 1,
@@ -799,6 +907,25 @@ export function buildGatewayState(goal, state, { imageAsset } = {}) {
     truncated: state?.truncated === true,
   };
   if (windows.length > 0) gateway.screen_state.windows = windows;
+  if (Array.isArray(state?.recentActions) && state.recentActions.length > 0) {
+    gateway.screen_state.recent_actions = state.recentActions
+      .slice(-10)
+      .filter((r) => isObject(r))
+      .map((r) => {
+        const item = {
+          action: r.action ?? r.kind ?? null,
+          status: r.status != null ? String(r.status) : null,
+        };
+        if (r.target != null) item.target = String(r.target).slice(0, 40);
+        if (r.label != null) item.label = String(r.label).slice(0, 80);
+        if (r.name != null) item.name = String(r.name).slice(0, 60);
+        if (r.title != null) item.title = String(r.title).slice(0, 80);
+        return item;
+      });
+    if (gateway.screen_state.recent_actions.length === 0) {
+      delete gateway.screen_state.recent_actions;
+    }
+  }
   if (typeof imageAsset === "string" && imageAsset) {
     gateway.image_asset = imageAsset;
   }
@@ -834,7 +961,7 @@ const HOLD_MS_QUESTION = {
 };
 
 const RUN_SHELL_CRITERION =
-  "Run one shell command in /bin/sh after the owner confirms the exact command.";
+  "Run an explicit shell command in /bin/sh only when the owner asks for a shell command to run; always asks owner confirmation first.";
 
 export function buildQuestions(
   gatewayState,
@@ -857,15 +984,20 @@ export function buildQuestions(
   const actionQuestion = runShellEnabled
     ? {
         ...ACTION_QUESTION,
-        instructions: `${ACTION_QUESTION.instructions} ${RUN_SHELL_CRITERION}`,
         criteria: {
           ...ACTION_QUESTION.criteria,
           run_shell: RUN_SHELL_CRITERION,
         },
       }
     : ACTION_QUESTION;
+  const actionWithRecent = gatewayState?.screen_state?.recent_actions?.length
+    ? {
+        ...actionQuestion,
+        instructions: `${actionQuestion.instructions} screen_state.app and screen_state.window_title are the frontmost app and window right now. screen_state.focused is the keyboard-focused element and can be null on button-driven apps. screen_state.recent_actions lists actions you just attempted in order: do not repeat an action that already ran without visible change; pick the next distinct step toward goal_text.`,
+      }
+    : actionQuestion;
   const questions = {
-    action: withAssetNote(actionQuestion, imageAsset),
+    action: withAssetNote(actionWithRecent, imageAsset),
     target: {
       type: "choice",
       instructions:
@@ -1072,6 +1204,8 @@ export function createJevController({
   textQuestion = false,
   runShellEnabled = false,
   holdQuestion = false,
+  resolveAppName = null,
+  includeImage = true,
 } = {}) {
   if (typeof transport !== "function") {
     throw new Error("controller: transport must be a function");
@@ -1089,6 +1223,10 @@ export function createJevController({
   const wantTextQuestion = textQuestion === true;
   const wantRunShell = runShellEnabled === true;
   const wantHoldQuestion = holdQuestion === true;
+  const appResolver =
+    typeof resolveAppName === "function"
+      ? resolveAppName
+      : (raw) => resolveMacAppName(raw);
   const topActionHistory = [];
   let lastRePerceiveHash = null;
   let consecutiveRePerceives = 0;
@@ -1252,7 +1390,11 @@ export function createJevController({
     const emit = (partial) => {
       let decision = partial;
       if (partial.outcome === "re-perceive") {
-        const fingerprint = stateHash(state);
+        const fingerprint = stateHash({
+          app: state?.app ?? null,
+          window_title: state?.window_title ?? state?.windowTitle ?? null,
+          elements: Array.isArray(state?.elements) ? state.elements : [],
+        });
         if (fingerprint === lastRePerceiveHash) {
           consecutiveRePerceives += 1;
         } else {
@@ -1413,7 +1555,14 @@ export function createJevController({
     // open_app names an application from the goal, never a candidate element
     // id: a missing derivation asks the owner instead of sending an id to the
     // sender, and an element target the model may have picked is dropped.
-    const appName = action.choice === "open_app" ? deriveAppName(goal) : null;
+    const appName =
+      action.choice === "open_app"
+        ? (deriveAppName(goal) ??
+          deriveAppName(goal, { resolveAppName: appResolver }) ??
+          deriveAppName(guidance || "", {
+            resolveAppName: appResolver,
+          }))
+        : null;
     if (action.choice === "open_app" && !appName) {
       return emit({
         outcome: "escalate",
@@ -1426,6 +1575,7 @@ export function createJevController({
     const targetChoice =
       action.choice === "open_app" ||
       action.choice === "run_shell" ||
+      action.choice === "focus_window" ||
       target.choice === "none"
         ? null
         : target.choice;
@@ -1789,7 +1939,9 @@ export function createJevController({
     noteGoal(goal);
     const gatewayGoal = composeGoalWithGuidance(goal, ownerNotes);
     const image =
-      input.image ?? input.frame?.image ?? input.frame?.screenshot ?? null;
+      includeImage === true
+        ? (input.image ?? input.frame?.image ?? input.frame?.screenshot ?? null)
+        : null;
     const gatewayState = buildGatewayState(
       gatewayGoal,
       state,
