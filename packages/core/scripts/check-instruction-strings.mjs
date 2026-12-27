@@ -138,6 +138,7 @@ function sourceFiles(root) {
     for (const file of collectFiles(dir, (p) => /\.(ts|mts|tsx)$/.test(p) && !p.endsWith(".d.ts"))) {
       const rel = relative(root, file);
       if (TEST_PATH.test(rel) || TEST_FILE.test(rel)) continue;
+      if (rel.split(/[\\/]/).includes("__guard_selftest__")) continue;
       files.add(file);
     }
   }
@@ -202,7 +203,13 @@ function fileContext(ts, file, text) {
 const contextCache = new Map();
 const contextFor = (ts, file) => {
   if (!contextCache.has(file)) {
-    contextCache.set(file, fileContext(ts, file, readFileSync(file, "utf8")));
+    let ctx = null;
+    try {
+      ctx = fileContext(ts, file, readFileSync(file, "utf8"));
+    } catch (err) {
+      if (err?.code !== "ENOENT" && err?.code !== "ENOTDIR") throw err;
+    }
+    contextCache.set(file, ctx);
   }
   return contextCache.get(file);
 };
@@ -234,7 +241,7 @@ function resolveIdentifier(ts, ctx, node) {
     const target = resolveModule(ctx.file, imp.spec);
     if (target) {
       const targetCtx = contextFor(ts, target);
-      const targetDecl = targetCtx.decls.get(imp.name);
+      const targetDecl = targetCtx?.decls.get(imp.name);
       if (targetDecl) return { node: targetDecl, ctx: targetCtx };
     }
   }
@@ -397,6 +404,7 @@ export function analyzeInstructionStrings(root) {
 
   for (const file of files) {
     const ctx = contextFor(ts, file);
+    if (!ctx) continue;
     const { src } = ctx;
     const seenTops = new Set();
     const visit = (node) => {
@@ -584,7 +592,8 @@ function collectSchemaParamNames(ts, ctx, node, out, depth) {
  */
 function exemptComments(ts, file) {
   const ctx = contextFor(ts, file);
-  const text = readFileSync(file, "utf8");
+  if (!ctx) return new Map();
+  const text = ctx.src.text;
   const chars = [...text];
   const mask = (node) => {
     const start = node.getStart(ctx.src);

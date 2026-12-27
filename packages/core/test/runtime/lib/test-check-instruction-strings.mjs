@@ -22,6 +22,7 @@
  *  11. withheld shapes: declarations, test trees and script trees are not
  *      scanned; a string in an unregistered package still is
  *  12. the real tree runs clean through the CLI from two working directories
+ *  13. concurrent __guard_selftest__ plant directories are not scanned
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -273,6 +274,21 @@ test("withheld shapes: declarations, test trees and script trees are not scanned
     (tree) => {
       const result = run(tree);
       assert.equal(result.exitCode, 0);
+      assert.equal(result.findings.length, 0);
+    },
+  );
+});
+
+test("__guard_selftest__ plant directories from parallel guards are not scanned", () => {
+  withTree(
+    {
+      "packages/core/src/real.ts": TOOLS,
+      "packages/core/src/__guard_selftest__/tmp-dead-call.ts":
+        'const s = "use `foo_baz`";\n',
+    },
+    (tree) => {
+      const result = runInstructionLint(tree, { baseline: [] });
+      assert.equal(result.exitCode, 0, JSON.stringify(result.unresolved));
       assert.equal(result.findings.length, 0);
     },
   );
