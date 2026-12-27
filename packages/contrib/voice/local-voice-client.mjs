@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+/* eslint-disable max-lines */
+/* global performance, setInterval, clearInterval, setImmediate */
 // Local RU+EN voice child for the controller voice seat. Mic -> silero VAD +
 // whisper (sherpa-onnx OfflineRecognizer) -> parent ask IPC -> resident piper
 // TTS -> pcmplay. It speaks the same stdin/stdout JSON-line child contract as
@@ -9,14 +11,13 @@ import {
   appendFileSync,
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   renameSync,
   statSync,
 } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -26,11 +27,35 @@ import {
   failOpenDecision,
   loadAddresseeConfig,
 } from "./addressee.mjs";
+import {
+  createSherpaAsr,
+  missingAsrFiles,
+  parakeetFilesPresent,
+  resolveAsrLanguage,
+  whisperFilesPresent,
+  WHISPER_DEFAULT_MODEL,
+} from "./asr-engines.mjs";
 import { loadVoiceConfig } from "./config.mjs";
 import { ensureMicCaptureBinary, micCaptureArgs } from "./mic-capture.mjs";
+import {
+  createFishHttpTts,
+  createSupertonicTts,
+  resampleS16To24k,
+} from "./tts-engines.mjs";
 import { createSpeakerId, pcm24kTo16k } from "./speaker-id.mjs";
 import { createTurnTracker, DEFAULT_VAD } from "./turn-gate.mjs";
 import { createVoiceMemory } from "./voice-memory.mjs";
+
+export {
+  createSherpaAsr,
+  resolveAsrLanguage,
+  resolveWhisperFiles,
+} from "./asr-engines.mjs";
+export {
+  createFishHttpTts,
+  createSupertonicTts,
+  resampleS16To24k,
+} from "./tts-engines.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -42,11 +67,28 @@ const TRANSCRIPT_CONTEXT_CHARS = 1200;
 const TRANSCRIPT_REPLAY_MS = 6 * 60 * 60 * 1000;
 
 export const LOCAL_VOICE_DEFAULTS = Object.freeze({
-  asrModel: "sherpa-onnx-whisper-base",
+  asrEngine: "parakeet",
+  asrModel: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+  whisperModel: WHISPER_DEFAULT_MODEL,
   vadModel: "silero_vad.onnx",
   ruVoice: "vits-piper-ru_RU-dmitri-medium/ru_RU-dmitri-medium.onnx",
   enVoice: "vits-piper-en_US-lessac-low/en_US-lessac-low.onnx",
   speakerModel: "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
+  voiceMode: "pipeline",
+  ttsProvider: "fish-http",
+  supertonicDir: ["sherpa-onnx-supertonic-3-tts-int8", "2026", "05", "11"].join(
+    "-",
+  ),
+  supertonicSid: 0,
+  supertonicSpeed: 1.0,
+  fishTtsModel: "s3-pro",
+  fishTtsReferenceId: "8ff3d6856bb34a839a0aba13485b3721",
+  fishTtsLatency: "balanced",
+  fishTtsSpeed: 1.0,
+  fishTtsDailyBudgetUsd: 0.25,
+  fishTtsPriceUsdPerMBytes: 15,
+  fishTtsTimeoutMs: 10000,
+  fishTtsCooldownMs: 15000,
   threads: 4,
   maxTokensPerSecond: 12,
   ttsIdleMs: 700,
@@ -117,6 +159,49 @@ export function resolveLocalVoiceConfig({
     : "piper";
   const logOverride = envStr(env, "LOCAL_VOICE_LOG");
   const transcriptOverride = envStr(env, "LOCAL_VOICE_TRANSCRIPT");
+  const voiceModeRaw = envStr(
+    env,
+    "LOCAL_VOICE_MODE",
+    LOCAL_VOICE_DEFAULTS.voiceMode,
+  ).toLowerCase();
+  const voiceMode = ["pipeline", "local", "realtime"].includes(voiceModeRaw)
+    ? voiceModeRaw
+    : LOCAL_VOICE_DEFAULTS.voiceMode;
+  const providerRaw = envStr(env, "LOCAL_VOICE_TTS_PROVIDER").toLowerCase();
+  const ttsProvider = ["fish-http", "local", "piper"].includes(providerRaw)
+    ? providerRaw
+    : voiceMode === "local"
+      ? "local"
+      : LOCAL_VOICE_DEFAULTS.ttsProvider;
+  const asrEngineEnv = envStr(env, "LOCAL_VOICE_ASR_ENGINE").toLowerCase();
+  const explicitEngine = ["parakeet", "whisper"].includes(asrEngineEnv)
+    ? asrEngineEnv
+    : "";
+  const asrModelOverride = envStr(env, "LOCAL_VOICE_ASR_MODEL");
+  let asrEngine;
+  let asrModel;
+  if (explicitEngine) {
+    asrEngine = explicitEngine;
+    const fallback =
+      asrEngine === "whisper"
+        ? LOCAL_VOICE_DEFAULTS.whisperModel
+        : LOCAL_VOICE_DEFAULTS.asrModel;
+    asrModel = modelPath(asrModelOverride, fallback);
+  } else if (asrModelOverride) {
+    asrModel = modelPath(asrModelOverride, LOCAL_VOICE_DEFAULTS.asrModel);
+    if (parakeetFilesPresent(asrModel)) asrEngine = "parakeet";
+    else if (whisperFilesPresent(asrModel)) asrEngine = "whisper";
+    else asrEngine = "parakeet";
+  } else {
+    asrEngine = "parakeet";
+    asrModel = modelPath("", LOCAL_VOICE_DEFAULTS.asrModel);
+  }
+  const fishLatency = envStr(
+    env,
+    "LOCAL_VOICE_FISH_TTS_LATENCY",
+    LOCAL_VOICE_DEFAULTS.fishTtsLatency,
+  ).toLowerCase();
+  const ledgerOverride = envStr(env, "LOCAL_VOICE_TTS_LEDGER_PATH");
   return {
     voiceDir: resolvedVoiceDir,
     localDir,
@@ -128,10 +213,10 @@ export function resolveLocalVoiceConfig({
     transcriptFile: transcriptOverride
       ? resolve(transcriptOverride)
       : join(localDir, "local-transcript.jsonl"),
-    asrModel: modelPath(
-      envStr(env, "LOCAL_VOICE_ASR_MODEL"),
-      LOCAL_VOICE_DEFAULTS.asrModel,
-    ),
+    asrEngine,
+    asrModel,
+    voiceMode,
+    ttsProvider,
     vadModel: modelPath(
       envStr(env, "LOCAL_VOICE_VAD_MODEL"),
       LOCAL_VOICE_DEFAULTS.vadModel,
@@ -252,31 +337,98 @@ export function resolveLocalVoiceConfig({
         envStr(env, "FISH_VOICE_NO_AUDIO"),
       ) === "1",
     bargeIn: envFlag(env, "LOCAL_VOICE_BARGE_IN", false),
+    supertonicDir: modelPath(
+      envStr(env, "LOCAL_VOICE_SUPERTONIC_DIR"),
+      LOCAL_VOICE_DEFAULTS.supertonicDir,
+    ),
+    supertonicSid: Math.max(
+      0,
+      Math.round(
+        envNum(
+          env,
+          "LOCAL_VOICE_SUPERTONIC_SID",
+          LOCAL_VOICE_DEFAULTS.supertonicSid,
+        ),
+      ),
+    ),
+    supertonicSpeed: Math.min(
+      2,
+      Math.max(
+        0.5,
+        envNum(
+          env,
+          "LOCAL_VOICE_SUPERTONIC_SPEED",
+          LOCAL_VOICE_DEFAULTS.supertonicSpeed,
+        ),
+      ),
+    ),
+    fishTtsModel: envStr(
+      env,
+      "LOCAL_VOICE_FISH_TTS_MODEL",
+      LOCAL_VOICE_DEFAULTS.fishTtsModel,
+    ),
+    fishTtsReferenceId: envStr(
+      env,
+      "LOCAL_VOICE_FISH_TTS_REF",
+      LOCAL_VOICE_DEFAULTS.fishTtsReferenceId,
+    ),
+    fishTtsLatency: fishLatency === "low" ? "low" : "balanced",
+    fishTtsSpeed: Math.min(
+      2,
+      Math.max(
+        0.5,
+        envNum(
+          env,
+          "LOCAL_VOICE_FISH_TTS_SPEED",
+          LOCAL_VOICE_DEFAULTS.fishTtsSpeed,
+        ),
+      ),
+    ),
+    fishTtsDailyBudgetUsd: Math.min(
+      100,
+      Math.max(
+        0,
+        envNum(
+          env,
+          "LOCAL_VOICE_TTS_DAILY_BUDGET_USD",
+          LOCAL_VOICE_DEFAULTS.fishTtsDailyBudgetUsd,
+        ),
+      ),
+    ),
+    fishTtsPriceUsdPerMBytes: Math.max(
+      0,
+      envNum(
+        env,
+        "LOCAL_VOICE_FISH_TTS_PRICE_USD_PER_M_BYTES",
+        LOCAL_VOICE_DEFAULTS.fishTtsPriceUsdPerMBytes,
+      ),
+    ),
+    fishTtsTimeoutMs: Math.max(
+      100,
+      envNum(
+        env,
+        "LOCAL_VOICE_FISH_TTS_TIMEOUT_MS",
+        LOCAL_VOICE_DEFAULTS.fishTtsTimeoutMs,
+      ),
+    ),
+    fishTtsCooldownMs: Math.max(
+      0,
+      envNum(
+        env,
+        "LOCAL_VOICE_FISH_TTS_COOLDOWN_MS",
+        LOCAL_VOICE_DEFAULTS.fishTtsCooldownMs,
+      ),
+    ),
+    ttsLedgerFile: ledgerOverride
+      ? resolve(ledgerOverride)
+      : join(localDir, "voice-tts-spend.json"),
   };
-}
-
-/** Whisper files in a model dir, preferring the int8 weights when present. */
-export function resolveWhisperFiles(modelDir) {
-  let names = [];
-  try {
-    names = readdirSync(modelDir);
-  } catch {
-    return null;
-  }
-  const pick = (suffix) => {
-    const hit = names.find((name) => name.endsWith(suffix));
-    return hit ? join(modelDir, hit) : null;
-  };
-  const encoder = pick("encoder.int8.onnx") ?? pick("encoder.onnx");
-  const decoder = pick("decoder.int8.onnx") ?? pick("decoder.onnx");
-  const tokens = pick("tokens.txt");
-  return encoder && decoder && tokens ? { encoder, decoder, tokens } : null;
 }
 
 /** Model files the client cannot start without; the speaker model is optional. */
 export function missingModelFiles(config) {
   const missing = [];
-  if (!resolveWhisperFiles(config.asrModel)) missing.push(config.asrModel);
+  for (const path of missingAsrFiles(config)) missing.push(path);
   if (!existsSync(config.vadModel)) missing.push(config.vadModel);
   for (const voice of [config.ruVoice, config.enVoice]) {
     if (!existsSync(voice)) missing.push(voice);
@@ -301,51 +453,23 @@ export function writeFatal({
   };
   try {
     stdout.write(`${JSON.stringify(payload)}\n`);
-  } catch {}
+  } catch {
+    /* best-effort */
+  }
   try {
     stderr.write(`local-voice-client: ${payload.code}: ${payload.message}\n`);
-  } catch {}
+  } catch {
+    /* best-effort */
+  }
   return payload;
 }
 
 // ── Language and audio helpers ───────────────────────────────────────────────
 
-/** Whisper language hint: empty for auto detection, else the base code. */
-export function resolveAsrLanguage(configured = "auto") {
-  const value = String(configured ?? "auto")
-    .trim()
-    .toLowerCase();
-  if (!value || value === "auto") return "";
-  return value.split("-")[0];
-}
-
 /** TTS voice language per reply: Cyrillic script wins, then the config value, else English. */
 export function languageForText(text, configured = "auto") {
   if (CYRILLIC_RE.test(String(text ?? ""))) return "ru";
   return resolveAsrLanguage(configured) === "ru" ? "ru" : "en";
-}
-
-/** Linear-interpolation resample of mono s16le PCM to the 24 kHz player rate. */
-export function resampleS16To24k(pcm, fromRate, toRate = RATE) {
-  if (!pcm || pcm.length < 2) return Buffer.alloc(0);
-  const inSamples = Math.floor(pcm.length / 2);
-  if (fromRate === toRate) return Buffer.from(pcm.subarray(0, inSamples * 2));
-  const outSamples = Math.max(1, Math.round((inSamples * toRate) / fromRate));
-  const out = Buffer.alloc(outSamples * 2);
-  const ratio = fromRate / toRate;
-  for (let i = 0; i < outSamples; i++) {
-    const position = i * ratio;
-    const index = Math.floor(position);
-    const fraction = position - index;
-    const a = pcm.readInt16LE(Math.min(index, inSamples - 1) * 2);
-    const b = index + 1 < inSamples ? pcm.readInt16LE((index + 1) * 2) : a;
-    const value = Math.max(
-      -32768,
-      Math.min(32767, Math.round(a + (b - a) * fraction)),
-    );
-    out.writeInt16LE(value, i * 2);
-  }
-  return out;
 }
 
 /** Sample rate recorded beside a piper voice (<model>.onnx.json). */
@@ -357,133 +481,6 @@ export function readVoiceSampleRate(voicePath, fallback = 22050) {
   } catch {
     return fallback;
   }
-}
-
-// ── ASR: whisper via sherpa-onnx, silero VAD gates each turn ────────────────
-
-function createSileroGate(sherpa, config) {
-  if (!sherpa?.Vad) return null;
-  const settings = config.silero;
-  const windowSize = settings.windowSize;
-  const vad = new sherpa.Vad(
-    {
-      sileroVad: {
-        model: config.vadModel,
-        threshold: settings.threshold,
-        minSilenceDuration: settings.minSilenceDuration,
-        minSpeechDuration: settings.minSpeechDuration,
-        windowSize,
-        maxSpeechDuration: settings.maxSpeechDuration,
-      },
-      sampleRate: ASR_RATE,
-      numThreads: 1,
-      provider: "cpu",
-      debug: 0,
-    },
-    30,
-  );
-  const flushSamples = Math.round(
-    ASR_RATE * Math.max(0.5, settings.minSilenceDuration + 0.35),
-  );
-  return {
-    detect(samples) {
-      vad.reset();
-      let segments = 0;
-      const push = (chunk) => {
-        vad.acceptWaveform(chunk);
-        while (!vad.isEmpty()) {
-          segments += 1;
-          vad.pop();
-        }
-      };
-      for (let off = 0; off < samples.length; off += windowSize) {
-        push(samples.subarray(off, Math.min(off + windowSize, samples.length)));
-      }
-      const zeros = new Float32Array(flushSamples);
-      for (let off = 0; off < zeros.length; off += windowSize) {
-        push(zeros.subarray(off, Math.min(off + windowSize, zeros.length)));
-      }
-      return segments;
-    },
-  };
-}
-
-export function createSherpaAsr({ sherpa, config, log = () => {} }) {
-  if (!sherpa?.OfflineRecognizer) {
-    throw new Error("sherpa-onnx-node is not available");
-  }
-  const files = resolveWhisperFiles(config.asrModel);
-  if (!files) {
-    throw new Error(`whisper model files not found in ${config.asrModel}`);
-  }
-  const language = resolveAsrLanguage(config.language);
-  const started = performance.now();
-  const recognizer = new sherpa.OfflineRecognizer({
-    featConfig: { sampleRate: ASR_RATE, featureDim: 80 },
-    modelConfig: {
-      whisper: {
-        encoder: files.encoder,
-        decoder: files.decoder,
-        language,
-        task: "transcribe",
-      },
-      tokens: files.tokens,
-      numThreads: config.threads,
-      provider: "cpu",
-      debug: 0,
-    },
-  });
-  const loadMs = Math.round(performance.now() - started);
-  const gate = createSileroGate(sherpa, config);
-  const maxTokensPerSecond = String(config.maxTokensPerSecond);
-  log("asr_ready", {
-    load_ms: loadMs,
-    language: language || "auto",
-    model: config.asrModel,
-    encoder: basename(files.encoder),
-    decoder: basename(files.decoder),
-    threads: config.threads,
-    max_tokens_per_second: config.maxTokensPerSecond,
-    silero: Boolean(gate),
-  });
-
-  async function transcribe(samples) {
-    const t0 = performance.now();
-    let segments = null;
-    let vadMs = 0;
-    if (gate) {
-      segments = gate.detect(samples);
-      vadMs = performance.now() - t0;
-      if (segments === 0) {
-        return {
-          text: "",
-          lang: null,
-          segments: 0,
-          vadMs: +vadMs.toFixed(1),
-          decodeMs: 0,
-        };
-      }
-    }
-    const stream = recognizer.createStream();
-    // The default 6 tokens/s cap truncates short Russian commands; 12 keeps
-    // them whole (measured on the phrase corpus).
-    stream.setOption("max_tokens_per_second", maxTokensPerSecond);
-    // The full turn audio goes to whisper: silero only decides whether speech
-    // is present. Decoding just the VAD segment clips the onset of a short
-    // phrase and measurably garbles Russian commands, while the turn gate
-    // already bounds the preroll and hangover silence around the speech.
-    stream.acceptWaveform({ samples, sampleRate: ASR_RATE });
-    const result = await recognizer.decodeAsync(stream);
-    return {
-      text: String(result?.text ?? "").trim(),
-      lang: result?.lang ?? null,
-      segments,
-      vadMs: +vadMs.toFixed(1),
-      decodeMs: +(performance.now() - t0 - vadMs).toFixed(1),
-    };
-  }
-
-  return { transcribe, loadMs };
 }
 
 // ── TTS: resident piper per language, resampled into pcmplay ─────────────────
@@ -515,20 +512,26 @@ export function createPcmPlayer({
       if (!chunk?.length) return;
       try {
         ensure().stdin.write(chunk);
-      } catch {}
+      } catch {
+        /* best-effort */
+      }
     },
     flush() {
       if (proc && proc.exitCode === null && proc.signalCode === null) {
         try {
           process.kill(proc.pid, "SIGUSR1");
-        } catch {}
+        } catch {
+          /* best-effort */
+        }
       }
     },
     stop() {
       if (proc && proc.exitCode === null && proc.signalCode === null) {
         try {
           proc.kill("SIGTERM");
-        } catch {}
+        } catch {
+          /* best-effort */
+        }
       }
       proc = null;
     },
@@ -736,11 +739,15 @@ export function createPiperTts({
       channels.delete(done.lang);
       try {
         channel?.proc?.kill?.("SIGTERM");
-      } catch {}
+      } catch {
+        /* best-effort */
+      }
     }
     try {
       player?.flush?.();
-    } catch {}
+    } catch {
+      /* best-effort */
+    }
     pump();
   }
 
@@ -754,12 +761,16 @@ export function createPiperTts({
     for (const channel of channels.values()) {
       try {
         channel.proc?.kill?.("SIGTERM");
-      } catch {}
+      } catch {
+        /* best-effort */
+      }
     }
     channels.clear();
     try {
       player?.stop?.();
-    } catch {}
+    } catch {
+      /* best-effort */
+    }
   }
 
   return {
@@ -771,6 +782,144 @@ export function createPiperTts({
   };
 }
 
+/** One tts facade for the session loop: primary provider, shared flush/isActive/shutdown. */
+export function createVoiceTtsPipeline({
+  provider = null,
+  ttsProvider = "fish-http",
+  fish = null,
+  local = null,
+  piper = null,
+} = {}) {
+  const selected = provider ?? ttsProvider ?? "fish-http";
+  const parts = [fish, local, piper].filter(Boolean);
+  const primary =
+    selected === "piper"
+      ? (piper ?? local ?? fish)
+      : selected === "local"
+        ? (local ?? piper ?? fish)
+        : (fish ?? local ?? piper);
+  return {
+    provider: selected,
+    speak(text, opts = {}) {
+      if (!primary || typeof primary.speak !== "function") {
+        return Promise.resolve({
+          lang: opts.lang ?? "en",
+          chars: String(text ?? "").length,
+          reason: "unavailable",
+          error: "unavailable",
+          firstByteMs: null,
+          bytes: 0,
+          sampleRate: null,
+          audioMs: 0,
+        });
+      }
+      return primary.speak(text, opts);
+    },
+    flush() {
+      for (const part of parts) {
+        try {
+          part.flush?.();
+        } catch {
+          // one engine failing to flush must not stop the others
+        }
+      }
+    },
+    shutdown() {
+      for (const part of parts) {
+        try {
+          part.shutdown?.();
+        } catch {
+          // one engine failing to shut down must not stop the others
+        }
+      }
+    },
+    isActive() {
+      return parts.some((part) => {
+        try {
+          return Boolean(part.isActive?.());
+        } catch {
+          return false;
+        }
+      });
+    },
+    voices: primary?.voices ?? [],
+  };
+}
+
+/** Build the configured TTS stack (Fish HTTP -> Supertonic -> Piper, or local/piper). */
+export function createLocalVoiceTts({
+  config,
+  sherpa = null,
+  player = null,
+  env = process.env,
+  log = () => {},
+  spawnImpl = null,
+  fetchImpl = null,
+  now = null,
+} = {}) {
+  const provider = config?.ttsProvider ?? "fish-http";
+  const piper = createPiperTts({
+    voices: {
+      ru: {
+        bin: config.piperBin,
+        model: config.ruVoice,
+        sampleRate: readVoiceSampleRate(config.ruVoice),
+      },
+      en: {
+        bin: config.piperBin,
+        model: config.enVoice,
+        sampleRate: readVoiceSampleRate(config.enVoice),
+      },
+    },
+    player,
+    idleMs: config.ttsIdleMs,
+    firstByteTimeoutMs: config.ttsFirstByteTimeoutMs,
+    echoTailMs: config.echoTailMs,
+    log,
+    ...(spawnImpl ? { spawnImpl } : {}),
+  });
+  if (provider === "piper") {
+    return createVoiceTtsPipeline({ provider, piper });
+  }
+  const supertonic = createSupertonicTts({
+    sherpa,
+    modelDir: config.supertonicDir,
+    sid: config.supertonicSid,
+    speed: config.supertonicSpeed,
+    player,
+    idleMs: config.ttsIdleMs,
+    firstByteTimeoutMs: config.ttsFirstByteTimeoutMs,
+    echoTailMs: config.echoTailMs,
+    piperFallback: piper,
+    log,
+    ...(now ? { now } : {}),
+  });
+  if (provider === "local") {
+    return createVoiceTtsPipeline({ provider, local: supertonic, piper });
+  }
+  const fish = createFishHttpTts({
+    apiKey: envStr(env, "FISH_API_KEY") || envStr(env, "FISH_AUDIO_API_KEY"),
+    model: config.fishTtsModel,
+    referenceId: config.fishTtsReferenceId,
+    latency: config.fishTtsLatency,
+    speed: config.fishTtsSpeed,
+    dailyBudgetUsd: config.fishTtsDailyBudgetUsd,
+    priceUsdPerMBytes: config.fishTtsPriceUsdPerMBytes,
+    timeoutMs: config.fishTtsTimeoutMs,
+    cooldownMs: config.fishTtsCooldownMs,
+    ledgerPath: config.ttsLedgerFile,
+    fetchImpl,
+    player,
+    fallbackTts: supertonic,
+    idleMs: config.ttsIdleMs,
+    firstByteTimeoutMs: config.ttsFirstByteTimeoutMs,
+    echoTailMs: config.echoTailMs,
+    log,
+    ...(now ? { now } : {}),
+  });
+  return createVoiceTtsPipeline({ provider, fish, local: supertonic, piper });
+}
+
 // ── Local child terminal: turn gate, ASR ask, addressee, TTS playback ────────
 
 export function createLocalVoiceClient({
@@ -778,7 +927,9 @@ export function createLocalVoiceClient({
   ipc = (message) => {
     try {
       process.stdout.write(`${JSON.stringify(message)}\n`);
-    } catch {}
+    } catch {
+      /* best-effort */
+    }
   },
   log = () => {},
   asr = null,
@@ -860,7 +1011,9 @@ export function createLocalVoiceClient({
     while (entries.length > TRANSCRIPT_MAX_ENTRIES) entries.shift();
     try {
       recordTranscriptEntry?.(entry);
-    } catch {}
+    } catch {
+      /* best-effort */
+    }
   }
 
   function recentEntries(maxChars) {
@@ -1109,7 +1262,7 @@ export function createLocalVoiceClient({
     if (shuttingDown) return;
     refreshConfig();
     const started = now();
-    let result = null;
+    let result;
     try {
       result = asr ? await asr.transcribe(pcm24kTo16k(turn.pcm)) : null;
     } catch (err) {
@@ -1418,12 +1571,16 @@ function createLog(config) {
     if (statSync(config.logFile).size > 2_000_000) {
       renameSync(config.logFile, `${config.logFile}.1`);
     }
-  } catch {}
+  } catch {
+    /* best-effort */
+  }
   return function log(kind, data) {
     const line = `${new Date().toISOString()} ${kind}${data === undefined ? "" : " " + JSON.stringify(data)}\n`;
     try {
       appendFileSync(config.logFile, line);
-    } catch {}
+    } catch {
+      /* best-effort */
+    }
   };
 }
 
@@ -1437,7 +1594,9 @@ function loadTranscript(file) {
         if (entry && entry.role && typeof entry.text === "string") {
           out.push(entry);
         }
-      } catch {}
+      } catch {
+        /* best-effort */
+      }
     }
     return out;
   } catch {
@@ -1450,7 +1609,9 @@ function loadSherpa(voiceDir) {
   for (const base of bases) {
     try {
       return createRequire(join(base, "package.json"))("sherpa-onnx-node");
-    } catch {}
+    } catch {
+      /* best-effort */
+    }
   }
   try {
     return require("sherpa-onnx-node");
@@ -1601,8 +1762,12 @@ async function runSelfTest(argv, { env = process.env } = {}) {
         ok: true,
         mode: "self-test",
         modelsDir: config.modelsDir,
+        asrEngine: config.asrEngine,
         asrModel: config.asrModel,
         vadModel: config.vadModel,
+        ttsProvider: config.ttsProvider,
+        voiceMode: config.voiceMode,
+        supertonicDir: config.supertonicDir,
         ruVoice: config.ruVoice,
         enVoice: config.enVoice,
         speakerModel: config.speakerModel,
@@ -1642,28 +1807,19 @@ async function runSelfTest(argv, { env = process.env } = {}) {
     }
   }
   if (sayArg) {
-    const tts = createPiperTts({
-      voices: {
-        ru: {
-          bin: config.piperBin,
-          model: config.ruVoice,
-          sampleRate: readVoiceSampleRate(config.ruVoice),
-        },
-        en: {
-          bin: config.piperBin,
-          model: config.enVoice,
-          sampleRate: readVoiceSampleRate(config.enVoice),
-        },
-      },
-      player: { write() {}, flush() {}, stop() {} },
-      idleMs: 400,
-      echoTailMs: 0,
+    const sherpa =
+      config.ttsProvider === "piper" ? null : loadSherpa(config.voiceDir);
+    const tts = createLocalVoiceTts({
+      config,
+      sherpa,
+      player: null,
+      env,
       log: () => {},
     });
     const lang = languageForText(sayArg, config.language);
     const result = await tts.speak(sayArg, { lang });
     tts.shutdown();
-    out.tts = { say: sayArg, lang, ...result };
+    out.tts = { say: sayArg, lang, provider: config.ttsProvider, ...result };
   }
   process.stdout.write(`${JSON.stringify(out)}\n`);
   return out.ok ? 0 : 1;
@@ -1695,12 +1851,16 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   }
   try {
     mkdirSync(config.localDir, { recursive: true });
-  } catch {}
+  } catch {
+    /* best-effort */
+  }
   const log = createLog(config);
   const ipc = (message) => {
     try {
       process.stdout.write(`${JSON.stringify(message)}\n`);
-    } catch {}
+    } catch {
+      /* best-effort */
+    }
   };
   // Tell the parent the child is alive before the blocking model load.
   ipc({
@@ -1739,23 +1899,11 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         bin: fileURLToPath(new URL("./pcmplay", import.meta.url)),
         log,
       });
-  const tts = createPiperTts({
-    voices: {
-      ru: {
-        bin: config.piperBin,
-        model: config.ruVoice,
-        sampleRate: readVoiceSampleRate(config.ruVoice),
-      },
-      en: {
-        bin: config.piperBin,
-        model: config.enVoice,
-        sampleRate: readVoiceSampleRate(config.enVoice),
-      },
-    },
+  const tts = createLocalVoiceTts({
+    config,
+    sherpa,
     player,
-    idleMs: config.ttsIdleMs,
-    firstByteTimeoutMs: config.ttsFirstByteTimeoutMs,
-    echoTailMs: config.echoTailMs,
+    env,
     log,
   });
 
@@ -1796,7 +1944,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     recordTranscriptEntry: (entry) => {
       try {
         appendFileSync(config.transcriptFile, `${JSON.stringify(entry)}\n`);
-      } catch {}
+      } catch {
+        /* best-effort */
+      }
     },
     reloadVoiceConfig: () => {
       const next = loadVoiceConfig({ dir: config.voiceDir, env });
@@ -1813,13 +1963,19 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       if (heartbeatLog) clearInterval(heartbeatLog);
       try {
         rl?.close?.();
-      } catch {}
+      } catch {
+        /* best-effort */
+      }
       try {
         process.stdin.destroy();
-      } catch {}
+      } catch {
+        /* best-effort */
+      }
       try {
         mic?.kill?.("SIGTERM");
-      } catch {}
+      } catch {
+        /* best-effort */
+      }
       exitWhenFlushed(exitCode);
     },
   });
@@ -1846,7 +2002,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     }
     try {
       mic?.kill?.("SIGKILL");
-    } catch {}
+    } catch {
+      /* best-effort */
+    }
     mic = null;
     startMic();
   }
@@ -1942,8 +2100,12 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     client: "local",
     voice_dir: config.voiceDir,
     models_dir: config.modelsDir,
+    asr_engine: config.asrEngine,
     asr_model: config.asrModel,
     vad_model: config.vadModel,
+    tts_provider: config.ttsProvider,
+    voice_mode: config.voiceMode,
+    supertonic_dir: config.supertonicDir,
     ru_voice: config.ruVoice,
     en_voice: config.enVoice,
     speaker: speaker ? "ready" : "unavailable",

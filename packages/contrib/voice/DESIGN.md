@@ -219,3 +219,58 @@ would make it generic: no three equal feature tiles, no coloured left rail on ev
 card, no icon topper above every heading, no stat monument, no bounce easing, and
 no center stack of everything. The page's single accent rule is a horizontal
 hairline timeline rail, not a stripe on card edges.
+
+## Local voice pipeline engine
+
+The local voice child (`local-voice-client.mjs`) feeds one session loop with
+ASR and TTS seams. The microphone path is Parakeet TDT v3 int8
+(`nemo_transducer`, `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`) behind a
+Silero VAD gate; Whisper is available only with `LOCAL_VOICE_ASR_ENGINE=whisper`
+or an explicit `LOCAL_VOICE_ASR_MODEL` directory. Parakeet files are
+`encoder.int8.onnx` (with `encoder.int8.weights` beside it), `decoder.int8.onnx`,
+`joiner.int8.onnx` and `tokens.txt`; `ort.config` switches the provider string
+to `cpu:<model dir>/ort.config`. Missing Parakeet files fail `asr_init_failed`
+instead of falling back to Whisper. Every ASR turn goes through Silero first:
+zero segments return an empty transcript without touching the recognizer.
+
+The reply path is one serial utterance queue with three engines sharing
+`speak`, `flush`, `isActive` and `shutdown`:
+
+| Provider              | Engine                                                   | Output                                             |
+| --------------------- | -------------------------------------------------------- | -------------------------------------------------- |
+| `fish-http` (default) | `createFishHttpTts`, `POST /v1/tts` with `model: s3-pro` | raw s16le PCM at 24 kHz, streamed chunk by chunk   |
+| `local`               | `createSupertonicTts`, `sherpa.OfflineTts`               | sentence by sentence, 44.1 kHz resampled to 24 kHz |
+| `piper`               | `createPiperTts`, resident `piper --output-raw`          | legacy fallback voice                              |
+
+Fallback order is Fish HTTP, then Supertonic 3, then Piper. `flush()` aborts
+the active request or generation, clears the player ring buffer, resolves the
+pending `speak()` promise as `flushed`, bumps an epoch token so late chunks
+never reach the player, and keeps the `echoTailMs` gate on natural completion.
+A multi-sentence utterance stays synthesizing until its last sentence is done,
+then waits `idleMs` since the last player write before settling as `idle`.
+`firstByteTimeoutMs` bounds only the time from utterance start to the first
+PCM byte, never the gap between sentences.
+
+### Fish HTTP cost and failure contract
+
+The spend ledger lives at `<local dir>/voice-tts-spend.json` (override
+`LOCAL_VOICE_TTS_LEDGER_PATH`) and holds
+`{ day, bytes, requests, updatedAt }` for the current UTC day. It is reread
+before each request and written with temp file plus rename once 2xx headers
+arrive; the full `Buffer.byteLength(text, "utf8")` count is charged even if a
+barge-in cuts the stream. `estimatedUsd = bytes * pricePerMBytes / 1_000_000`
+with default price `$15` per 1M UTF-8 bytes and daily budget `$0.25`. A corrupt
+ledger is renamed to `voice-tts-spend.json.corrupt-<timestamp>` and treated as
+zero bytes. Budget `0` disables Fish HTTP entirely.
+
+| Condition                                                   | Fish state                          | Reply path                              |
+| ----------------------------------------------------------- | ----------------------------------- | --------------------------------------- |
+| Missing API key, budget exceeded, zero budget               | no request                          | local fallback                          |
+| `402`, `401`, `403`, `400` (and other non-429 4xx)          | disabled for that UTC day           | local fallback                          |
+| `429`, 5xx, network error, timeout                          | cooldown `fishTtsCooldownMs` (15 s) | local fallback                          |
+| Failure before any PCM byte reached the player              | cooldown or day disable             | full sentence through local fallback    |
+| Stream error after at least one PCM byte reached the player | cooldown                            | `stream_cut` stats, no second full read |
+| Supertonic model missing or `generate` throws before audio  | unchanged                           | Piper fallback for that utterance       |
+
+Credentials are read from `apiKey` or `FISH_API_KEY` / `FISH_AUDIO_API_KEY` and
+never logged. Errors log status or reason only, never a response body.
