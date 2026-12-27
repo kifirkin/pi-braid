@@ -45,6 +45,7 @@ import { createControllerLoop } from "../loop.mjs";
 import {
   buildVoicePlan,
   classifyGoal,
+  classifyVoiceRequest,
   clipText,
   confirmRefusalText,
   createVoiceDriver,
@@ -54,6 +55,7 @@ import {
   describeProposal,
   formatStatusText,
   HELP_TEXT,
+  isSteeringDirective,
   normalizeVoiceStatus,
   readVoiceStatus,
   requiresFishKey,
@@ -293,6 +295,53 @@ function makeFakeSessionFactory({ autoSettle = true } = {}) {
   return runner;
 }
 
+function deterministicDecider(input) {
+  const base = classifyVoiceRequest(input.text);
+  if (base.intent === "new_goal") {
+    return Promise.resolve({
+      ok: true,
+      action: "goal.new",
+      text: "",
+      goal: base.goal,
+      confirmOk: null,
+    });
+  }
+  if (base.intent === "chat") {
+    return Promise.resolve({
+      ok: true,
+      action: "chat",
+      text: base.answer ?? "",
+      goal: "",
+      confirmOk: null,
+    });
+  }
+  if (base.intent === "goal" || base.intent === "free") {
+    if (isSteeringDirective(input.text)) {
+      return Promise.resolve({
+        ok: true,
+        action: "goal.steer",
+        text: "",
+        goal: input.text,
+        confirmOk: null,
+      });
+    }
+    return Promise.resolve({
+      ok: true,
+      action: "goal.new",
+      text: "",
+      goal: base.goal ?? base.text,
+      confirmOk: null,
+    });
+  }
+  return Promise.resolve({
+    ok: false,
+    action: "chat",
+    text: "",
+    goal: "",
+    confirmOk: null,
+  });
+}
+
 function startDriver(t, overrides = {}) {
   const dir = tempDir(t, "jev-voice-driver-");
   const voiceDir = join(dir, "voice");
@@ -313,6 +362,7 @@ function startDriver(t, overrides = {}) {
     pollMs: 5,
     childFactory: () => child,
     sessionRunner,
+    chatDecider: deterministicDecider,
     log: (kind, data) => logs.push({ kind, data }),
     logFile: join(dir, "driver.log"),
     installSignals: false,
@@ -1004,6 +1054,8 @@ test("writeVoiceStatus writes the exact Desk shape atomically with mode 0600", (
   assert.deepEqual(Object.keys(raw), [
     "running",
     "listening",
+    "listeningReason",
+    "connection",
     "pid",
     "startedAt",
     "updatedAt",
@@ -1049,6 +1101,8 @@ test("voice status normalization clips text, keeps ISO timestamps and nulls miss
   assert.deepEqual(record, {
     running: true,
     listening: false,
+    listeningReason: null,
+    connection: null,
     pid: null,
     startedAt: new Date(1772323200000).toISOString(),
     updatedAt: new Date(1772323205000).toISOString(),
@@ -1113,11 +1167,19 @@ test("confirmation and status speech helpers describe actions and TTLs", () => {
       status: "done",
       reason: "goal_reached",
     }),
-    "Done: open Calculator.",
+    "Done.",
   );
   assert.equal(
     sessionSettledSpeech("open Calculator", { status: "done", reason: "stop" }),
-    "Finished: open Calculator.",
+    "Done.",
+  );
+  assert.equal(
+    sessionSettledSpeech("open Calculator", {
+      status: "done",
+      reason: "goal_reached",
+      answer: "Calculator is open.",
+    }),
+    "Calculator is open.",
   );
   assert.match(
     sessionSettledSpeech("open Calculator", {
@@ -1138,7 +1200,7 @@ test("driver: stop aborts the active session, replies stopped and clears the sta
   const h = startDriver(t);
   h.child.emitAsk({ id: "a1", request: "play Dune 2" });
   await waitFor(() => h.child.answerFor("a1") !== null, "start reply");
-  assert.equal(h.child.answerFor("a1"), "Starting: Play Dune 2.");
+  assert.equal(h.child.answerFor("a1"), "On it, starting now.");
   assert.equal(h.sessionRunner.sessions.length, 1);
   const session = h.sessionRunner.sessions[0];
   assert.equal(session.goal, "Play Dune 2");
@@ -1224,11 +1286,12 @@ test("driver: free speech steers the active session with a language-matched ack"
   const session = h.sessionRunner.sessions[0];
   h.child.emitAsk({ id: "g1", request: "go left" });
   await waitFor(() => h.child.answerFor("g1") !== null, "steer reply");
-  assert.equal(h.child.answerFor("g1"), "Steering: go left.");
+  assert.equal(h.child.answerFor("g1"), "Got it.");
   assert.deepEqual(session.steers, ["go left"]);
+  h.clock.advance(9000);
   h.child.emitAsk({ id: "g2", request: "нажми вправо" });
   await waitFor(() => h.child.answerFor("g2") !== null, "ru steer reply");
-  assert.equal(h.child.answerFor("g2"), "Уточняю цель: нажми вправо.");
+  assert.equal(h.child.answerFor("g2"), "Принял.");
   assert.deepEqual(session.steers, ["go left", "нажми вправо"]);
   assert.equal(h.sessionRunner.sessions.length, 1);
 });
@@ -1237,7 +1300,7 @@ test("driver: free speech with no session starts one with the spoken goal verbat
   const h = startDriver(t);
   h.child.emitAsk({ id: "s1", request: "open Calculator" });
   await waitFor(() => h.child.answerFor("s1") !== null, "start reply");
-  assert.equal(h.child.answerFor("s1"), "Starting: open Calculator.");
+  assert.equal(h.child.answerFor("s1"), "On it, starting now.");
   const first = h.sessionRunner.sessions[0];
   assert.equal(first.goal, "open Calculator");
   assert.equal(first.kind, "computer");
@@ -1247,15 +1310,13 @@ test("driver: free speech with no session starts one with the spoken goal verbat
   h.child.emitAsk({ id: "s2", request: "стоп" });
   await waitFor(() => h.child.answerFor("s2") !== null, "stop reply");
 
+  h.clock.advance(9000);
   h.child.emitAsk({
     id: "s3",
     request: "play Prince of Persia from ~/projects/dosbox/PERSIA",
   });
   await waitFor(() => h.child.answerFor("s3") !== null, "play start reply");
-  assert.equal(
-    h.child.answerFor("s3"),
-    "Starting: Play Prince of Persia from ~/projects/dosbox/PERSIA.",
-  );
+  assert.equal(h.child.answerFor("s3"), "On it, starting now.");
   const second = h.sessionRunner.sessions[1];
   assert.equal(
     second.goal,
@@ -1273,6 +1334,7 @@ test("driver: replacing the goal stops the old session cleanly, awaits settle an
   const first = runner.sessions[0];
   assert.equal(first.goal, "Play Dune 2");
 
+  h.clock.advance(9000);
   h.child.emitAsk({ id: "a2", request: "change game to Prince of Persia" });
   await waitFor(() => first.aborts.length === 1, "old session abort");
   await sleep(30);
@@ -1286,7 +1348,7 @@ test("driver: replacing the goal stops the old session cleanly, awaits settle an
   first.finish({ status: "stopped_by_owner", reason: "owner_stop", steps: [] });
   await waitFor(() => h.child.answerFor("a2") !== null, "change answer");
   assert.equal(runner.sessions.length, 2);
-  assert.equal(h.child.answerFor("a2"), "Starting: Play Prince of Persia.");
+  assert.equal(h.child.answerFor("a2"), "On it, starting now.");
   const second = runner.sessions[1];
   assert.equal(second.goal, "Play Prince of Persia");
   assert.equal(second.kind, "computer");
@@ -1302,9 +1364,10 @@ test("driver: explicit new goal and RU new goal replace the active session", asy
   const h = startDriver(t);
   h.child.emitAsk({ id: "a1", request: "play Dune 2" });
   await waitFor(() => h.child.answerFor("a1") !== null, "start reply");
+  h.clock.advance(9000);
   h.child.emitAsk({ id: "a2", request: "new goal: open Calculator" });
   await waitFor(() => h.child.answerFor("a2") !== null, "new goal reply");
-  assert.equal(h.child.answerFor("a2"), "Starting: open Calculator.");
+  assert.equal(h.child.answerFor("a2"), "On it, starting now.");
   assert.equal(h.sessionRunner.sessions.length, 2);
   assert.equal(h.sessionRunner.sessions[0].aborts.length, 1);
   assert.equal(h.sessionRunner.sessions[1].goal, "open Calculator");
@@ -1487,7 +1550,7 @@ test("driver: natural session finish speaks a summary via say and clears the ses
     steps: [{ action: "stop" }, { action: "stop" }],
   });
   await waitFor(() => h.child.says().length === 1, "finish say");
-  assert.equal(h.child.says()[0].text, "Done: open Calculator.");
+  assert.equal(h.child.says()[0].text, "Done.");
   assert.equal(h.readStatus().activeSession, null);
   await waitFor(() => h.readStatus().activeSession === null, "status cleared");
   const settled = h.events("voice_session_settled");
@@ -1502,7 +1565,7 @@ test("driver: a long controller step does not block reading the next ask", async
   await waitFor(() => h.child.answerFor("a2") !== null, "status answered fast");
   assert.match(h.child.answerFor("a2"), /Goal: open Calculator|No session/);
   await waitFor(() => h.child.answerFor("a1") !== null, "start answered");
-  assert.equal(h.child.answerFor("a1"), "Starting: open Calculator.");
+  assert.equal(h.child.answerFor("a1"), "On it, starting now.");
 });
 
 test("driver: child exit shuts down the session and writes a not-running status", async (t) => {
@@ -1564,12 +1627,8 @@ test("driver: voice-status.json stays fresh, clipped and key-free across ask, re
   await waitFor(() => h.child.answerFor("a1") !== null, "start reply");
   const after = h.readStatus();
   assert.equal(after.lastAsk.text.length, STATUS_TEXT_MAX);
-  assert.equal(after.lastReply.text.length, STATUS_TEXT_MAX);
-  assert.equal(
-    after.lastReply.text.startsWith("Starting: open Calculator x"),
-    true,
-  );
-  assert.equal(after.lastReply.text.startsWith(`Starting: ${long}.`), false);
+  assert.equal(after.lastReply.text, "On it, starting now.");
+  assert.equal(JSON.stringify(after).includes(long), false);
   assert.equal(JSON.stringify(after).includes("test-key"), false);
   assert.equal(after.activeSession.goal.length, STATUS_TEXT_MAX);
   assert.equal(after.activeSession.steps, 0);
@@ -1688,6 +1747,7 @@ test("driver guidance reaches a real loop decision and lands in the run audit", 
     pollMs: 5,
     childFactory: () => child,
     sessionRunner,
+    chatDecider: deterministicDecider,
     log: () => {},
     logFile: join(dir, "driver.log"),
     childStopTimeoutMs: 80,
@@ -1708,11 +1768,11 @@ test("driver guidance reaches a real loop decision and lands in the run audit", 
 
   child.emitAsk({ id: "g1", request: "go left" });
   await waitFor(() => child.answerFor("g1") !== null, "steer ack");
-  assert.equal(child.answerFor("g1"), "Steering: go left.");
+  assert.equal(child.answerFor("g1"), "Got it.");
   releasePerceive();
   await waitFor(() => loopResult !== null, "loop finished");
   await waitFor(() => child.says().length === 1, "finish say");
-  assert.equal(child.says()[0].text, "Finished: open Calculator.");
+  assert.equal(child.says()[0].text, "Done.");
   assert.equal(decideInputs.length, 2);
   assert.deepEqual(decideInputs[1].ownerNotes, ["go left"]);
   assert.deepEqual(loopResult.summary.guidance, ["go left"]);
@@ -2093,6 +2153,31 @@ test("runVoice live path drives the injected child and session runner to shutdow
   const dir = tempDir(t, "jev-voice-cli-run-");
   const child = new FakeVoiceChild();
   const runner = makeFakeSessionFactory();
+  const originalFetch = globalThis.fetch;
+  let fetched = 0;
+  globalThis.fetch = async () => {
+    fetched += 1;
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                action: "goal.new",
+                text: "",
+                goal: "open Calculator",
+              }),
+            },
+          },
+        ],
+      }),
+    };
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
   const resultPromise = runVoice(
     [
       "--enable",
@@ -2105,7 +2190,10 @@ test("runVoice live path drives the injected child and session runner to shutdow
       "--json",
     ],
     {
-      env: minimalEnv(dir, { FISH_API_KEY: "fish-run-secret" }),
+      env: minimalEnv(dir, {
+        FISH_API_KEY: "fish-run-secret",
+        AGENT_ZERO_API_KEY_P0: "test-llm-key",
+      }),
       zshenvText: "",
       log: () => {},
       logFile: join(dir, "driver.log"),
@@ -2125,6 +2213,7 @@ test("runVoice live path drives the injected child and session runner to shutdow
   child.emitAsk({ id: "a1", request: "open Calculator" });
   await waitFor(() => child.answerFor("a1") !== null, "start reply");
   assert.equal(runner.sessions.length, 1);
+  assert.equal(fetched, 1);
   const status = readVoiceStatus(join(dir, "state"));
   assert.equal(status.activeSession.goal, "open Calculator");
   child.emitAsk({ id: "a2", request: "stop" });
@@ -2238,6 +2327,7 @@ test("tamper controls: dropping the steer call or the mailbox write reddens the 
       pollMs: 5,
       childFactory: () => child,
       sessionRunner: runner,
+      chatDecider: deterministicDecider,
       log: () => {},
       logFile: join(dir, "driver.log"),
       childStopTimeoutMs: 50,
@@ -2290,6 +2380,7 @@ test("tamper controls: dropping the steer call or the mailbox write reddens the 
       pollMs: 5,
       childFactory: () => child,
       sessionRunner: runner,
+      chatDecider: deterministicDecider,
       log: () => {},
       logFile: join(dir, "driver.log"),
       childStopTimeoutMs: 50,
@@ -2510,7 +2601,7 @@ test("driver: child env defaults FISH_VOICE_IDLE_DISCONNECT_MS to 45000 and resp
   assert.equal(seenEnv2.FISH_VOICE_DAILY_MAX_SPEND_USD, "3.5");
 });
 
-test("driver: guard IPC surfaces credit pause on Desk lastReply once per transition and keeps the 9-key status shape", async (t) => {
+test("driver: guard IPC surfaces credit pause on Desk lastReply once per transition and keeps the status shape", async (t) => {
   const h = startDriver(t);
   h.child.emitRaw(
     `${JSON.stringify({ type: "listening", listening: true, connection: "idle", reason: "credit_floor" })}\n`,
@@ -2533,6 +2624,8 @@ test("driver: guard IPC surfaces credit pause on Desk lastReply once per transit
   assert.deepEqual(Object.keys(listed), [
     "running",
     "listening",
+    "listeningReason",
+    "connection",
     "pid",
     "startedAt",
     "updatedAt",
@@ -2541,6 +2634,8 @@ test("driver: guard IPC surfaces credit pause on Desk lastReply once per transit
     "activeSession",
     "pendingConfirmId",
   ]);
+  assert.equal(listed.listeningReason, "credit_floor");
+  assert.equal(listed.connection, "idle");
   assert.equal(
     listed.listening,
     true,

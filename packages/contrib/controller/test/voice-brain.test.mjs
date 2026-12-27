@@ -59,6 +59,10 @@ function makeClock(startMs = Date.parse("2026-03-01T00:00:00.000Z")) {
       return value;
     },
     peek: () => value,
+    advance(ms) {
+      value += ms;
+      return value;
+    },
   };
 }
 
@@ -186,6 +190,53 @@ function makeFakeSessionFactory() {
   return runner;
 }
 
+function deterministicDecider(input) {
+  const base = classifyVoiceRequest(input.text);
+  if (base.intent === "new_goal") {
+    return Promise.resolve({
+      ok: true,
+      action: "goal.new",
+      text: "",
+      goal: base.goal,
+      confirmOk: null,
+    });
+  }
+  if (base.intent === "chat") {
+    return Promise.resolve({
+      ok: true,
+      action: "chat",
+      text: base.answer ?? "",
+      goal: "",
+      confirmOk: null,
+    });
+  }
+  if (base.intent === "goal" || base.intent === "free") {
+    if (isSteeringDirective(input.text)) {
+      return Promise.resolve({
+        ok: true,
+        action: "goal.steer",
+        text: "",
+        goal: input.text,
+        confirmOk: null,
+      });
+    }
+    return Promise.resolve({
+      ok: true,
+      action: "goal.new",
+      text: "",
+      goal: base.goal ?? base.text,
+      confirmOk: null,
+    });
+  }
+  return Promise.resolve({
+    ok: false,
+    action: "chat",
+    text: "",
+    goal: "",
+    confirmOk: null,
+  });
+}
+
 function startDriver(
   t,
   {
@@ -215,6 +266,7 @@ function startDriver(
     childFactory: () => child,
     sessionRunner: runner,
     chatAnswer,
+    chatDecider: deterministicDecider,
     log: (kind, data) => logs.push({ kind, data }),
     logFile: join(dir, "driver.log"),
     installSignals: false,
@@ -692,7 +744,7 @@ test("driver: the Dustbox directive replaces a bogus active session with an hone
   h.child.emitAsk({ id: "d1", request: dustbox });
   await waitFor(() => h.child.answerFor("d1") !== null, "dustbox reply");
   const reply = h.child.answerFor("d1");
-  assert.equal(reply, `Запускаю: ${dustbox}.`);
+  assert.equal(reply, "Хорошо, делаю.");
   assert.notEqual(reply, "Понял.");
   assert.notEqual(reply, "OK.");
   assert.equal(first.steers.length, 0, "the bogus session is not steered");
@@ -711,17 +763,19 @@ test("driver: short steering directives steer with honest acks and unrelated dir
   const first = h.sessionRunner.sessions[0];
   h.child.emitAsk({ id: "g1", request: "go left" });
   await waitFor(() => h.child.answerFor("g1") !== null, "steer reply");
-  assert.equal(h.child.answerFor("g1"), "Steering: go left.");
+  assert.equal(h.child.answerFor("g1"), "Got it.");
   assert.deepEqual(first.steers, ["go left"]);
+  h.clock.advance(9000);
   h.child.emitAsk({ id: "g2", request: "type: dosbox-x then enter" });
   await waitFor(() => h.child.answerFor("g2") !== null, "ru/free steer reply");
-  assert.equal(h.child.answerFor("g2"), "Steering: type: dosbox-x then enter.");
+  assert.equal(h.child.answerFor("g2"), "Got it.");
   assert.equal(first.steers.length, 2);
   assert.equal(h.sessionRunner.sessions.length, 1);
 
+  h.clock.advance(9000);
   h.child.emitAsk({ id: "g3", request: "open Notes" });
   await waitFor(() => h.child.answerFor("g3") !== null, "replace reply");
-  assert.equal(h.child.answerFor("g3"), "Starting: open Notes.");
+  assert.equal(h.child.answerFor("g3"), "On it, starting now.");
   assert.equal(first.aborts.length, 1);
   assert.equal(h.sessionRunner.sessions.length, 2);
   assert.equal(h.sessionRunner.sessions[1].goal, "open Notes");
@@ -733,11 +787,12 @@ test("driver: a finished loop falls back to a fresh goal without a double reply"
   await waitFor(() => h.child.answerFor("s1") !== null, "start reply");
   const first = h.sessionRunner.sessions[0];
   first.steerResult = { ok: false, reason: "loop_finished" };
+  h.clock.advance(9000);
   h.child.emitAsk({ id: "g1", request: "go left" });
   await waitFor(() => h.child.answerFor("g1") !== null, "fresh start reply");
   assert.equal(h.sessionRunner.sessions.length, 2);
   assert.equal(h.sessionRunner.sessions[1].goal, "go left");
-  assert.equal(h.child.answerFor("g1"), "Starting: go left.");
+  assert.equal(h.child.answerFor("g1"), "On it, starting now.");
   assert.equal(h.child.answersFor("g1").length, 1, "one reply per ask");
 });
 
@@ -804,7 +859,7 @@ test("driver: Russian start ack and Russian settled speech follow the caller's l
   const h = startDriver(t);
   h.child.emitAsk({ id: "s1", request: "открой блокнот" });
   await waitFor(() => h.child.answerFor("s1") !== null, "ru start reply");
-  assert.equal(h.child.answerFor("s1"), "Запускаю: открой блокнот.");
+  assert.equal(h.child.answerFor("s1"), "Хорошо, делаю.");
   const session = h.sessionRunner.sessions[0];
   assert.equal(session.goal, "открой блокнот");
   session.finish({
@@ -813,42 +868,71 @@ test("driver: Russian start ack and Russian settled speech follow the caller's l
     steps: [{ action: "stop" }],
   });
   await waitFor(() => h.child.says().length === 1, "ru settle say");
-  assert.equal(h.child.says()[0].text, "Готово: открой блокнот.");
+  assert.equal(h.child.says()[0].text, "Готово.");
 });
 
-test("sessionSettledSpeech: English strings are unchanged and Russian variants are localized", () => {
+test("sessionSettledSpeech: short non-echo outcomes, summaries and Russian variants", () => {
   assert.equal(
     sessionSettledSpeech("open Calculator", {
       status: "done",
       reason: "goal_reached",
     }),
-    "Done: open Calculator.",
+    "Done.",
   );
   assert.equal(
     sessionSettledSpeech("open Calculator", { status: "done", reason: "stop" }),
-    "Finished: open Calculator.",
+    "Done.",
+  );
+  assert.equal(
+    sessionSettledSpeech("open Calculator", {
+      status: "done",
+      reason: "goal_reached",
+      answer: "Calculator is open.",
+    }),
+    "Calculator is open.",
+  );
+  assert.equal(
+    sessionSettledSpeech("open Calculator", {
+      status: "done",
+      reason: "goal_reached",
+      summary: "There are 3 unread emails.",
+    }),
+    "There are 3 unread emails.",
+  );
+  assert.equal(
+    sessionSettledSpeech("open Calculator", {
+      status: "done",
+      reason: "goal_reached",
+      summary: "open Calculator",
+    }),
+    "Done.",
+    "a summary equal to the raw goal is not echoed",
   );
   assert.equal(
     sessionSettledSpeech("open Calculator", { status: "stopped_by_owner" }),
-    "Stopped: open Calculator.",
+    "Stopped.",
   );
   assert.equal(
     sessionSettledSpeech("open Calculator", { status: "max_steps" }),
-    "Stopped at the step limit: open Calculator.",
+    "Stopped at the step limit.",
   );
   assert.equal(
     sessionSettledSpeech("open Calculator", {
       status: "escalated",
       question: "Which button?",
     }),
-    "The controller needs your input for open Calculator. Which button?",
+    "I need your input. Which button?",
+  );
+  assert.equal(
+    sessionSettledSpeech("open Calculator", { status: "needs_owner" }),
+    "I need your input.",
   );
   assert.equal(
     sessionSettledSpeech("open Calculator", {
       status: "error",
       reason: "boom",
     }),
-    "The controller stopped with an error: boom.",
+    "Something went wrong: boom.",
   );
 
   assert.equal(
@@ -857,11 +941,11 @@ test("sessionSettledSpeech: English strings are unchanged and Russian variants a
       { status: "done", reason: "goal_reached" },
       "ru",
     ),
-    "Готово: открой блокнот.",
+    "Готово.",
   );
   assert.equal(
     sessionSettledSpeech("открой блокнот", { status: "done" }, "ru"),
-    "Завершено: открой блокнот.",
+    "Готово.",
   );
   assert.equal(
     sessionSettledSpeech(
@@ -869,11 +953,11 @@ test("sessionSettledSpeech: English strings are unchanged and Russian variants a
       { status: "stopped_by_owner" },
       "ru",
     ),
-    "Остановлено: открой блокнот.",
+    "Остановлено.",
   );
   assert.equal(
     sessionSettledSpeech("открой блокнот", { status: "max_steps" }, "ru"),
-    "Остановлено по лимиту шагов: открой блокнот.",
+    "Остановилось на лимите шагов.",
   );
   assert.equal(
     sessionSettledSpeech(
@@ -881,7 +965,7 @@ test("sessionSettledSpeech: English strings are unchanged and Russian variants a
       { status: "escalated", question: "Какую кнопку?" },
       "ru",
     ),
-    "Нужно ваше подтверждение: открой блокнот. Какую кнопку?",
+    "Нужно ваше решение. Какую кнопку?",
   );
   assert.equal(
     sessionSettledSpeech(
@@ -889,7 +973,7 @@ test("sessionSettledSpeech: English strings are unchanged and Russian variants a
       { status: "error", reason: "сбой" },
       "ru",
     ),
-    "Контроллер остановился с ошибкой: сбой.",
+    "Произошла ошибка: сбой.",
   );
   assert.equal(
     sessionSettledSpeech("открой блокнот", { status: "other" }),

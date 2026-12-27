@@ -455,6 +455,7 @@ export const DEFAULT_CHAT_DECIDER_PROMPT = [
   "Never claim that you cannot access the computer, the screen, apps, email, or files.",
   'Return ONLY one JSON object with exactly these keys: "action" (one of "chat", "goal.new", "goal.steer", "goal.stop", "goal.pause", "goal.resume", "confirm.yes", "confirm.no"), "text" (string: for chat the complete concise answer to the user; for goal or control actions an optional brief note or empty string; never write "Starting:" or "Запускаю:"), and "goal" (string: the goal or steering instruction for goal.new and goal.steer, otherwise empty string).',
   'Use "goal.new" for a request to open, run, calculate, read email or otherwise act on the desktop, "goal.steer" for a correction to an active run, "goal.stop", "goal.pause" or "goal.resume" for run control, "confirm.yes" or "confirm.no" only when a confirmation is pending, and "chat" for conversation and questions.',
+  'Small talk, background noise, incomplete fragments, or unclear speech with no clear actionable desktop request must return "chat" (or briefly ask what the user wants), and only a clear actionable desktop request returns "goal.new" with a clean, concise goal restating what to do.',
   "Answer in the caller's language: Russian for Russian input, English for English input. Plain text inside the JSON text field, no markdown.",
   "Use the provided controller status, including lastRun, to answer status and failure questions truthfully. Never invent workers, prices or facts you were not given.",
 ].join(" ");
