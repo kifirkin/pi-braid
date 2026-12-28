@@ -19,7 +19,13 @@ import { isAbsolute, join, resolve } from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
-import { createPcmPlayer, writeFatal } from "./local-voice-client.mjs";
+import {
+  createLocalVoiceTts,
+  createPcmPlayer,
+  resolveLocalVoiceConfig,
+  writeFatal,
+} from "./local-voice-client.mjs";
+import { createChimePlayer } from "./start-chime.mjs";
 import { ensureMicCaptureBinary, micCaptureArgs } from "./mic-capture.mjs";
 import { createTurnTracker, DEFAULT_VAD } from "./turn-gate.mjs";
 import { resolveParakeetFiles } from "./asr-engines.mjs";
@@ -179,6 +185,8 @@ export function createSpeechHttpVoiceClient({
   },
   log = () => {},
   player = null,
+  tts = null,
+  chime = null,
   asr = null,
   now = () => Date.now(),
   createTracker = createTurnTracker,
@@ -193,6 +201,9 @@ export function createSpeechHttpVoiceClient({
   let lastListeningAt = 0;
   let turnSeq = 0;
   let playbackUntil = 0;
+  let localTtsActive = false;
+  let localTtsEpoch = 0;
+  let localTtsChain = Promise.resolve();
   let activeBargeTurn = false;
   let lastTurnWasBarge = false;
   let shadowPaused = false;
@@ -240,15 +251,70 @@ export function createSpeechHttpVoiceClient({
   }
 
   function playbackActiveNow() {
-    return now() < playbackUntil;
+    return localTtsActive || now() < playbackUntil;
   }
 
   function flushPlayback() {
     playbackUntil = 0;
+    localTtsEpoch += 1;
+    localTtsActive = false;
     try {
       player?.flush?.();
     } catch (err) {
       log("player_flush_error", { error: clipError(err) });
+    }
+    try {
+      tts?.flush?.();
+    } catch (err) {
+      log("tts_flush_error", { error: clipError(err) });
+    }
+    try {
+      chime?.stop?.();
+    } catch {
+      /* chime stop best-effort */
+    }
+  }
+
+  function speakLocalText(rawText) {
+    const text = String(rawText ?? "").trim();
+    if (!text || shuttingDown) return;
+    if (!tts || typeof tts.speak !== "function") {
+      log("local_tts_unavailable", { chars: text.length });
+      return;
+    }
+    const epoch = ++localTtsEpoch;
+    localTtsChain = localTtsChain.then(async () => {
+      if (shuttingDown || epoch !== localTtsEpoch) return;
+      localTtsActive = true;
+      try {
+        tracker.drop();
+      } catch {
+        /* tracker drop best-effort */
+      }
+      try {
+        await tts.speak(text.slice(0, 1600));
+      } catch (err) {
+        log("local_tts_error", { error: clipError(err) });
+      } finally {
+        if (epoch === localTtsEpoch) {
+          localTtsActive = false;
+          try {
+            tracker.drop();
+          } catch {
+            /* best-effort */
+          }
+        }
+      }
+    });
+  }
+
+  function handleCue(kind = "start") {
+    if (shuttingDown || !chime || typeof chime.play !== "function") return;
+    try {
+      chime.play(String(kind));
+      log("chime_played", { kind: String(kind) });
+    } catch (err) {
+      log("chime_error", { error: clipError(err) });
     }
   }
 
@@ -487,6 +553,11 @@ export function createSpeechHttpVoiceClient({
     } catch {
       /* best-effort */
     }
+    try {
+      tts?.shutdown?.();
+    } catch {
+      /* best-effort */
+    }
     if (typeof onShutdown === "function")
       onShutdown({ reason, exitCode: code });
   }
@@ -618,6 +689,42 @@ async function main() {
         bin: fileURLToPath(new URL("./pcmplay", import.meta.url)),
         log,
       });
+  let localTts = null;
+  try {
+    const baseLocal = resolveLocalVoiceConfig({
+      env,
+      voiceDir: config.voiceDir,
+    });
+    localTts = createLocalVoiceTts({
+      config: {
+        ...baseLocal,
+        ttsProvider: envStr(env, "LOCAL_VOICE_TTS_PROVIDER", "fish-http"),
+        fishTtsModel: envStr(
+          env,
+          "LOCAL_VOICE_FISH_TTS_MODEL",
+          baseLocal.fishTtsModel,
+        ),
+        fishTtsReferenceId: envStr(
+          env,
+          "LOCAL_VOICE_FISH_TTS_REF",
+          baseLocal.fishTtsReferenceId,
+        ),
+        fishTtsDailyBudgetUsd: Number(
+          envStr(
+            env,
+            "LOCAL_VOICE_TTS_DAILY_BUDGET_USD",
+            String(baseLocal.fishTtsDailyBudgetUsd),
+          ),
+        ),
+      },
+      player,
+      env,
+      log,
+    });
+  } catch (err) {
+    log("local_tts_init_error", { error: clipError(err) });
+  }
+  const chime = config.noAudio ? null : createChimePlayer({ log });
 
   let rl = null;
   let mic = null;
@@ -631,6 +738,8 @@ async function main() {
     env,
     log,
     player,
+    tts: localTts,
+    chime,
     ipc: (message) => {
       try {
         process.stdout.write(`${JSON.stringify(message)}\n`);

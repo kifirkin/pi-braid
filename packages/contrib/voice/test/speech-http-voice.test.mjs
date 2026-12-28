@@ -211,3 +211,72 @@ test("stop message triggers shutdown, flushes playback and runs shutdown hook on
   );
   assert.equal(player.written.length, 1);
 });
+
+test("answer and say messages speak via local tts, and cue plays chime; stop_playback flushes tts and chime", async () => {
+  const spoken = [];
+  const cues = [];
+  let ttsFlushed = 0;
+  let chimeStopped = 0;
+  const tts = {
+    speak: async (text) => {
+      spoken.push(text);
+    },
+    flush: () => {
+      ttsFlushed += 1;
+    },
+  };
+  const chime = {
+    play: (k) => {
+      cues.push(k);
+    },
+    stop: () => {
+      chimeStopped += 1;
+    },
+  };
+  const sent = [];
+  const client = createSpeechHttpVoiceClient({
+    config: {
+      voiceDir: "/tmp/v",
+      modelsDir: "/tmp/v/m",
+      micStallMs: 4000,
+      noAudio: true,
+      bargeIn: true,
+      aec: true,
+      maxInputSec: 15,
+      echoTailMs: 350,
+      heartbeatMs: 15000,
+      asrModelDir: "/tmp/v/m/p",
+      vad: {},
+    },
+    ipc: (m) => sent.push(m),
+    log: () => {},
+    tts,
+    chime,
+    transcribeShadowImpl: async () => "",
+  });
+  client.setReady(true, { micBackend: "coreaudio" });
+  client.handleLine(JSON.stringify({ type: "cue", cue: "start" }));
+  assert.deepEqual(cues, ["start"]);
+
+  client.handleLine(
+    JSON.stringify({ type: "answer", id: "a1", text: "Confirmed." }),
+  );
+  client.handleLine(
+    JSON.stringify({ type: "say", text: "Nothing is running." }),
+  );
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(spoken, ["Confirmed.", "Nothing is running."]);
+
+  // During TTS speaking, mic playback tracking is active; stop_playback flushes TTS immediately
+  client.handleLine(JSON.stringify({ type: "stop_playback" }));
+  assert.ok(
+    ttsFlushed >= 2,
+    "flushPlayback flushes tts (including stop_playback)",
+  );
+  assert.ok(chimeStopped >= 1, "flushPlayback stops chime");
+
+  client.shutdown("test");
+  client.handleLine(JSON.stringify({ type: "say", text: "after stop" }));
+  assert.equal(spoken.includes("after stop"), false);
+});

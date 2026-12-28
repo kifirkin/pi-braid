@@ -53,6 +53,10 @@ import { createExecutor } from "./executor.mjs";
 import { createControllerLoop, DEFAULT_LOOP_LIMITS } from "./loop.mjs";
 import { createLivePlannerDecide } from "./live-planner.mjs";
 import {
+  createSpeechSpendLedger,
+  createSpeechTurnClient,
+} from "./speech-turn-client.mjs";
+import {
   resolveLiveCursorPosition,
   resolveLiveStringHelper,
   withEscStopMonitor,
@@ -152,10 +156,14 @@ export function defaultVoiceClientPath({
   if (mode === "realtime") {
     return resolve(MODULE_DIR, "..", "voice", "fish-realtime-voice.mjs");
   }
+  if (mode === "speech-http") {
+    return resolve(MODULE_DIR, "..", "voice", SPEECH_HTTP_VOICE_CLIENT_NAME);
+  }
   return resolve(MODULE_DIR, "..", "voice", "local-voice-client.mjs");
 }
 
 export const FISH_VOICE_CLIENT_NAME = "fish-realtime-voice.mjs";
+export const SPEECH_HTTP_VOICE_CLIENT_NAME = "speech-http-voice.mjs";
 
 /** Resolve the voice client path in priority order: explicit argument, then
  *  config.voice.clientPath, then the mode default. */
@@ -1490,6 +1498,7 @@ export async function createVoiceDriver({
   chatBrain = null,
   chatDecider = null,
   chatDeciderTimeoutMs = VOICE_CHAT_DECIDER_TIMEOUT_MS,
+  speechTurnClient = null,
   fetchImpl = null,
   now = Date.now,
   pollMs = DEFAULT_POLL_MS,
@@ -1583,11 +1592,13 @@ export async function createVoiceDriver({
             maxSteps,
             keep,
             log: emitLog,
+            plannerTransport: plannerTransport ?? undefined,
             ...(sessionDeps ?? {}),
           });
 
   const clientName = basename(clientPath);
   const isLocalChild = clientName === "local-voice-client.mjs";
+  const isSpeechHttpChild = clientName === SPEECH_HTTP_VOICE_CLIENT_NAME;
   const isRealtimeChild = clientName === "fish-realtime-voice.mjs";
   const voiceMode = cfg?.voice?.mode ?? "pipeline";
   const realtimeConfig = cfg?.voice?.realtime ?? {};
@@ -1701,6 +1712,42 @@ export async function createVoiceDriver({
     childEnv.LOCAL_VOICE_TTS_FALLBACK_MODEL = envOverride(
       "LOCAL_VOICE_TTS_FALLBACK_MODEL",
       tts.fallbackModel ?? "",
+    );
+  }
+  if (isSpeechHttpChild) {
+    const speechHttp = cfg?.voice?.speechHttp ?? {};
+    const tts = cfg?.voice?.tts ?? {};
+    childEnv.LOCAL_VOICE_TTS_PROVIDER = envOverride(
+      "LOCAL_VOICE_TTS_PROVIDER",
+      "fish-http",
+    );
+    childEnv.LOCAL_VOICE_FISH_TTS_REF = envOverride(
+      "LOCAL_VOICE_FISH_TTS_REF",
+      tts.referenceId ?? "8ff3d6856bb34a839a0aba13485b3721",
+    );
+    childEnv.LOCAL_VOICE_FISH_TTS_MODEL = envOverride(
+      "LOCAL_VOICE_FISH_TTS_MODEL",
+      tts.model ?? "s3-pro",
+    );
+    childEnv.LOCAL_VOICE_TTS_DAILY_BUDGET_USD = envOverride(
+      "LOCAL_VOICE_TTS_DAILY_BUDGET_USD",
+      String(tts.dailyBudgetUsd ?? 0.25),
+    );
+    childEnv.LOCAL_VOICE_BARGE_IN = envOverride(
+      "LOCAL_VOICE_BARGE_IN",
+      cfg?.voice?.bargeIn === true ? "1" : "0",
+    );
+    childEnv.LOCAL_VOICE_BARGE_IN_OWNER_ONLY = envOverride(
+      "LOCAL_VOICE_BARGE_IN_OWNER_ONLY",
+      cfg?.voice?.bargeInOwnerOnly !== false ? "1" : "0",
+    );
+    childEnv.LOCAL_VOICE_AEC = envOverride(
+      "LOCAL_VOICE_AEC",
+      cfg?.voice?.aec !== false ? "1" : "0",
+    );
+    childEnv.LOCAL_VOICE_SPEECH_MAX_INPUT_SEC = envOverride(
+      "LOCAL_VOICE_SPEECH_MAX_INPUT_SEC",
+      String(speechHttp.maxInputAudioSec ?? 15),
     );
   }
   if (!childEnv.FISH_API_KEY && resolvedKey.key) {
@@ -2034,13 +2081,68 @@ export async function createVoiceDriver({
     while (chatHistory.length > CHAT_HISTORY_TURNS) chatHistory.shift();
   }
 
+  function brainFetchWithEffort(brainCfg) {
+    const baseFetch =
+      typeof fetchImpl === "function" ? fetchImpl : globalThis.fetch;
+    const effort = brainCfg?.reasoningEffort;
+    if (typeof baseFetch !== "function") return undefined;
+    return async (url, init) => {
+      if (!effort || typeof init?.body !== "string") {
+        return baseFetch(url, init);
+      }
+      try {
+        const parsed = JSON.parse(init.body);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          if (parsed.reasoning_effort === undefined) {
+            parsed.reasoning_effort = effort;
+          }
+          return baseFetch(url, { ...init, body: JSON.stringify(parsed) });
+        }
+      } catch {
+        /* non-JSON body: forward untouched */
+      }
+      return baseFetch(url, init);
+    };
+  }
+
+  function brainOptionsFromConfig() {
+    const brain = cfg?.voice?.brain;
+    if (!brain || typeof brain !== "object") return {};
+    const opts = {};
+    if (typeof brain.baseUrl === "string" && brain.baseUrl.trim()) {
+      opts.baseUrl = brain.baseUrl.trim();
+    }
+    if (typeof brain.model === "string" && brain.model.trim()) {
+      opts.model = brain.model.trim();
+    }
+    if (Array.isArray(brain.keyEnvs) && brain.keyEnvs.length > 0) {
+      opts.keyEnvs = [...brain.keyEnvs];
+    }
+    if (
+      Number.isFinite(Number(brain.maxTokens)) &&
+      Number(brain.maxTokens) > 0
+    ) {
+      opts.maxTokens = Number(brain.maxTokens);
+    }
+    if (
+      Number.isFinite(Number(brain.timeoutMs)) &&
+      Number(brain.timeoutMs) > 0
+    ) {
+      opts.timeoutMs = Number(brain.timeoutMs);
+    }
+    const wrapped = brainFetchWithEffort(brain);
+    if (wrapped) opts.fetchImpl = wrapped;
+    else if (typeof fetchImpl === "function") opts.fetchImpl = fetchImpl;
+    return opts;
+  }
+
   function resolveChatAnswer() {
     if (typeof chatAnswer === "function") return chatAnswer;
     if (typeof chatBrain === "function") return chatBrain;
     if (!defaultChatAnswer) {
       defaultChatAnswer = createChatBrain({
         env,
-        ...(typeof fetchImpl === "function" ? { fetchImpl } : {}),
+        ...brainOptionsFromConfig(),
       });
     }
     return defaultChatAnswer;
@@ -2059,7 +2161,7 @@ export async function createVoiceDriver({
       try {
         defaultChatDecider = createChatDecider({
           env,
-          ...(typeof fetchImpl === "function" ? { fetchImpl } : {}),
+          ...brainOptionsFromConfig(),
         });
       } catch (err) {
         emitLog("voice_chat_decider_error", {
@@ -2831,6 +2933,283 @@ export async function createVoiceDriver({
     }
   }
 
+  const speechHttpCfg = cfg?.voice?.speechHttp ?? {};
+  let activeSpeechTurn = null;
+  let latestSpeechTurnId = null;
+  let lazySpeechTurnClient = speechTurnClient;
+
+  function buildSpeechContextHint() {
+    const extra = Array.isArray(speechHttpCfg.contextHints)
+      ? speechHttpCfg.contextHints
+          .filter((x) => typeof x === "string" && x.trim())
+          .map((x) => x.trim().slice(0, 40))
+          .slice(0, 25)
+      : [];
+    const baseApps = [
+      "Calculator",
+      "TextEdit",
+      "Finder",
+      "Safari",
+      "Google Chrome",
+      "Terminal",
+      "System Settings",
+      "DOSBox-X",
+      "Xcode",
+    ];
+    return [...new Set([...baseApps, ...extra])].join(", ");
+  }
+
+  function getSpeechTurnClient() {
+    if (
+      typeof lazySpeechTurnClient === "object" &&
+      lazySpeechTurnClient !== null
+    ) {
+      return lazySpeechTurnClient;
+    }
+    if (typeof lazySpeechTurnClient === "function") {
+      return lazySpeechTurnClient({
+        config: cfg,
+        stateDir,
+        env,
+        apiKey: resolvedKey.key,
+        fetchImpl:
+          typeof fetchImpl === "function" ? fetchImpl : globalThis.fetch,
+      });
+    }
+    const key = resolvedKey.key || env.FISH_AUDIO_API_KEY || "";
+    if (!key) return null;
+    lazySpeechTurnClient = createSpeechTurnClient({
+      apiKey: key,
+      voice: cfg?.voice?.tts?.referenceId || undefined,
+      baseUrl: speechHttpCfg.baseUrl || "https://api.fish.audio/v1",
+      model: speechHttpCfg.model || "realtime-1-mini",
+      dailyBudgetUsd: Number(speechHttpCfg.dailyBudgetUsd ?? 0.5),
+      maxTurnsPerMinute: Number(speechHttpCfg.maxTurnsPerMinute ?? 20),
+      maxHistoryAudioSec: Number(speechHttpCfg.maxHistoryAudioSec ?? 120),
+      idleTimeoutMs: Number(speechHttpCfg.idleTimeoutMs ?? 20000),
+      maxRequestMs: Number(speechHttpCfg.maxRequestMs ?? 60000),
+      contextHint: buildSpeechContextHint(),
+      controlKinds: ["stop", "confirm_yes", "confirm_no"],
+      ledger: createSpeechSpendLedger({
+        filePath: join(stateDir, "voice-speech-spend.json"),
+        now,
+      }),
+      ...(typeof fetchImpl === "function" ? { fetchImpl } : {}),
+      now,
+    });
+    return lazySpeechTurnClient;
+  }
+
+  function setLastAskText(text) {
+    const clean = clipText(String(text ?? ""));
+    if (!clean) return;
+    status.lastAsk = { text: clean, at: new Date(now()).toISOString() };
+    writeStatus();
+  }
+
+  async function waitForShadowText(turn, maxMs = 800) {
+    const deadline = Date.now() + maxMs;
+    while (!turn.shadowText && Date.now() < deadline && !shuttingDown) {
+      await new Promise((r) => {
+        const t = setTimeout(r, 40);
+        t.unref?.();
+      });
+    }
+    return turn.shadowText ?? "";
+  }
+
+  async function handleSpeechAudio(msg) {
+    if (shuttingDown) return;
+    const id = typeof msg?.id === "string" && msg.id ? msg.id : null;
+    if (!id || typeof msg.wavBase64 !== "string" || !msg.wavBase64) {
+      emitLog("voice_speech_audio_ignored", { reason: "invalid_payload" });
+      return;
+    }
+
+    if (activeSpeechTurn) {
+      try {
+        activeSpeechTurn.controller.abort();
+      } catch {
+        /* already aborted */
+      }
+      activeSpeechTurn = null;
+    }
+    sendChild({ type: "stop_playback" });
+
+    const controller = new AbortController();
+    const brainTurn = beginBrainTurn();
+    if (brainTurn.signal.aborted) controller.abort();
+    else {
+      brainTurn.signal.addEventListener(
+        "abort",
+        () => {
+          try {
+            controller.abort();
+          } catch {
+            /* best-effort */
+          }
+        },
+        { once: true },
+      );
+    }
+    const turn = {
+      id,
+      controller,
+      shadowText: null,
+      startedAt: now(),
+    };
+    activeSpeechTurn = turn;
+    latestSpeechTurnId = id;
+
+    emitLog("voice_speech_audio", {
+      id,
+      duration_ms: Number(msg.durationMs) || null,
+      barge: msg.barge === true,
+    });
+
+    const client = getSpeechTurnClient();
+    let result = null;
+    try {
+      if (!client || typeof client.runTurn !== "function") {
+        result = { type: "fallback", reason: "no_fish_api_key" };
+      } else {
+        result = await client.runTurn({
+          wavBase64: msg.wavBase64,
+          signal: controller.signal,
+          onAudioChunk: async (pcm) => {
+            if (
+              shuttingDown ||
+              controller.signal.aborted ||
+              activeSpeechTurn !== turn
+            ) {
+              return;
+            }
+            sendChild({
+              type: "play_pcm",
+              id,
+              pcmBase64: Buffer.from(pcm).toString("base64"),
+            });
+          },
+        });
+      }
+    } catch (err) {
+      result = controller.signal.aborted
+        ? { type: "aborted" }
+        : {
+            type: "fallback",
+            reason: `speech_turn_exception`,
+            detail: clipText(String(err?.message ?? err), 160),
+          };
+    }
+
+    const isCurrent = activeSpeechTurn === turn && !shuttingDown;
+    if (result?.type === "aborted" || controller.signal.aborted) {
+      if (isCurrent) activeSpeechTurn = null;
+      sendChild({ type: "stop_playback" });
+      emitLog("voice_speech_aborted", { id });
+      return;
+    }
+    if (!isCurrent) return;
+
+    if (result?.type === "speech") {
+      activeSpeechTurn = null;
+      const text = String(result.transcript ?? "").trim();
+      sendChild({ type: "play_end", id, transcript: text });
+      if (text) {
+        status.lastReply = {
+          text: clipText(text),
+          at: new Date(now()).toISOString(),
+        };
+        rememberSpoken(text);
+        appendChatHistory("assistant", text);
+        writeStatus();
+      }
+      emitLog("voice_speech_reply", {
+        id,
+        chars: text.length,
+        audioBytes: Number(result.audioBytes) || 0,
+        cost_usd_micros:
+          Number(result.cost?.usdMicros ?? result.cost?.usdMicros) || 0,
+      });
+      return;
+    }
+
+    if (result?.type === "desktop_task") {
+      const task = String(result.task ?? "").trim();
+      sendChild({ type: "stop_playback" });
+      activeSpeechTurn = null;
+      if (!task) {
+        emitLog("voice_speech_empty_task", { id });
+        reply(id, "I did not catch the task. Please say it again.");
+        return;
+      }
+      if (turn.shadowText) setLastAskText(turn.shadowText);
+      else setLastAskText(task);
+      appendChatHistory("user", turn.shadowText || task);
+      emitLog("voice_speech_desktop_task", { id, chars: task.length });
+      const classified = classifyGoal(task);
+      const bt = beginBrainTurn();
+      await startFromAsk(id, task, classified.kind, classified.game, bt);
+      return;
+    }
+
+    if (result?.type === "control") {
+      sendChild({ type: "stop_playback" });
+      activeSpeechTurn = null;
+      const kind = String(result.kind ?? "");
+      emitLog("voice_speech_control", { id, kind });
+      if (kind === "stop") {
+        await stopCommand(id);
+      } else if (kind === "confirm_yes" || kind === "confirm_no") {
+        if (!unexpiredPending()) {
+          reply(id, "There is no pending confirmation.");
+          return;
+        }
+        handleConfirmAnswer(id, kind === "confirm_yes");
+      } else {
+        emitLog("voice_speech_control_unknown", { id, kind });
+      }
+      return;
+    }
+
+    // fallback (budget, rate limit, network error, invalid output, etc.)
+    activeSpeechTurn = null;
+    emitLog("voice_speech_fallback", {
+      id,
+      reason: result?.reason ?? "unknown",
+    });
+    sendChild({ type: "stop_playback" });
+    if (speechHttpCfg.fallbackToPipeline === false) {
+      return;
+    }
+    const shadow = turn.shadowText || (await waitForShadowText(turn, 800));
+    if (shuttingDown) return;
+    if (shadow) {
+      try {
+        await handleAsk({ id: `pipe-${id}`, request: shadow });
+      } catch (err) {
+        emitLog("voice_speech_fallback_error", {
+          id,
+          error: clipText(String(err?.message ?? err)),
+        });
+      }
+      return;
+    }
+    reply(id, "I did not catch that. Please repeat.");
+  }
+
+  function handleShadowTranscript(msg) {
+    const id = typeof msg?.id === "string" ? msg.id : "";
+    const text = clipText(String(msg?.text ?? ""));
+    if (!id || !text) return;
+    if (activeSpeechTurn && activeSpeechTurn.id === id) {
+      activeSpeechTurn.shadowText = text;
+    }
+    if (id === latestSpeechTurnId) {
+      setLastAskText(text);
+    }
+  }
+
   function handleLine(line) {
     const trimmed = String(line ?? "").trim();
     if (!trimmed) return;
@@ -2846,7 +3225,22 @@ export async function createVoiceDriver({
       void handleAsk(msg);
       return;
     }
+    if (msg.type === "ask_audio") {
+      void handleSpeechAudio(msg);
+      return;
+    }
+    if (msg.type === "shadow_transcript") {
+      handleShadowTranscript(msg);
+      return;
+    }
     if (msg.type === "barge_in") {
+      if (activeSpeechTurn) {
+        try {
+          activeSpeechTurn.controller.abort();
+        } catch {
+          /* already aborted */
+        }
+      }
       invalidateBrainTurns();
       emitLog("voice_barge_in", {
         at:
@@ -3012,6 +3406,14 @@ export async function createVoiceDriver({
     shutdownPromise = (async () => {
       shuttingDown = true;
       invalidateBrainTurns();
+      if (activeSpeechTurn) {
+        try {
+          activeSpeechTurn.controller.abort();
+        } catch {
+          /* best-effort */
+        }
+        activeSpeechTurn = null;
+      }
       localRealtimeBudget?.endSession("driver_shutdown");
       emitLog("voice_shutdown", { reason });
       stopEpoch += 1;
@@ -3148,6 +3550,9 @@ export function buildVoicePlan({
   maxSteps = null,
   keep = true,
 } = {}) {
+  const isSpeechHttp =
+    typeof voiceClientPath === "string" &&
+    basename(voiceClientPath) === SPEECH_HTTP_VOICE_CLIENT_NAME;
   return {
     dryRun: true,
     voiceDir,
@@ -3169,7 +3574,19 @@ export function buildVoicePlan({
         ? maxSteps
         : (config?.loop?.maxSteps ?? null),
     keep: keep !== false,
-    ipc: { in: ["ask"], out: ["answer", "say"] },
+    ipc: isSpeechHttp
+      ? {
+          in: ["ask", "ask_audio", "shadow_transcript", "barge_in"],
+          out: [
+            "answer",
+            "say",
+            "play_pcm",
+            "play_end",
+            "stop_playback",
+            "cue",
+          ],
+        }
+      : { in: ["ask"], out: ["answer", "say"] },
     router: [
       "stop",
       "pause",
@@ -3274,6 +3691,8 @@ export async function runVoiceDriver({
   chatBrain = null,
   chatDecider = null,
   chatDeciderTimeoutMs = VOICE_CHAT_DECIDER_TIMEOUT_MS,
+  speechTurnClient = null,
+  plannerTransport = null,
   fetchImpl = null,
   logFile = null,
   settleTimeoutMs = DEFAULT_SETTLE_TIMEOUT_MS,
@@ -3332,6 +3751,7 @@ export async function runVoiceDriver({
       chatBrain,
       chatDecider,
       chatDeciderTimeoutMs,
+      speechTurnClient,
       fetchImpl,
       now,
       pollMs,
