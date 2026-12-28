@@ -160,13 +160,15 @@ const controller = validatePlan();
 /**
  * Tests that assert wall-clock schedules or shared adapter state run alone:
  * under a busy pool the voice idle-wake case can observe the first wake append
- * before the pre-roll batch lands, and the cursor helper bounds two reads by a
- * short wall clock. Serialising these two keeps the pool's parallelism for the
- * rest without turning a scheduling jitter into a red suite.
+ * before the pre-roll batch lands, the cursor helper bounds two reads by a
+ * short wall clock, and voice-addressee's driver turns wait on wall-clock
+ * timers. Serialising these keeps the pool's parallelism for the rest without
+ * turning a scheduling jitter into a red suite.
  */
 const EXCLUSIVE = new Set([
   "voice/test/voice-mic-guard.test.mjs",
   "voice/test/voice-credit-guard.test.mjs",
+  "voice/test/voice-addressee.test.mjs",
 ]);
 
 /** The task list: one process invocation each, with the pool weight it needs. */
