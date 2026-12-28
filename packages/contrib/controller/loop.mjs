@@ -27,6 +27,10 @@ import {
   formatLaunchPreview,
   validateLaunchBinaryParams,
 } from "./launch-intent.mjs";
+import {
+  buildActionOverlayEvent,
+  buildVerifyOverlayEvent,
+} from "./overlay.mjs";
 import { runSequence } from "./sequence-runner.mjs";
 import { normalizeAfterKey } from "./string-helper.mjs";
 
@@ -215,6 +219,7 @@ export function createControllerLoop({
   sleepImpl = null,
   cursorPosition = null,
   userTakeoverPx = 15,
+  overlay = null,
 } = {}) {
   if (typeof perceive !== "function") {
     throw new Error("controller loop: perceive must be a function");
@@ -264,6 +269,17 @@ export function createControllerLoop({
     Number.isFinite(userTakeoverPx) && userTakeoverPx >= 0
       ? userTakeoverPx
       : 15;
+
+  const overlayEmitter =
+    overlay && typeof overlay.emit === "function" ? overlay : null;
+  function emitOverlay(event) {
+    if (!overlayEmitter) return;
+    try {
+      overlayEmitter.emit(event);
+    } catch {
+      // The presentation overlay is display-only and never breaks control.
+    }
+  }
 
   let auditLog = null;
   let typedText = auditTypedText === true;
@@ -337,6 +353,7 @@ export function createControllerLoop({
   const guidanceNotes = normalizeOwnerNotes(guidance);
   let abortReason = null;
   let executingConfirmed = false;
+  let lastDecideMeta = null;
   const abortController = new AbortController();
   if (channel?.signal) {
     if (channel.signal.aborted) abortController.abort();
@@ -703,6 +720,11 @@ export function createControllerLoop({
       verified,
       reason: code,
     });
+    const overlayEvent = buildVerifyOverlayEvent(target, {
+      verified,
+      reason: code,
+    });
+    if (overlayEvent) emitOverlay(overlayEvent);
   }
 
   async function verifyPrevious(
@@ -799,6 +821,7 @@ export function createControllerLoop({
     question = extra.question ?? null;
     error = extra.error ?? null;
     finalize();
+    emitOverlay({ type: "idle", status: name, reason: finishReason ?? null });
   }
 
   function pushStep(fields) {
@@ -879,6 +902,17 @@ export function createControllerLoop({
   ) {
     auditEntry(executionAuditEntry(record, at, frame));
     const attemptSeq = noteRecentAttempt(record, step, actionAttempt);
+    if (attemptSeq != null) {
+      emitOverlay(
+        buildActionOverlayEvent({
+          record,
+          step,
+          state,
+          attemptSeq,
+          meta: lastDecideMeta,
+        }),
+      );
+    }
     if (record?.refused === true || record?.status === "refused") {
       step.executed = false;
       step.refusal = record.reason ?? "refused";
@@ -1178,6 +1212,21 @@ export function createControllerLoop({
     const wrapped = isObject(raw) && isObject(raw.decision);
     const decision = wrapped ? raw.decision : raw;
     const decideResult = wrapped && isObject(raw.result) ? raw.result : null;
+    lastDecideMeta = {
+      provider:
+        nonEmptyString(decision.provider) ??
+        nonEmptyString(decideResult?.provider) ??
+        null,
+      model:
+        nonEmptyString(decision.model) ??
+        nonEmptyString(decideResult?.model) ??
+        null,
+      plannerVlm:
+        decision.reason === "planner_vlm" ||
+        decideResult?.usedVlm === true ||
+        (nonEmptyString(decision.model) !== null &&
+          !/^jev/i.test(String(decision.model))),
+    };
     if (
       !isObject(decision) ||
       typeof decision.action !== "string" ||
@@ -1901,6 +1950,7 @@ export function createControllerLoop({
 
   async function run() {
     if (TERMINAL_STATUSES.has(status)) return snapshot();
+    emitOverlay({ type: "active", goal });
     const loopStartedAt = now();
     while (true) {
       if (abortReason) {

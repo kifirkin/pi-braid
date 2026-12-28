@@ -176,6 +176,20 @@ export const DEFAULT_CAPSULE = {
   bubbleTtlMs: 6000,
 };
 
+export const DEFAULT_OVERLAY = {
+  enabled: false,
+  position: "top-center",
+  cursorTrails: true,
+  clickRipples: true,
+  keystrokeHud: true,
+  keyHudPosition: "bottom-center",
+  showGoal: true,
+  showModelTag: true,
+  durationMs: 1800,
+  trailDurationMs: 900,
+  privacyMask: true,
+};
+
 export const DEFAULT_CONFIRM = { stateDir: "controller" };
 
 export const DEFAULT_DAEMON = {
@@ -256,6 +270,7 @@ export function defaultConfig() {
     confirm: { ...DEFAULT_CONFIRM },
     live: { ...DEFAULT_LIVE },
     capsule: { ...DEFAULT_CAPSULE },
+    overlay: { ...DEFAULT_OVERLAY },
     daemon: { ...DEFAULT_DAEMON },
     events: { ...DEFAULT_EVENTS },
   };
@@ -1025,6 +1040,50 @@ function validateCapsule(user, path, warnings) {
   }
 }
 
+const OVERLAY_POSITIONS = new Set([
+  "top-center",
+  "top-right",
+  "top-left",
+  "bottom-center",
+  "bottom-right",
+  "bottom-left",
+]);
+
+function validateOverlay(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(Object.keys(DEFAULT_OVERLAY));
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    const value = user[key];
+    if (
+      key === "enabled" ||
+      key === "cursorTrails" ||
+      key === "clickRipples" ||
+      key === "keystrokeHud" ||
+      key === "showGoal" ||
+      key === "showModelTag" ||
+      key === "privacyMask"
+    ) {
+      if (typeof value !== "boolean") fail(at, "must be a boolean");
+    } else if (key === "position" || key === "keyHudPosition") {
+      if (!OVERLAY_POSITIONS.has(value)) {
+        fail(
+          at,
+          `must be one of ${[...OVERLAY_POSITIONS].join(", ")} (got ${JSON.stringify(value)})`,
+        );
+      }
+    } else if (key === "durationMs") {
+      expectFiniteNumber(value, at, { integer: true, min: 400, max: 10000 });
+    } else if (key === "trailDurationMs") {
+      expectFiniteNumber(value, at, { integer: true, min: 200, max: 5000 });
+    }
+  }
+}
+
 function validateConfirm(user, path, warnings) {
   expectObject(user, path);
   const allowed = new Set(Object.keys(DEFAULT_CONFIRM));
@@ -1187,6 +1246,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
     confirm: { ...base.confirm },
     live: { ...base.live },
     capsule: { ...base.capsule },
+    overlay: { ...base.overlay },
     daemon: { ...base.daemon },
     events: { ...base.events },
   };
@@ -1208,6 +1268,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
     confirm: validateConfirm,
     live: validateLive,
     capsule: validateCapsule,
+    overlay: validateOverlay,
     daemon: validateDaemon,
     events: validateEvents,
   };
@@ -1322,6 +1383,7 @@ export function applyEnvOverrides(config, { env = process.env } = {}) {
     confirm: { ...config.confirm },
     live: { ...config.live },
     capsule: { ...(config.capsule ?? DEFAULT_CAPSULE) },
+    overlay: { ...(config.overlay ?? DEFAULT_OVERLAY) },
     daemon: { ...config.daemon },
     events: { ...config.events },
   };

@@ -275,6 +275,8 @@ node packages/contrib/controller/cli.mjs live transform --input packages/contrib
 node packages/contrib/controller/cli.mjs daemon start --config ~/.pi/agent/braid/controller/config.json
 node packages/contrib/controller/cli.mjs daemon status --state-dir ~/.pi/agent/braid/controller
 node packages/contrib/controller/cli.mjs run --live --goal "turn on dark mode" --standalone
+node packages/contrib/controller/cli.mjs run --live --goal "turn on dark mode" --standalone --overlay
+node packages/contrib/controller/cli.mjs overlay --demo
 node packages/contrib/controller/cli.mjs run --live --goal "fill the form" --pid 1234 --duration-ms 60000 --step-interval-ms 250 --enable
 ```
 
@@ -496,7 +498,12 @@ resolved under the braid home), the `live` section (`enabled false`,
 `ocrFallbackBelow`, disabled by default; 640x400 is the proven capture size because
 larger captures hit the upstream token budget and return HTTP 400), the `capsule`
 section (`enabled false`, `pollMs 800`, `position "top-center"`, `theme "system"`,
-`maxWidth 460`, `bubbleTtlMs 6000`), the `daemon` section (`enabled false`,
+`maxWidth 460`, `bubbleTtlMs 6000`), the `overlay` section (`enabled false`,
+`position "top-center"`, `cursorTrails true`, `clickRipples true`,
+`keystrokeHud true`, `keyHudPosition "bottom-center"`, `showGoal true`,
+`showModelTag true`, `durationMs 1800`, `trailDurationMs 900`,
+`privacyMask true`; the Skydive-style presentation HUD, see DESIGN.md), the
+`daemon` section (`enabled false`,
 `host "127.0.0.1"`, `port 8792`, `tokenFile null`; `host` accepts only
 `127.0.0.1` or `::1` and every other host fails validation) and the `events`
 section (`ring 2000`, `maxBytes 4194304`, `clientQueue 256`, `heartbeatMs`

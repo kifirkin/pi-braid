@@ -132,6 +132,7 @@ export function buildPlannerUserContent({
   hostTools = [],
   ownerNotes = null,
   recoveryHint = null,
+  overlayActive = false,
   imageDataUrl,
   maxPromptElements = 60,
   maxRecentActions = 5,
@@ -156,6 +157,13 @@ export function buildPlannerUserContent({
     ...(ownerNotes ? { owner_notes: String(ownerNotes).slice(0, 600) } : {}),
     ...(recoveryHint
       ? { recovery_hint: String(recoveryHint).slice(0, 300) }
+      : {}),
+    ...(overlayActive
+      ? {
+          overlay_active: true,
+          overlay_note:
+            "A translucent HUD overlay displays controller actions for the human; ignore HUD cards, click ripples, cursor trails and keystroke keycaps when planning. Judge only the target application's content.",
+        }
       : {}),
     task: "Return one JSON action for the next step.",
   };

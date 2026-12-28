@@ -11,6 +11,7 @@ export const DONE_VERIFIER_SYSTEM_PROMPT = [
   "Publisher logos, studio splash screens, title cards with no interactive options, black screens and loading screens do NOT satisfy a goal to play a game or interact with an app.",
   "If the goal only asks to open or launch a named app/program (not play or operate it), then reaching that app's running window satisfies the goal only when the screenshot shows that named app's window open.",
   "If the goal asks to compute, type or produce a value, that value must be visibly on screen in the target app.",
+  "A translucent HUD overlay may show the controller's own action cards, click ripples, cursor trails or keystroke keycaps; ignore those HUD elements and judge only the target application's own content.",
   'Return ONLY one JSON object with exactly two keys: {"reached": true or false, "reason": "short concrete reason citing what is on screen"}.',
 ].join(" ");
 

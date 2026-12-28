@@ -56,6 +56,11 @@ import { createAuditLog } from "./audit.mjs";
 import { answerConfirm } from "./confirm-channel.mjs";
 import { createControllerLoop } from "./loop.mjs";
 import {
+  createOverlay,
+  runOverlayDemo,
+  runOverlaySelfTest,
+} from "./overlay.mjs";
+import {
   resolveLiveCursorPosition,
   resolveLiveStringHelper,
   withEscStopMonitor,
@@ -124,7 +129,9 @@ export const USAGE = `usage: cli.mjs <command> [options]
   decide --state <json|@file> [--goal X] [--image <path>] [--provider id] [--live] [--json]
   replay <trace.jsonl> [--json]
   run --goal <goal> --trace <trace.jsonl> [--text <text>] [--runs-dir <dir>] [--max-steps N] [--wait-confirm [--state-dir <dir>]] [--json]
-  run --live --goal <goal> [--enable] [--persistent] [--text <text>] [--app X] [--pid N] [--runs-dir <dir>] [--max-steps N] [--duration-ms N] [--step-interval-ms N] [--wait-confirm [--state-dir <dir>]] [--standalone] [--json]
+  run --live --goal <goal> [--enable] [--persistent] [--text <text>] [--app X] [--pid N] [--runs-dir <dir>] [--max-steps N] [--duration-ms N] [--step-interval-ms N] [--wait-confirm [--state-dir <dir>]] [--standalone] [--overlay] [--json]
+  overlay --demo [--duration-ms N] [--position top-center] [--key-hud-position bottom-center]
+  overlay --self-test-coords
   daemon start [--state-dir <dir>] [--config <path>]
   daemon status [--state-dir <dir>] [--config <path>]
   voice [--voice-dir <dir>] [--runs-dir <dir>] [--state-dir <dir>] [--enable] [--no-keep] [--max-steps N] [--json] [--dry-run]
@@ -1730,6 +1737,7 @@ function parseRunArgs(argv) {
     waitConfirm: false,
     stateDir: null,
     standalone: false,
+    overlay: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -1782,6 +1790,8 @@ function parseRunArgs(argv) {
       options.waitConfirm = true;
     } else if (arg === "--standalone") {
       options.standalone = true;
+    } else if (arg === "--overlay") {
+      options.overlay = true;
     } else if (arg === "--state-dir") {
       options.stateDir = takeValue(argv, i, arg);
       i++;
@@ -2006,6 +2016,8 @@ async function runLiveLoop(options, config, deps) {
   const safety = compileSafety(config.safety);
   const goal = options.goal;
   const clock = deps.clock ?? null;
+  const overlayEnabled =
+    options.overlay === true || config.overlay?.enabled === true;
   const runsDir = options.runsDir
     ? resolve(options.runsDir)
     : (resolveAuditDir(config, { env }) ??
@@ -2115,7 +2127,12 @@ async function runLiveLoop(options, config, deps) {
         ? jevDecide
         : createLivePlannerDecide({
             jevDecide,
-            config,
+            config: overlayEnabled
+              ? {
+                  ...config,
+                  overlay: { ...(config.overlay ?? {}), enabled: true },
+                }
+              : config,
             env,
             fetchImpl: deps.fetchImpl ?? globalThis.fetch,
             transport: deps.plannerTransport ?? null,
@@ -2150,6 +2167,33 @@ async function runLiveLoop(options, config, deps) {
     clock,
   });
   const channel = runConfirmChannel(options, config, env, deps.confirmChannel);
+  let overlayEmitter = null;
+  if (overlayEnabled) {
+    if (
+      deps.overlay &&
+      typeof deps.overlay === "object" &&
+      typeof deps.overlay.emit === "function"
+    ) {
+      overlayEmitter = deps.overlay;
+    } else if (typeof deps.overlayFactory === "function") {
+      overlayEmitter = deps.overlayFactory({
+        options: { ...(config.overlay ?? {}), enabled: true },
+      });
+    } else if (!hermeticDeps) {
+      overlayEmitter = createOverlay({
+        options: { ...(config.overlay ?? {}), enabled: true },
+        log: (line) => {
+          try {
+            log(JSON.stringify({ type: "overlay_warning", message: line }));
+          } catch {
+            /* log consumer errors never stop a run */
+          }
+        },
+      });
+    } else {
+      overlayEmitter = null;
+    }
+  }
   const cursorPosition =
     !hermeticDeps ||
     typeof deps.cursorPosition === "function" ||
@@ -2184,6 +2228,7 @@ async function runLiveLoop(options, config, deps) {
     },
     confirmationChannel: channel,
     cursorPosition,
+    ...(overlayEmitter ? { overlay: overlayEmitter } : {}),
     ...(Number.isFinite(config.live?.userTakeoverPx)
       ? { userTakeoverPx: config.live.userTakeoverPx }
       : {}),
@@ -2219,6 +2264,9 @@ async function runLiveLoop(options, config, deps) {
     });
   } finally {
     if (persistentRunner) await persistentRunner.close();
+    if (overlayEmitter && typeof overlayEmitter.close === "function") {
+      await overlayEmitter.close();
+    }
   }
   const output = {
     ...result,
@@ -2273,6 +2321,8 @@ export async function runLoop(
     cursorPosition = null,
     cursorReaderFactory = null,
     escMonitorFactory = null,
+    overlay = null,
+    overlayFactory = null,
   } = {},
 ) {
   const options = parseRunArgs(argv);
@@ -2299,6 +2349,8 @@ export async function runLoop(
     cursorPosition,
     cursorReaderFactory,
     escMonitorFactory,
+    overlay,
+    overlayFactory,
   };
   if (options.live) {
     if (!options.standalone && config.daemon?.enabled === true) {
@@ -3108,6 +3160,43 @@ async function main(argv = process.argv.slice(2)) {
   if (cmd === "probe") {
     await runProbe(rest);
     return;
+  }
+  if (cmd === "overlay") {
+    if (rest.includes("--self-test-coords")) {
+      const result = runOverlaySelfTest();
+      process.stdout.write(result.stdout);
+      if (result.stderr) process.stderr.write(result.stderr);
+      if (result.status !== 0) process.exitCode = 1;
+      return;
+    }
+    if (rest.includes("--demo")) {
+      const options = { enabled: true };
+      for (let i = 0; i < rest.length; i += 1) {
+        if (rest[i] === "--duration-ms") {
+          const n = Number(rest[i + 1]);
+          if (Number.isFinite(n)) options.durationMs = n;
+          i += 1;
+        } else if (rest[i] === "--position") {
+          options.position = rest[i + 1];
+          i += 1;
+        } else if (rest[i] === "--key-hud-position") {
+          options.keyHudPosition = rest[i + 1];
+          i += 1;
+        }
+      }
+      const result = await runOverlayDemo({
+        options,
+        log: (line) => console.error(line),
+      });
+      if (!result.ok) {
+        console.error("overlay demo: helper unavailable");
+        process.exitCode = 1;
+      }
+      return;
+    }
+    throw new Error(
+      "overlay: usage is `overlay --demo [--duration-ms N]` or `overlay --self-test-coords`",
+    );
   }
   throw new Error(`unknown command ${cmd}\n${USAGE}`);
 }

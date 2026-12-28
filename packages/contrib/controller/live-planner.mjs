@@ -288,6 +288,7 @@ export function createLivePlannerDecide({
     ...DEFAULT_PLANNER,
     ...(isObject(config.planner) ? config.planner : {}),
   };
+  const overlayActive = config?.overlay?.enabled === true;
   const mode = plannerCfg.mode;
   const transportInstance =
     transport ??
@@ -360,6 +361,7 @@ export function createLivePlannerDecide({
         ? ownerNotes.join("\n")
         : ownerNotes,
       recoveryHint: lastRecoveryHint,
+      overlayActive,
       imageDataUrl,
       maxPromptElements: plannerCfg.maxPromptElements,
       maxRecentActions: plannerCfg.maxRecentActions,

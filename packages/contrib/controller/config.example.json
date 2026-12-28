@@ -195,6 +195,19 @@
     "maxWidth": 460,
     "bubbleTtlMs": 6000
   },
+  "overlay": {
+    "enabled": false,
+    "position": "top-center",
+    "cursorTrails": true,
+    "clickRipples": true,
+    "keystrokeHud": true,
+    "keyHudPosition": "bottom-center",
+    "showGoal": true,
+    "showModelTag": true,
+    "durationMs": 1800,
+    "trailDurationMs": 900,
+    "privacyMask": true
+  },
   "daemon": {
     "enabled": false,
     "host": "127.0.0.1",

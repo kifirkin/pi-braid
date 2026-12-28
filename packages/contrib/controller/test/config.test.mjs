@@ -793,6 +793,48 @@ test("voice mode, ASR, TTS, realtime and capsule blocks validate and merge parti
     maxWidth: 520,
     bubbleTtlMs: 8000,
   });
+  assert.deepEqual(accepted.config.overlay, {
+    enabled: false,
+    position: "top-center",
+    cursorTrails: true,
+    clickRipples: true,
+    keystrokeHud: true,
+    keyHudPosition: "bottom-center",
+    showGoal: true,
+    showModelTag: true,
+    durationMs: 1800,
+    trailDurationMs: 900,
+    privacyMask: true,
+  });
+  const overlayPartial = validateConfig({
+    overlay: {
+      enabled: true,
+      position: "top-right",
+      cursorTrails: false,
+      clickRipples: false,
+      keystrokeHud: false,
+      keyHudPosition: "bottom-right",
+      showGoal: false,
+      showModelTag: false,
+      durationMs: 2400,
+      trailDurationMs: 600,
+      privacyMask: false,
+    },
+  });
+  assert.deepEqual(overlayPartial.warnings, []);
+  assert.deepEqual(overlayPartial.config.overlay, {
+    enabled: true,
+    position: "top-right",
+    cursorTrails: false,
+    clickRipples: false,
+    keystrokeHud: false,
+    keyHudPosition: "bottom-right",
+    showGoal: false,
+    showModelTag: false,
+    durationMs: 2400,
+    trailDurationMs: 600,
+    privacyMask: false,
+  });
 
   const partial = validateConfig({
     voice: { mode: "local", tts: { dailyBudgetUsd: 0.5 } },
@@ -854,6 +896,20 @@ test("voice mode, ASR, TTS, realtime and capsule blocks validate and merge parti
     [{ capsule: { maxWidth: 901 } }, /capsule\.maxWidth/],
     [{ capsule: { bubbleTtlMs: 999 } }, /capsule\.bubbleTtlMs/],
     [{ capsule: { bubbleTtlMs: 60001 } }, /capsule\.bubbleTtlMs/],
+    [{ overlay: { enabled: "on" } }, /overlay\.enabled/],
+    [{ overlay: { position: "middle" } }, /overlay\.position/],
+    [{ overlay: { keyHudPosition: "left" } }, /overlay\.keyHudPosition/],
+    [{ overlay: { durationMs: 399 } }, /overlay\.durationMs/],
+    [{ overlay: { durationMs: 10001 } }, /overlay\.durationMs/],
+    [{ overlay: { durationMs: 1200.5 } }, /overlay\.durationMs/],
+    [{ overlay: { trailDurationMs: 199 } }, /overlay\.trailDurationMs/],
+    [{ overlay: { trailDurationMs: 5001 } }, /overlay\.trailDurationMs/],
+    [{ overlay: { cursorTrails: 1 } }, /overlay\.cursorTrails/],
+    [{ overlay: { clickRipples: "yes" } }, /overlay\.clickRipples/],
+    [{ overlay: { keystrokeHud: 0 } }, /overlay\.keystrokeHud/],
+    [{ overlay: { showGoal: 1 } }, /overlay\.showGoal/],
+    [{ overlay: { showModelTag: "no" } }, /overlay\.showModelTag/],
+    [{ overlay: { privacyMask: 1 } }, /overlay\.privacyMask/],
   ]) {
     assert.throws(() => validateConfig(input), pattern, JSON.stringify(input));
   }
@@ -865,16 +921,19 @@ test("voice mode, ASR, TTS, realtime and capsule blocks validate and merge parti
       realtime: { mystery: 1 },
     },
     capsule: { mystery: 1 },
+    overlay: { mystery: 1 },
   });
   const warnings = warned.warnings.join("\n");
   assert.match(warnings, /voice\.asr\.mystery/);
   assert.match(warnings, /voice\.tts\.mystery/);
   assert.match(warnings, /voice\.realtime\.mystery/);
   assert.match(warnings, /capsule\.mystery/);
+  assert.match(warnings, /overlay\.mystery/);
   assert.equal("mystery" in warned.config.voice.asr, false);
   assert.equal("mystery" in warned.config.voice.tts, false);
   assert.equal("mystery" in warned.config.voice.realtime, false);
   assert.equal("mystery" in warned.config.capsule, false);
+  assert.equal("mystery" in warned.config.overlay, false);
 });
 
 test("compiled safety patterns match English and Cyrillic destructive words", () => {
