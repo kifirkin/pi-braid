@@ -1,12 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +20,10 @@ const INPUT_SWIFT_PATH = fileURLToPath(
 test("input.swift two-tier typing uses Carbon layout map and postEvent wrapper", () => {
   const source = readFileSync(INPUT_SWIFT_PATH, "utf8");
   assert.match(source, /import Carbon\.HIToolbox/);
-  assert.match(source, /func layoutKeyMapping\(\) -> \[String: \(CGKeyCode, Bool\)\]/);
+  assert.match(
+    source,
+    /func layoutKeyMapping\(\) -> \[String: \(CGKeyCode, Bool\)\]/,
+  );
   assert.match(
     source,
     /func postOneTypedKey\(_ code: CGKeyCode, needsShift: Bool, units: \[UniChar\]\) -> Bool/,
@@ -62,7 +60,10 @@ test(
       .update(readFileSync(INPUT_SWIFT_PATH))
       .digest("hex")
       .slice(0, 16);
-    assert.equal(built.binary, adapterBinaryPath({ tool: "input", cacheRoot }).binary);
+    assert.equal(
+      built.binary,
+      adapterBinaryPath({ tool: "input", cacheRoot }).binary,
+    );
     assert.ok(built.binary.endsWith(`input-${expectedKey}`));
 
     const cached = ensureAdapterBinary({ tool: "input", cacheRoot });

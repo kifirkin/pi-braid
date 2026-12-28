@@ -8,6 +8,15 @@ import { redactParams } from "./audit.mjs";
 import { isValidAxPath } from "./perception/perception.mjs";
 import { createRunShellTool, resolveMacAppName } from "./tools.mjs";
 import { normalizeAfterKey } from "./string-helper.mjs";
+import {
+  checkLaunchBinarySafety,
+  formatLaunchPreview,
+  validateLaunchBinaryParams,
+} from "./launch-intent.mjs";
+import {
+  boundedObservedSnippet,
+  typedTextMatchLevel,
+} from "./thin-text-verify.mjs";
 
 export const INTENT_KINDS = [
   "click_element",
@@ -21,6 +30,7 @@ export const INTENT_KINDS = [
   "ask",
   "stop",
   "run_shell",
+  "launch_binary",
 ];
 
 export const REFUSAL_CODES = [
@@ -173,6 +183,42 @@ function finiteOrNull(value) {
 }
 
 /**
+ * Pure center-point fallback descriptor for an AX element explicitly marked
+ * pressable: false. Returns null for unknown/true pressable, stale elements or
+ * non-positive/oversized/non-finite bbox so callers keep normal AX paths.
+ */
+export function resolveNonPressableClickPoint(intent, element = null) {
+  if (intent?.kind !== "click_element" && intent?.action !== "click_element") {
+    return null;
+  }
+  const params = isObject(intent.params) ? intent.params : {};
+  const pressable = element?.pressable ?? params.pressable ?? intent.pressable;
+  if (pressable !== false) return null;
+  if (
+    element?.stale === true ||
+    params.stale === true ||
+    intent.stale === true ||
+    element?.state === "stale" ||
+    params.elementState === "stale"
+  ) {
+    return null;
+  }
+  const bbox = element?.bbox ?? params.bbox ?? intent.bbox;
+  if (!Array.isArray(bbox) || bbox.length !== 4) return null;
+  if (!bbox.every((v) => typeof v === "number" && Number.isFinite(v))) {
+    return null;
+  }
+  const [bx, by, bw, bh] = bbox;
+  if (bw <= 0 || bh <= 0 || bw > 10000 || bh > 10000) return null;
+  return {
+    x: Math.round(bx + bw / 2),
+    y: Math.round(by + bh / 2),
+    bbox: [...bbox],
+    via: "element_center_point",
+  };
+}
+
+/**
  * Normalize one controller decision into an action intent. Returns
  * { intent } on success or { intent, error } with a refusal code; the partial
  * intent still carries the deterministic id so a refusal names it.
@@ -186,7 +232,14 @@ function buildIntent(decision, { frame = null, goal = "", cache = null } = {}) {
   const target = raw.target != null ? String(raw.target) : null;
   const text = raw.text != null ? String(raw.text) : null;
   const seedText =
-    text ?? (typeof raw.command === "string" ? raw.command : null);
+    text ??
+    (typeof raw.command === "string" ? raw.command : null) ??
+    (action === "launch_binary"
+      ? JSON.stringify([
+          raw.binary ?? raw.params?.binary ?? null,
+          raw.args ?? raw.params?.args ?? [],
+        ])
+      : null);
   const afterKey = normalizeAfterKey(
     raw.afterKey ?? raw.params?.afterKey ?? null,
   );
@@ -225,6 +278,15 @@ function buildIntent(decision, { frame = null, goal = "", cache = null } = {}) {
         label: raw.label != null ? String(raw.label) : null,
         bbox: Array.isArray(raw.bbox) ? raw.bbox : null,
       };
+      if (typeof raw.pressable === "boolean") params.pressable = raw.pressable;
+      const rawClickPid = raw.pid ?? raw.params?.pid ?? null;
+      const clickPid = rawClickPid === null ? null : finiteOrNull(rawClickPid);
+      if (clickPid !== null && Number.isInteger(clickPid) && clickPid > 1) {
+        params.pid = clickPid;
+      }
+      if (raw.focusIfNeeded === true || raw.params?.focusIfNeeded === true) {
+        params.focusIfNeeded = true;
+      }
       break;
     }
     case "click_point": {
@@ -338,6 +400,17 @@ function buildIntent(decision, { frame = null, goal = "", cache = null } = {}) {
         return fail("shell_command_missing");
       }
       params = { command };
+      break;
+    }
+    case "launch_binary": {
+      const launchParams = validateLaunchBinaryParams({
+        binary: raw.binary ?? raw.params?.binary,
+        args: raw.args ?? raw.params?.args,
+        cwd: raw.cwd ?? raw.params?.cwd,
+      });
+      if (!launchParams.ok) return fail("invalid_action_params");
+      params = launchParams.value;
+      partial.confirmationQuestion = `Run binary: ${formatLaunchPreview(params.binary, params.args)}? Allow?`;
       break;
     }
     default:
@@ -620,6 +693,12 @@ export function verifyEffect(actionRecord, prevState, nextState, context = {}) {
       if (stateChanged()) return { verified: true, reason: "state_changed" };
       return { verified: false, reason: "no_change" };
     }
+    case "launch_binary": {
+      if (actionRecord.launchResult?.ok === true || actionRecord.ok === true) {
+        return { verified: true, reason: "launch_result" };
+      }
+      return { verified: false, reason: "launch_failed" };
+    }
     default:
       return { verified: false, reason: "unverifiable_effect" };
   }
@@ -652,6 +731,12 @@ function defaultEffect(kind, params, record) {
       return { kind: "stopped" };
     case "run_shell":
       return { kind: "shell" };
+    case "launch_binary":
+      return {
+        kind: "launched",
+        binary: params.binary ?? null,
+        argsCount: Array.isArray(params.args) ? params.args.length : 0,
+      };
     default:
       return null;
   }
@@ -679,6 +764,8 @@ export function createExecutor({
   auditTypedText = false,
   runShell = null,
   resolveAppName = null,
+  verifyThinText = null,
+  thinTextVerifyTimeoutMs = 2500,
 } = {}) {
   const patterns = resolveSafety(safety);
   const now = () =>
@@ -845,6 +932,7 @@ export function createExecutor({
       at,
     };
     if (extra.afterKey) entry.afterKey = extra.afterKey;
+    if (intent.via) entry.via = intent.via;
     recordLedger(entry);
     if (hasAudit) {
       audit.append({
@@ -860,6 +948,7 @@ export function createExecutor({
         dryRun: senderResult?.dryRun === true,
         effect,
         ...(extra.afterKey ? { afterKey: extra.afterKey } : {}),
+        ...(intent.via ? { via: intent.via } : {}),
       });
     }
     return {
@@ -884,6 +973,10 @@ export function createExecutor({
       stateHash: intent.stateHash,
       expectedEffect: intent.expectedEffect,
       intent,
+      ...(intent.via ? { via: intent.via } : {}),
+      ...(intent.kind === "launch_binary" && senderResult
+        ? { launchResult: senderResult }
+        : {}),
       ...extra,
     };
   }
@@ -934,13 +1027,23 @@ export function createExecutor({
       return refusal(intent, "shell_disabled", at);
     }
 
+    const launchSafety =
+      intent.kind === "launch_binary"
+        ? checkLaunchBinarySafety({
+            binary: intent.params.binary,
+            args: intent.params.args,
+            safety: patterns,
+          })
+        : null;
+
     // 1. Outcome gate. Only an act outcome reaches the sender; a confirm
     //    outcome needs one-shot confirmation, and the confirmation bypasses
     //    only this gate. A run_shell intent never runs silently: even an act
     //    outcome requires confirmation.
     const needsConfirmation =
       intent.outcome === "confirm" ||
-      (intent.kind === "run_shell" && intent.outcome === "act");
+      ((intent.kind === "run_shell" || intent.kind === "launch_binary") &&
+        intent.outcome === "act");
     let confirmedPass = confirmed === true;
     if (needsConfirmation) {
       const keys = [intent.id];
@@ -1091,6 +1194,17 @@ export function createExecutor({
         });
       }
     }
+    if (launchSafety && !launchSafety.ok) {
+      return refusal(intent, launchSafety.reason, at, {
+        safetyViolation: launchSafety.safetyViolation === true,
+      });
+    }
+    if (
+      intent.kind === "click_element" &&
+      (element?.stale === true || intent.params.stale === true)
+    ) {
+      return refusal(intent, "ax_stale_element", at);
+    }
 
     // 6. Sender presence: no default OS sender exists. run_shell uses the
     //    bounded shell tool instead of the desktop sender.
@@ -1156,9 +1270,35 @@ export function createExecutor({
     });
 
     intent.confirmed = confirmedPass;
+    let dispatchIntent = intent;
+    if (intent.kind === "click_element") {
+      const center = resolveNonPressableClickPoint(intent, element);
+      if (center) {
+        intent.via = center.via;
+        const pointParams = {
+          ...intent.params,
+          x: center.x,
+          y: center.y,
+        };
+        if (
+          (!Number.isInteger(pointParams.pid) || pointParams.pid <= 1) &&
+          Number.isInteger(pointParams.axTarget?.pid) &&
+          pointParams.axTarget.pid > 1
+        ) {
+          pointParams.pid = pointParams.axTarget.pid;
+        }
+        dispatchIntent = {
+          ...intent,
+          kind: "click_point",
+          action: "click_point",
+          via: center.via,
+          params: pointParams,
+        };
+      }
+    }
     let senderResult;
     try {
-      senderResult = sender(intent);
+      senderResult = sender(dispatchIntent);
     } catch (err) {
       return failed(intent, "sender_error", at, redacted, {
         error: String(err?.message ?? err),
@@ -1289,18 +1429,103 @@ export function createExecutor({
   }
 
   function verify(record, prevState, nextState, context = {}) {
-    const result = verifyEffect(record, prevState, nextState, context);
-    if (hasAudit) {
-      audit.append({
-        at: now(),
-        type: "verify",
-        intentId: record?.intentId ?? record?.id ?? null,
-        kind: record?.kind ?? record?.action ?? null,
-        verified: result.verified,
-        reason: result.reason,
+    const base = verifyEffect(record, prevState, nextState, context);
+    const recordKind =
+      record?.kind ?? record?.action ?? record?.intent?.kind ?? null;
+    const needsThinOcr =
+      typeof verifyThinText === "function" &&
+      recordKind === "type_text" &&
+      base.verified === true &&
+      (base.reason === "after_key_effect" || base.reason === "visual_change");
+    const writeVerifyAudit = (result) => {
+      if (hasAudit) {
+        audit.append({
+          at: now(),
+          type: "verify",
+          intentId: record?.intentId ?? record?.id ?? null,
+          kind: recordKind,
+          verified: result.verified,
+          reason: result.reason,
+        });
+      }
+      return result;
+    };
+    if (!needsThinOcr) return writeVerifyAudit(base);
+
+    const intent = isObject(record.intent) ? record.intent : {};
+    const params = isObject(record.params)
+      ? record.params
+      : isObject(intent.params)
+        ? intent.params
+        : {};
+    const targetText = String(params.text ?? record.text ?? intent.text ?? "");
+    const pid =
+      params.pid ??
+      params.axTarget?.pid ??
+      intent.params?.pid ??
+      nextState?.pid ??
+      nextState?.windowPid ??
+      null;
+    const verifyContext = {
+      targetText,
+      pid:
+        Number.isInteger(Number(pid)) && Number(pid) > 1 ? Number(pid) : null,
+      windowBounds: nextState?.windowBounds ?? context?.windowBounds ?? null,
+      bbox: params.bbox ?? null,
+      actionRecord: record,
+      prevState,
+      nextState,
+    };
+    const timeoutMs =
+      Number.isFinite(context?.thinTextVerifyTimeoutMs) &&
+      context.thinTextVerifyTimeoutMs > 0
+        ? context.thinTextVerifyTimeoutMs
+        : Number.isFinite(thinTextVerifyTimeoutMs) &&
+            thinTextVerifyTimeoutMs > 0
+          ? thinTextVerifyTimeoutMs
+          : 2500;
+
+    let timer = null;
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("ocr_timeout")), timeoutMs);
+    });
+    const callPromise = Promise.resolve()
+      .then(() => verifyThinText(verifyContext))
+      .catch(() => ({ ok: false, reason: "ocr_error" }));
+    return Promise.race([callPromise, timeoutPromise])
+      .catch(() => ({ ok: false, reason: "ocr_timeout" }))
+      .then((ocrResult) => {
+        let result;
+        const observed =
+          ocrResult &&
+          ocrResult.ok === true &&
+          typeof ocrResult.text === "string"
+            ? ocrResult.text
+            : null;
+        if (observed !== null) {
+          const level = typedTextMatchLevel(observed, targetText);
+          if (level === "match") {
+            result = { ...base, verified: true, reason: "ocr_text_match" };
+          } else if (level === "mismatch") {
+            result = {
+              ...base,
+              verified: false,
+              reason: "typed_text_mismatch",
+              ...(auditTypedText
+                ? { observedSnippet: boundedObservedSnippet(observed) }
+                : {}),
+            };
+          } else {
+            result = { ...base, verified: null, reason: "ocr_inconclusive" };
+          }
+        } else {
+          result = { ...base, verified: null, reason: "ocr_inconclusive" };
+        }
+        return writeVerifyAudit(result);
+      })
+      .finally(() => {
+        if (timer !== null) clearTimeout(timer);
       });
-    }
-    return result;
   }
 
   return {

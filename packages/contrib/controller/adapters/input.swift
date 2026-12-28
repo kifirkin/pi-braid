@@ -154,7 +154,7 @@ if kind.isEmpty {
 }
 
 var prevalidatedAxTarget: AxTarget? = nil
-if kind == "click_element", let rawTarget = request["axTarget"] {
+if (kind == "click_element" || kind == "click_point"), let rawTarget = request["axTarget"] {
     guard let dict = rawTarget as? [String: Any] else {
         finish(kind: kind, startedNs: startedNs, error: "invalid_ax_target", exitCode: 2)
     }
@@ -782,9 +782,21 @@ case "click_point":
         outcome.exitCode = scopeError == "target_not_frontmost" ? 7 : 2
         break
     }
+    if let target = prevalidatedAxTarget {
+        let resolved = resolveAxElement(pid: target.pid, segments: target.segments)
+        guard resolved.0 != nil else {
+            outcome.error = resolved.1 ?? "ax_stale_element"
+            outcome.exitCode = 4
+            break
+        }
+    }
     if !clickAt(CGPoint(x: x, y: y)) {
         outcome.error = "event_post_failed"
         outcome.exitCode = 1
+    } else if let target = prevalidatedAxTarget {
+        outcome.extra = [
+            "method": "element_center_point", "pid": Int(target.pid), "axPath": target.axPath,
+        ]
     }
 case "click_element":
     var point: CGPoint? = nil

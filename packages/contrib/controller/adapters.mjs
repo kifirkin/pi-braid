@@ -6,12 +6,26 @@
 // live sender stays behind an explicit enabled flag and a second safety floor.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { compileSafety } from "./config.mjs";
+import { createPersistentOcrRunner } from "./perception/ocr-helper.mjs";
+import { resolveNonPressableClickPoint } from "./executor.mjs";
+import {
+  checkLaunchBinarySafety,
+  validateLaunchBinaryParams,
+} from "./launch-intent.mjs";
+import { createLaunchBinaryAdapter } from "./launch-adapter.mjs";
 import {
   DEFAULT_LANGUAGES,
   buildState,
@@ -707,6 +721,20 @@ function safetyRefusal(kind, intent, params, patterns) {
       return "safety_floor_forbidden_name";
     }
   }
+  if (kind === "launch_binary") {
+    const launchParams = validateLaunchBinaryParams({
+      binary: params.binary ?? intent.binary,
+      args: params.args ?? intent.args,
+      cwd: params.cwd ?? intent.cwd,
+    });
+    if (!launchParams.ok) return launchParams.reason;
+    const launchSafety = checkLaunchBinarySafety({
+      ...launchParams.value,
+      safety: patterns,
+    });
+    if (!launchSafety.ok) return launchSafety.reason;
+    if (intent.confirmed !== true) return "confirmation_required";
+  }
   return null;
 }
 
@@ -733,7 +761,19 @@ function buildInputPayload(kind, intent, params) {
       const x = finiteNumber(params.x ?? intent.x);
       const y = finiteNumber(params.y ?? intent.y);
       if (x === null || y === null) return { error: "invalid_point" };
-      return { payload: applyInputScope({ kind, x, y }, params, intent) };
+      const payload = applyInputScope({ kind, x, y }, params, intent);
+      const rawAx = params.axTarget ?? intent.axTarget ?? null;
+      if (rawAx && typeof rawAx === "object" && !Array.isArray(rawAx)) {
+        const axPid = Number(rawAx.pid);
+        if (
+          Number.isInteger(axPid) &&
+          axPid > 1 &&
+          isValidAxPath(rawAx.axPath)
+        ) {
+          payload.axTarget = { pid: axPid, axPath: rawAx.axPath };
+        }
+      }
+      return { payload };
     }
     case "click_element": {
       let axTarget = null;
@@ -753,6 +793,25 @@ function buildInputPayload(kind, intent, params) {
         axTarget = { pid, axPath: rawAxTarget.axPath };
       }
       const bbox = readBbox(params.bbox ?? intent.bbox);
+      if ((params.pressable ?? intent.pressable) === false) {
+        const center = resolveNonPressableClickPoint(
+          {
+            kind: "click_element",
+            params: { ...params, bbox: bbox ?? params.bbox },
+          },
+          {
+            pressable: false,
+            bbox: bbox ?? null,
+            stale: params.stale === true,
+          },
+        );
+        if (center) {
+          const payload = { kind: "click_point", x: center.x, y: center.y };
+          if (axTarget) payload.axTarget = axTarget;
+          applyInputScope(payload, params, intent);
+          return { payload, via: center.via };
+        }
+      }
       let point = null;
       if (bbox) {
         const [bx, by, bw, bh] = bbox;
@@ -855,6 +914,7 @@ export function createLiveSender({
   swiftc,
   binary = null,
   timeoutMs = 15000,
+  launchBinary = null,
 } = {}) {
   const patterns = resolveSafetyPatterns(safety);
   const invoke = makeRunner("input", {
@@ -864,6 +924,75 @@ export function createLiveSender({
     swiftc,
     timeoutMs,
   });
+  let resolvedLaunch = null;
+
+  function launchImpl() {
+    if (!resolvedLaunch) {
+      const source = launchBinary ?? createLaunchBinaryAdapter();
+      resolvedLaunch =
+        typeof source === "function" ? source : source.launchBinary;
+    }
+    return resolvedLaunch;
+  }
+
+  function sendLaunchBinary(normalized, params) {
+    const validated = validateLaunchBinaryParams({
+      binary: params.binary ?? normalized.binary,
+      args: params.args ?? normalized.args,
+      cwd: params.cwd ?? normalized.cwd,
+    });
+    if (!validated.ok) {
+      return Promise.resolve({
+        ok: false,
+        refused: true,
+        reason: validated.reason,
+      });
+    }
+    const value = validated.value;
+    const launchInput = {
+      binary: value.binary,
+      args: value.args,
+      ...(value.cwd !== null ? { cwd: value.cwd } : {}),
+    };
+    return Promise.resolve()
+      .then(() => launchImpl()(launchInput))
+      .then(
+        (result) => {
+          if (result && result.ok === true) {
+            return {
+              ok: true,
+              kind: "launch_binary",
+              pid: result.pid ?? null,
+              running: result.running === true,
+              binary: result.binary ?? value.binary,
+              argsCount: result.argsCount ?? value.args.length,
+              ...(Number.isInteger(result.exitCode)
+                ? { exitCode: result.exitCode }
+                : {}),
+            };
+          }
+          const reason = result?.error ?? "launch_spawn_failed";
+          return {
+            ok: false,
+            refused: false,
+            reason,
+            error: reason,
+            ...(Number.isInteger(result?.exitCode)
+              ? { exitCode: result.exitCode }
+              : {}),
+            ...(result?.stderrTail
+              ? { stderrTail: String(result.stderrTail).slice(-1000) }
+              : {}),
+          };
+        },
+        (err) => ({
+          ok: false,
+          refused: false,
+          reason: "launch_spawn_failed",
+          error: String(err?.message ?? err).slice(0, 200),
+        }),
+      );
+  }
 
   function sender(intent) {
     if (enabled !== true) {
@@ -890,9 +1019,12 @@ export function createLiveSender({
       return {
         ok: false,
         refused: true,
-        safetyViolation: true,
+        safetyViolation: refusal !== "confirmation_required",
         reason: refusal,
       };
+    }
+    if (kind === "launch_binary") {
+      return sendLaunchBinary(normalized, params);
     }
     const built = buildInputPayload(kind, normalized, params);
     if (built.error) {
@@ -933,6 +1065,10 @@ export function createLiveSender({
         ok: true,
         kind: typeof parsed.kind === "string" ? parsed.kind : kind,
         ms: typeof parsed.ms === "number" ? parsed.ms : null,
+        ...(built.via ? { via: built.via } : {}),
+        ...(typeof parsed.method === "string" && parsed.method
+          ? { method: parsed.method }
+          : {}),
       };
     }
     if (
@@ -1405,4 +1541,97 @@ export function perceiveLive(options = {}) {
     return perceiveLiveViaRunner(options);
   }
   return perceiveLiveSync(options);
+}
+
+function collectOcrText(source) {
+  if (typeof source === "string") return source;
+  if (Array.isArray(source)) {
+    return source
+      .map((line) =>
+        typeof line === "string"
+          ? line
+          : String(line?.text ?? line?.label ?? ""),
+      )
+      .filter(Boolean)
+      .join("\n");
+  }
+  if (source && typeof source === "object") {
+    return collectOcrText(source.lines ?? source.text ?? "");
+  }
+  return "";
+}
+
+/**
+ * Build the injected `verifyThinText` function for createExecutor on live
+ * compositions: window-scoped capture (pid target, max edge 1280 default)
+ * into a private temp dir plus persistent OCR, bounded by timeoutMs and
+ * cleaned up on every exit path. Returns async ({ targetText, pid, ... }) =>
+ * Promise<{ ok: boolean, text?: string, reason?: string }>.
+ */
+export function createThinTextVerifier({
+  capture = null,
+  ocrRunner = null,
+  runOcr = null,
+  maxEdge = 1280,
+  timeoutMs = 2000,
+  languages = DEFAULT_LANGUAGES,
+  fast = false,
+} = {}) {
+  let lazyRunner = null;
+  let lazyCapture = null;
+  const edge = Number.isFinite(maxEdge) && maxEdge > 0 ? maxEdge : 1280;
+  const limitMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : 2000;
+
+  async function runOnce(context, workDir) {
+    const outPath = join(workDir, "capture.jpg");
+    const cap =
+      capture ?? (lazyCapture ??= createCaptureAdapter({ maxEdge: edge }));
+    const target = {
+      maxEdge: edge,
+      outPath,
+      ...(context?.pid != null ? { pid: context.pid } : {}),
+    };
+    const captured = resolveCaptureResult(cap, target);
+    const imagePath = captured.image.path;
+    if (typeof runOcr === "function") {
+      const raw = await runOcr({ image: imagePath, languages, fast });
+      return { ok: true, text: collectOcrText(raw) };
+    }
+    const runner =
+      ocrRunner ??
+      (lazyRunner ??= createPersistentOcrRunner({
+        requestTimeoutMs: Math.max(2000, limitMs),
+      }));
+    const items = await runner.run([imagePath], { fast, languages });
+    const item = Array.isArray(items) ? items[0] : null;
+    if (!item || item.ok === false) {
+      return { ok: false, reason: "ocr_failed" };
+    }
+    return { ok: true, text: collectOcrText(item.lines ?? item) };
+  }
+
+  return async function verifyThinText(context = {}) {
+    const workDir = mkdtempSync(join(tmpdir(), "controller-thin-ocr-"));
+    let timer = null;
+    const timeoutPromise = new Promise((resolveTimeout) => {
+      timer = setTimeout(
+        () => resolveTimeout({ ok: false, reason: "ocr_timeout" }),
+        limitMs,
+      );
+    });
+    const workPromise = Promise.resolve()
+      .then(() => runOnce(context, workDir))
+      .catch(() => ({ ok: false, reason: "ocr_error" }));
+    try {
+      return await Promise.race([workPromise, timeoutPromise]);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+      try {
+        rmSync(workDir, { recursive: true, force: true });
+      } catch {
+        // Temp screenshot cleanup is best effort and must not mask OCR result.
+      }
+    }
+  };
 }

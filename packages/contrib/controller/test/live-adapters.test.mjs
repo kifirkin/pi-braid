@@ -22,6 +22,7 @@ import {
   createCaptureAdapter,
   createInputAdapter,
   createLiveSender,
+  createThinTextVerifier,
   ensureAdapterBinary,
   mapAxNode,
   perceiveLive,
@@ -743,27 +744,38 @@ test("input.swift keyCodes includes f1-f12 function keys with standard macOS vir
   }
 });
 
-test("input.swift typeText posts one keyDown/keyUp pair per character with flags cleared and unicode on both events", () => {
+test("input.swift typeText posts layout keycodes per character with unicode on both events and virtualKey 0 fallback", () => {
   const src = readFileSync(join(MODULE_DIR, "adapters", "input.swift"), "utf8");
   const start = src.indexOf("func typeText(");
   const end = src.indexOf("\nlet keyCodes:", start);
-  assert.ok(start >= 0 && end > start);
+  const helperStart = src.indexOf("func postOneTypedKey(");
+  assert.ok(
+    start >= 0 && end > start && helperStart > 0 && helperStart < start,
+  );
   const body = src.slice(start, end);
+  const helper = src.slice(helperStart, start);
   assert.ok(body.includes("for character in text {"));
+  assert.ok(body.includes("layoutKeyMapping()"));
   assert.equal(
     body.includes("chunks.append(current)"),
     false,
     "typeText must not merge multiple characters into one CGEvent",
   );
-  assert.ok(body.includes("down.flags = []") && body.includes("up.flags = []"));
-  const unicodeCalls = body.match(/\.keyboardSetUnicodeString\(/g) || [];
+  assert.match(body, /postOneTypedKey\(entry\.0,\s*needsShift: entry\.1/);
+  assert.match(body, /postOneTypedKey\(0, needsShift: false, units: chunk\)/);
+  assert.ok(
+    helper.includes("down.flags = flags") &&
+      helper.includes("up.flags = flags"),
+  );
+  assert.ok(helper.includes("needsShift ? CGEventFlags.maskShift : []"));
+  const unicodeCalls = helper.match(/\.keyboardSetUnicodeString\(/g) || [];
   assert.equal(
     unicodeCalls.length,
     2,
     "both keyDown and keyUp must carry keyboardSetUnicodeString",
   );
-  const downPost = body.indexOf("down.post(tap:");
-  const upPost = body.indexOf("up.post(tap:");
+  const downPost = helper.indexOf("postEvent(down)");
+  const upPost = helper.indexOf("postEvent(up)");
   assert.ok(downPost > 0 && upPost > downPost);
 });
 
@@ -1211,3 +1223,63 @@ async function withTempDirAsync(fn) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test("createThinTextVerifier uses window capture and injected OCR and cleans temp files", async () => {
+  const seen = [];
+  let capturedPath = null;
+  const capture = (target) => {
+    seen.push(target);
+    capturedPath = target.outPath;
+    writeFileSync(capturedPath, Buffer.from("fake-jpeg"));
+    return {
+      image: {
+        path: capturedPath,
+        sha256: "abc123",
+        width: 1024,
+        height: 768,
+      },
+    };
+  };
+  const ocrRunner = {
+    async run(paths, options) {
+      assert.deepEqual(paths, [capturedPath]);
+      assert.equal(options.fast, false);
+      return [
+        {
+          ok: true,
+          lines: [{ text: "C:\\>cd DUNE2" }, { text: "C:\\>" }],
+        },
+      ];
+    },
+  };
+  const verifyThinText = createThinTextVerifier({ capture, ocrRunner });
+  const result = await verifyThinText({ targetText: "cd DUNE2", pid: 4242 });
+  assert.deepEqual(result, { ok: true, text: "C:\\>cd DUNE2\nC:\\>" });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].pid, 4242);
+  assert.equal(seen[0].maxEdge, 1280);
+  assert.equal(existsSync(capturedPath), false);
+});
+
+test("createThinTextVerifier bounds hanging OCR and cleans its temp directory", async () => {
+  let capturedPath = null;
+  const verifyThinText = createThinTextVerifier({
+    capture: (target) => {
+      capturedPath = target.outPath;
+      writeFileSync(capturedPath, Buffer.from("jpeg"));
+      return {
+        image: {
+          path: capturedPath,
+          sha256: "abc123",
+          width: 800,
+          height: 600,
+        },
+      };
+    },
+    ocrRunner: { run: () => new Promise(() => {}) },
+    timeoutMs: 30,
+  });
+  const result = await verifyThinText({ targetText: "dir", pid: 77 });
+  assert.deepEqual(result, { ok: false, reason: "ocr_timeout" });
+  assert.equal(existsSync(capturedPath), false);
+});
