@@ -274,3 +274,51 @@ zero bytes. Budget `0` disables Fish HTTP entirely.
 
 Credentials are read from `apiKey` or `FISH_API_KEY` / `FISH_AUDIO_API_KEY` and
 never logged. Errors log status or reason only, never a response body.
+
+### `voice.mode: "speech-http"` transport
+
+`defaultVoiceClientPath` resolves `voice/speech-http-voice.mjs` when
+`voice.mode` is `speech-http`. The child owns the microphone and speaker; the
+parent (`controller/voice.mjs`) owns the speech turn client and the brain. IPC
+is one JSON line per message on stdin/stdout:
+
+| Direction       | Message             | Payload                                                                                                                                       |
+| --------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| child to parent | `ask_audio`         | `id`, 16 kHz mono PCM16 `wavBase64` (input capped at `speechHttp.maxInputAudioSec`, default 15 s), `sampleRate: 16000`, `durationMs`, `barge` |
+| child to parent | `shadow_transcript` | `id`, local Parakeet `text` for the same turn                                                                                                 |
+| child to parent | `barge_in`          | `at` when speech onset cuts reply playback                                                                                                    |
+| parent to child | `play_pcm`          | `id`, 24 kHz PCM16 `pcmBase64` streamed from `speech-turn-client`                                                                             |
+| parent to child | `play_end`          | `id`, transcript after the last chunk                                                                                                         |
+| parent to child | `stop_playback`     | flush player, local TTS, chime and queued local utterances                                                                                    |
+| parent to child | `answer` / `say`    | short control and system replies spoken through local `createLocalVoiceTts`                                                                   |
+| parent to child | `cue`               | start chime kind                                                                                                                              |
+
+A parent `speech` turn plays directly through `play_pcm`/`play_end` and is
+never re-spoken as `answer`. `desktop_task` stops playback and starts a
+controller session with the task text; `control` handles `stop`,
+`confirm_yes` and `confirm_no` (a yes/no with no unexpired pending file only
+replies `There is no pending confirmation.`). A `fallback` result waits up to
+800 ms for a matching `shadow_transcript` and routes that text through the
+text pipeline; without one it replies "I did not catch that. Please repeat."
+All `shadow_transcript` and `lastAsk` updates are gated on the liveness of the
+latest turn id so a late transcript cannot overwrite a newer ask.
+
+Spend is tracked only by the local integer micro-USD ledger at
+`<stateDir>/voice-speech-spend.json`: daily budget default `$0.50`, per-minute
+turn cap 20, input audio cap 15 s, history audio cap 120 s, idle timeout 20 s,
+max request 60 s. No provider-side `spend_limit_usd` is set. The Fish live
+Duplex WebSocket (`live-3`) is not shipped: a live probe showed it cannot
+speak Russian (`language: "ru"` closes 4400; Russian text under `en` returns
+`empty_text`).
+
+### `voice.brain` configuration
+
+`cfg.voice.brain` configures the OpenAI-compatible conversational brain and
+router used by the text lane: `baseUrl`, `model` (default `qwen-3-8-flash`),
+`fallbackModels`, `keyEnvs` (default `AGENT_ZERO_API_KEY_P0`), `maxTokens`
+(default 300), `timeoutMs` (default 8000) and `reasoningEffort` (default
+`"none"`). `reasoning_effort` is injected only when the request body does not
+already carry it. The flash model was chosen by measurement: about 2.17 s
+median decision latency against 5.39 s for the prior VLM chat model. Injected
+`chatAnswer`, `chatBrain` or `chatDecider` options take precedence over
+`voice.brain` and make no network call.

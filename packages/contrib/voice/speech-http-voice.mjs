@@ -282,9 +282,14 @@ export function createSpeechHttpVoiceClient({
       log("local_tts_unavailable", { chars: text.length });
       return;
     }
-    const epoch = ++localTtsEpoch;
+    // Utterances queue in order. Each one starts by cutting whatever is still
+    // playing (previous local speech, chime or streamed PCM) so it never
+    // overlaps older audio; flushPlayback bumps the epoch so a barge-in or
+    // stop_playback during tts.speak clears the active flag.
     localTtsChain = localTtsChain.then(async () => {
-      if (shuttingDown || epoch !== localTtsEpoch) return;
+      if (shuttingDown) return;
+      flushPlayback();
+      const epoch = localTtsEpoch;
       localTtsActive = true;
       try {
         tracker.drop();
@@ -537,6 +542,9 @@ export function createSpeechHttpVoiceClient({
     else if (message.type === "play_end") handlePlayEnd(message);
     else if (message.type === "stop_playback")
       handleStopPlayback("parent_stop_playback");
+    else if (message.type === "answer" || message.type === "say")
+      speakLocalText(message.text);
+    else if (message.type === "cue") handleCue(message.cue ?? "start");
     else if (message.type === "stop") shutdown("parent_stop", 0);
     else log("ipc_ignored", { type: message.type ?? null });
   }
