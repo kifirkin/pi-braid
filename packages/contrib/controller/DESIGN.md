@@ -563,9 +563,9 @@ planner (`qwen3-vl-235b-a22b` by default, chat completions transport in
 `planner-transport.mjs`). The transport sends `reasoning_effort` only when
 `planner.reasoningEffort` is set, or auto-sets `"none"` for `qwen-3-8*` models
 unless overridden; a 400 that complains about `reasoning_effort` retries the same
-model request once without it. `createLivePlannerDecide({ jevDecide, config, ... })
+model request once without it. `createLivePlannerDecide({ jevDecide, config, ... })`
 returns a loop `decide(input)` and is wired into both live entry points
-(`cli.mjs run --live`and`voice.mjs createLiveSession`); `config.planner.mode`
+(`cli.mjs run --live` and `voice.mjs createLiveSession`); `config.planner.mode`
 `"jev"` bypasses the wrapper entirely and returns the plain JEV decide.
 
 Planner modes:
@@ -692,13 +692,14 @@ the sequence itself reports aborted).
 ## Input typing, non-pressable clicks and thin-text verification
 
 `adapters/input.swift` types text in two tiers. `layoutKeyMapping()` reads the
-current input source through `TISGetInputSourceProperty` + `kTISPropertyUnicodeKeyLayoutData`
-and translates virtual key codes 0..127 with `UCKeyTranslate` (both unshifted and
+current input source via TIS <!-- doc-ref-exempt: line below names TISGetInputSourceProperty -->
+`TISGetInputSourceProperty` <!-- doc-ref-exempt: macOS Carbon TIS C API --> and `kTISPropertyUnicodeKeyLayoutData` <!-- doc-ref-exempt: macOS Carbon TIS C API --> and
+translates virtual key codes 0..127 with `UCKeyTranslate` <!-- doc-ref-exempt: macOS Carbon keyboard C API --> (both unshifted and
 shifted) into a `character -> (keyCode, needsShift)` map. Characters present in
 that map are typed with a physical keycode and the shift flag (so layout-specific
 symbols work); characters not in the layout (for example Cyrillic typed while the
 US layout is active) fall back to Unicode keyboard events. `--self-test-type-map`
-translates every mapped entry back through `UCKeyTranslate` and prints
+translates every mapped entry back through `UCKeyTranslate` <!-- doc-ref-exempt: macOS Carbon keyboard C API --> and prints
 `{ mappedCount, mismatches }`.
 
 A `click_element` whose AX element is explicitly `pressable: false` falls back to a
