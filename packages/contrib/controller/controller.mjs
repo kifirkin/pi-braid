@@ -566,6 +566,11 @@ export function extractTypedText(text) {
   const stop = TYPE_CLAUSE_STOP.exec(clause);
   if (stop) cut = Math.min(cut, stop.index);
   clause = clause.slice(0, cut).trim();
+  // A trailing parenthetical is explanatory prose ("1.15 (digits 1, ...)"),
+  // not a literal to type; the comma after it is punctuation of the sentence.
+  clause = clause.replace(/[,;]+$/u, "").trim();
+  clause = clause.replace(/\s*\([^()]*\)\s*$/u, "").trim();
+  clause = clause.replace(/[,;]+$/u, "").trim();
   return clause || null;
 }
 
