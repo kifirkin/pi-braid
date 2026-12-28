@@ -1,10 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   applyProposalSafety,
   captureBoundsForState,
   createLivePlannerDecide,
+  frameImageDataUrl,
   proposalToDecision,
 } from "../live-planner.mjs";
 import { validatePlannerAction } from "../planner-schema.mjs";
@@ -21,7 +25,12 @@ function richAxState() {
       { id: "b3", role: "AXButton", label: "+" },
       { id: "b4", role: "AXButton", label: "=" },
       { id: "b5", role: "AXButton", label: "Clear" },
-      { id: "danger", role: "AXButton", label: "Delete Everything" },
+      {
+        id: "danger",
+        role: "AXButton",
+        label: "Delete Everything",
+        dangerous: true,
+      },
     ],
   };
 }
@@ -85,7 +94,7 @@ test("captureBoundsForState maps windowBounds w/h to width/height in screen poin
   assert.equal(proposalToDecision(v.proposal).x, 500);
 });
 
-test("applyProposalSafety routes dangerous targets and forbidden text/labels to confirm with original proposal", () => {
+test("applyProposalSafety escalates hard-floor targets without Allow and confirms overridable labels", () => {
   const safety = compileSafety(defaultConfig().safety);
   const state = richAxState();
   const d1 = applyProposalSafety(
@@ -93,12 +102,15 @@ test("applyProposalSafety routes dangerous targets and forbidden text/labels to 
     state,
     safety,
   );
-  assert.equal(d1.outcome, "confirm");
+  assert.equal(d1.outcome, "escalate");
+  assert.equal(d1.action, "ask");
+  assert.equal(d1.reason, "safety_floor_dangerous_target");
   assert.equal(
-    d1.proposed.action,
-    "click_element",
-    "proposed keeps executable action so Allow executes real action",
+    "proposed" in d1,
+    false,
+    "no proposal so loop.mjs reaches needs_owner instead of confirm",
   );
+  assert.match(d1.question, /safety floor/i);
 
   const d2 = applyProposalSafety(
     { action: "click_element", target: "b1" },
@@ -107,14 +119,26 @@ test("applyProposalSafety routes dangerous targets and forbidden text/labels to 
   );
   assert.equal(d2.outcome, "confirm");
   assert.equal(d2.reason, "safety_floor_forbidden_label");
+  assert.equal(
+    d2.proposed.action,
+    "click_element",
+    "proposed keeps executable action so Allow executes real action",
+  );
 
   const d3 = applyProposalSafety(
     { action: "type_text", text: "rm -rf /" },
     state,
     safety,
   );
-  assert.equal(d3.outcome, "confirm");
+  assert.equal(d3.outcome, "escalate");
+  assert.equal(d3.action, "ask");
   assert.equal(d3.reason, "safety_floor_forbidden_text");
+  assert.equal(
+    "proposed" in d3,
+    false,
+    "no proposal so loop.mjs reaches needs_owner instead of confirm",
+  );
+  assert.match(d3.question, /safety floor/i);
 
   assert.equal(
     applyProposalSafety(
@@ -123,6 +147,29 @@ test("applyProposalSafety routes dangerous targets and forbidden text/labels to 
       safety,
     ),
     null,
+  );
+});
+
+test("frameImageDataUrl picks MIME from extension or frame.image.mime", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "live-planner-mime-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const png = join(dir, "shot.png");
+  writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]));
+  const pngUrl = frameImageDataUrl({ image: { path: png } });
+  assert.ok(pngUrl.startsWith("data:image/png;base64,"));
+  const declaredUrl = frameImageDataUrl({
+    image: { path: png, mime: "image/webp" },
+  });
+  assert.ok(
+    declaredUrl.startsWith("data:image/webp;base64,"),
+    "frame.image.mime overrides extension guess",
+  );
+  const jpg = join(dir, "shot.jpg");
+  writeFileSync(jpg, Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
+  assert.ok(
+    frameImageDataUrl({ image: { path: jpg } }).startsWith(
+      "data:image/jpeg;base64,",
+    ),
   );
 });
 
