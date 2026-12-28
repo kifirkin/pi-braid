@@ -328,6 +328,7 @@ export function createControllerLoop({
   let consecutiveRefusals = 0;
   let lastShellResult = null;
   let recentActions = [];
+  let recentAttemptSeq = 0;
   let lastStepSignature = null;
   let sameStepCount = 0;
   const recentActSteps = [];
@@ -665,6 +666,9 @@ export function createControllerLoop({
   // the audit trail. reason is verifyEffect's own code.
   function applyVerify(target, verification, at) {
     const verified = verification?.verified === true;
+    // An explicit mismatch is a failure signal for the assist streak; null is
+    // OCR-inconclusive and must stay neutral.
+    const explicitFail = verification?.verified === false;
     const code = verification?.reason ?? "unverified";
     if (verified) summary.verified++;
     else summary.unverified++;
@@ -672,6 +676,24 @@ export function createControllerLoop({
     if (step) {
       step.verified = verified;
       step.verification = code;
+    }
+    if (target.attemptSeq != null && (explicitFail || verified)) {
+      // decide() reads recentActions on the next frame; without this update a
+      // failed verification stays an unverified "executed" attempt and the
+      // planner assist streak never counts it.
+      recentActions = recentActions.map((item) => {
+        if (!isObject(item) || item.attemptSeq !== target.attemptSeq) {
+          return item;
+        }
+        return explicitFail
+          ? {
+              ...item,
+              status: "failed",
+              verified: false,
+              reason: String(code).slice(0, 48),
+            }
+          : { ...item, verified: true };
+      });
     }
     auditEntry({
       at,
@@ -690,6 +712,7 @@ export function createControllerLoop({
     stepIndex,
     frame,
     state,
+    attemptSeq = null,
   ) {
     const context = {
       prevScreenshotSha:
@@ -710,7 +733,7 @@ export function createControllerLoop({
     if (!isObject(verification)) {
       verification = { verified: false, reason: "verify_error" };
     }
-    applyVerify({ record, stepIndex }, verification, now());
+    applyVerify({ record, stepIndex, attemptSeq }, verification, now());
   }
 
   function finalize() {
@@ -821,10 +844,13 @@ export function createControllerLoop({
   }
 
   function noteRecentAttempt(record, step, actionAttempt) {
-    if (!actionAttempt) return;
+    if (!actionAttempt) return null;
+    recentAttemptSeq += 1;
+    const attemptSeq = recentAttemptSeq;
     recentActions = [
       ...recentActions,
       {
+        attemptSeq,
         kind: record?.kind ?? record?.action ?? step.action ?? null,
         target: step.target ?? null,
         label: record?.params?.label ?? record?.label ?? null,
@@ -840,6 +866,7 @@ export function createControllerLoop({
           : {}),
       },
     ].slice(-10);
+    return attemptSeq;
   }
 
   function recordAttempt(
@@ -851,7 +878,7 @@ export function createControllerLoop({
     { actionAttempt = true, skipVerify = false } = {},
   ) {
     auditEntry(executionAuditEntry(record, at, frame));
-    noteRecentAttempt(record, step, actionAttempt);
+    const attemptSeq = noteRecentAttempt(record, step, actionAttempt);
     if (record?.refused === true || record?.status === "refused") {
       step.executed = false;
       step.refusal = record.reason ?? "refused";
@@ -862,32 +889,32 @@ export function createControllerLoop({
       } else {
         consecutiveRefusals = 0;
       }
-      return { refused: true };
+      return { refused: true, attemptSeq };
     }
     if (record?.failed === true || record?.status === "failed") {
       step.executed = false;
       step.refusal = record.reason ?? "failed";
       summary.failed++;
       consecutiveRefusals = 0;
-      return { failed: true };
+      return { failed: true, attemptSeq };
     }
     step.executed = true;
     step.refusal = null;
     summary.executed++;
     consecutiveRefusals = 0;
-    if (skipVerify) return { executed: true };
+    if (skipVerify) return { executed: true, attemptSeq };
     const kind = record?.kind ?? record?.action ?? step.action;
     const stepIndex = steps.length - 1;
     if (NO_EFFECT_KINDS.has(kind)) {
       applyVerify(
-        { record, stepIndex },
+        { record, stepIndex, attemptSeq },
         { verified: true, reason: "no_os_effect" },
         at,
       );
     } else {
-      pendingVerify = { record, stepIndex, state, frame };
+      pendingVerify = { record, stepIndex, state, frame, attemptSeq };
     }
-    return { executed: true };
+    return { executed: true, attemptSeq };
   }
 
   // After two consecutive refused action attempts the run stops as an error:
@@ -998,6 +1025,7 @@ export function createControllerLoop({
         target.stepIndex,
         frame,
         state,
+        target.attemptSeq,
       );
     }
 
@@ -1482,6 +1510,7 @@ export function createControllerLoop({
         at,
       });
       let lastExecutedRecord = null;
+      let lastExecutedAttemptSeq = null;
       let executedSubSteps = 0;
       const rawSteps =
         normalized.action === "wait"
@@ -1545,13 +1574,21 @@ export function createControllerLoop({
             target: null,
             at: now(),
           });
-          recordAttempt(subRecord, subEntry, frame, state, now(), {
-            actionAttempt: true,
-            skipVerify: true,
-          });
+          const subAttempt = recordAttempt(
+            subRecord,
+            subEntry,
+            frame,
+            state,
+            now(),
+            {
+              actionAttempt: true,
+              skipVerify: true,
+            },
+          );
           if (executedRecord(subRecord)) {
             executedSubSteps += 1;
             lastExecutedRecord = subRecord;
+            lastExecutedAttemptSeq = subAttempt?.attemptSeq ?? null;
           }
           return subRecord;
         },
@@ -1579,6 +1616,7 @@ export function createControllerLoop({
             stepIndex: steps.indexOf(headerEntry),
             state,
             frame,
+            attemptSeq: lastExecutedAttemptSeq,
           };
         }
       }

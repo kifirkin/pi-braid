@@ -86,11 +86,15 @@ export function computeFailureStreakFromRecentActions(recentActions) {
     const item = recentActions[i];
     if (!isObject(item)) break;
     const status = String(item.status ?? "").toLowerCase();
+    // verified === false is an explicit mismatch; verified === null is
+    // OCR-inconclusive and stays neutral even when it carries a reason code.
     const isFailure =
-      FAILURE_STATUSES.has(status) ||
-      (status !== "done" &&
-        typeof item.reason === "string" &&
-        item.reason.length > 0);
+      item.verified === false ||
+      (item.verified !== null &&
+        (FAILURE_STATUSES.has(status) ||
+          (status !== "done" &&
+            typeof item.reason === "string" &&
+            item.reason.length > 0)));
     if (!isFailure) break;
     streak += 1;
   }
