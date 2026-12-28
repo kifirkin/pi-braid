@@ -1911,6 +1911,7 @@ async function runFixtureLoop(options, config, deps) {
       safety,
       typedText: options.text ?? null,
       textQuestion: config.textQuestion === true,
+      holdQuestion: config.holdQuestion === true,
     });
     decide = ({ goal: goalText, state, frame, ownerNotes }) =>
       controller({
@@ -2095,6 +2096,7 @@ async function runLiveLoop(options, config, deps) {
       includeImage: true,
       typedText: options.text ?? null,
       textQuestion: config.textQuestion === true,
+      holdQuestion: config.holdQuestion === true,
       runShellEnabled: config.tools?.runShell?.enabled === true,
       stringHelper,
     });

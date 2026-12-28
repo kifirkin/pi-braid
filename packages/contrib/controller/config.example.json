@@ -1,6 +1,7 @@
 {
   "provider": null,
   "textQuestion": false,
+  "holdQuestion": false,
   "thresholds": {
     "stopAt": 0.8,
     "rePerceiveAt": 0.4,
@@ -127,14 +128,20 @@
     "idleDisconnectMs": 45000,
     "speakerMinDurationSec": 0.8,
     "mode": "pipeline",
+    "acks": "minimal",
+    "startChime": true,
+    "bargeIn": false,
+    "bargeInOwnerOnly": true,
+    "aec": true,
     "asr": {
       "engine": "parakeet"
     },
     "tts": {
       "referenceId": "8ff3d6856bb34a839a0aba13485b3721",
       "model": "s3-pro",
+      "fallbackModel": null,
       "dailyBudgetUsd": 0.25,
-      "latency": "balanced",
+      "latency": "low",
       "speed": 1
     },
     "realtime": {

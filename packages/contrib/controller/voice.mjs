@@ -1048,6 +1048,7 @@ export function createLiveSession({
       thresholds: config.thresholds,
       safety,
       textQuestion: config.textQuestion === true,
+      holdQuestion: config.holdQuestion === true,
       runShellEnabled: config.tools?.runShell?.enabled === true,
       includeImage: true,
       stringHelper: effectiveStringHelper,

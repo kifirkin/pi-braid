@@ -100,12 +100,18 @@ export const DEFAULT_VOICE = {
   idleDisconnectMs: 45000,
   speakerMinDurationSec: 0.8,
   mode: "pipeline",
+  acks: "minimal",
+  startChime: true,
+  bargeIn: false,
+  bargeInOwnerOnly: true,
+  aec: true,
   asr: { engine: "parakeet" },
   tts: {
     referenceId: "8ff3d6856bb34a839a0aba13485b3721",
     model: "s3-pro",
+    fallbackModel: null,
     dailyBudgetUsd: 0.25,
-    latency: "balanced",
+    latency: "low",
     speed: 1.0,
   },
   realtime: {
@@ -149,6 +155,7 @@ export function defaultConfig() {
   return {
     provider: null,
     textQuestion: false,
+    holdQuestion: false,
     thresholds: { ...DEFAULT_THRESHOLDS },
     safety: {
       forbiddenLabelWords: [...DEFAULT_SAFETY_WORDS],
@@ -633,6 +640,22 @@ function validateVoiceSection(user, path, base, warnings) {
           `must be "pipeline", "local" or "realtime" (got ${JSON.stringify(value)})`,
         );
       }
+    } else if (key === "acks") {
+      if (value !== "minimal" && value !== "echo") {
+        fail(
+          at,
+          `must be "minimal" or "echo" (got ${JSON.stringify(value)})`,
+        );
+      }
+    } else if (
+      key === "startChime" ||
+      key === "bargeIn" ||
+      key === "bargeInOwnerOnly" ||
+      key === "aec"
+    ) {
+      if (typeof value !== "boolean") {
+        fail(at, "must be a boolean");
+      }
     } else if (key === "asr") {
       expectObject(value, at);
       const asrAllowed = new Set(Object.keys(base.asr));
@@ -661,6 +684,8 @@ function validateVoiceSection(user, path, base, warnings) {
         const fieldValue = value[field];
         if (field === "referenceId" || field === "model") {
           expectString(fieldValue, fieldPath);
+        } else if (field === "fallbackModel") {
+          if (fieldValue !== null) expectString(fieldValue, fieldPath);
         } else if (field === "dailyBudgetUsd") {
           expectFiniteNumber(fieldValue, fieldPath, { min: 0, max: 100 });
         } else if (field === "latency") {
@@ -925,6 +950,11 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
           fail("textQuestion", "must be a boolean");
         }
         config.textQuestion = input.textQuestion;
+      } else if (key === "holdQuestion") {
+        if (typeof input.holdQuestion !== "boolean") {
+          fail("holdQuestion", "must be a boolean");
+        }
+        config.holdQuestion = input.holdQuestion;
       } else {
         warnings.push(`unknown config key "${key}" ignored`);
       }
@@ -938,6 +968,12 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
       warnings,
       validators,
     );
+  }
+  if (
+    config.voice.tts.fallbackModel !== null &&
+    config.voice.tts.fallbackModel === config.voice.tts.model
+  ) {
+    fail("voice.tts.fallbackModel", "must differ from voice.tts.model");
   }
   if (config.provider !== null) {
     if (!config.providers.some((p) => p.id === config.provider)) {

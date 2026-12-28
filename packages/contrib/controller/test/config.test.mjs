@@ -53,17 +53,24 @@ test("defaults carry the thresholds, caps, provider order and Cyrillic safety wo
   assert.deepEqual(config.tools, {
     runShell: { enabled: true, timeoutMs: 15000, maxOutputBytes: 8192 },
   });
+  assert.equal(config.holdQuestion, false);
   assert.deepEqual(config.voice, {
     clientPath: null,
     idleDisconnectMs: 45000,
     speakerMinDurationSec: 0.8,
     mode: "pipeline",
+    acks: "minimal",
+    startChime: true,
+    bargeIn: false,
+    bargeInOwnerOnly: true,
+    aec: true,
     asr: { engine: "parakeet" },
     tts: {
       referenceId: "8ff3d6856bb34a839a0aba13485b3721",
       model: "s3-pro",
+      fallbackModel: null,
       dailyBudgetUsd: 0.25,
-      latency: "balanced",
+      latency: "low",
       speed: 1.0,
     },
     realtime: {
@@ -604,12 +611,18 @@ test("tools.runShell and voice blocks validate types, ranges and unknown keys", 
     idleDisconnectMs: 0,
     speakerMinDurationSec: 1.5,
     mode: "pipeline",
+    acks: "minimal",
+    startChime: true,
+    bargeIn: false,
+    bargeInOwnerOnly: true,
+    aec: true,
     asr: { engine: "parakeet" },
     tts: {
       referenceId: "8ff3d6856bb34a839a0aba13485b3721",
       model: "s3-pro",
+      fallbackModel: null,
       dailyBudgetUsd: 0.25,
-      latency: "balanced",
+      latency: "low",
       speed: 1.0,
     },
     realtime: {
@@ -988,4 +1001,152 @@ test("stringHelper and live safety validation rejects wrong types and warn on un
   assert.match(warnings, /live\.mystery/);
   assert.equal("mystery" in warned.config.stringHelper, false);
   assert.equal("mystery" in warned.config.live, false);
+});
+
+test("voice quality, ack, barge-in, AEC, fallbackModel and holdQuestion config keys validate", () => {
+  const defaults = defaultConfig();
+  assert.equal(defaults.holdQuestion, false);
+  assert.equal(defaults.voice.acks, "minimal");
+  assert.equal(defaults.voice.startChime, true);
+  assert.equal(defaults.voice.bargeIn, false);
+  assert.equal(defaults.voice.bargeInOwnerOnly, true);
+  assert.equal(defaults.voice.aec, true);
+  assert.equal(defaults.voice.tts.fallbackModel, null);
+  assert.equal(defaults.voice.tts.latency, "low");
+
+  const custom = validateConfig({
+    holdQuestion: true,
+    textQuestion: true,
+    voice: {
+      acks: "echo",
+      startChime: false,
+      bargeIn: true,
+      bargeInOwnerOnly: false,
+      aec: false,
+      tts: { fallbackModel: "s3-pro-free", dailyBudgetUsd: 1 },
+    },
+  });
+  assert.deepEqual(custom.warnings, []);
+  assert.equal(custom.config.holdQuestion, true);
+  assert.equal(custom.config.textQuestion, true);
+  assert.equal(custom.config.voice.acks, "echo");
+  assert.equal(custom.config.voice.startChime, false);
+  assert.equal(custom.config.voice.bargeIn, true);
+  assert.equal(custom.config.voice.bargeInOwnerOnly, false);
+  assert.equal(custom.config.voice.aec, false);
+  assert.equal(custom.config.voice.tts.fallbackModel, "s3-pro-free");
+  assert.equal(custom.config.voice.tts.dailyBudgetUsd, 1);
+  assert.equal(
+    custom.config.voice.tts.referenceId,
+    defaults.voice.tts.referenceId,
+  );
+  assert.equal(custom.config.voice.tts.speed, 1.0);
+
+  const partialTts = validateConfig({
+    voice: { tts: { dailyBudgetUsd: 1 } },
+  });
+  assert.equal(partialTts.config.voice.tts.fallbackModel, null);
+  assert.equal(partialTts.config.voice.tts.latency, "low");
+  assert.equal(
+    partialTts.config.voice.tts.referenceId,
+    defaults.voice.tts.referenceId,
+  );
+
+  for (const [input, pattern] of [
+    [{ holdQuestion: "yes" }, /config: holdQuestion must be a boolean/],
+    [{ textQuestion: 1 }, /textQuestion/],
+    [{ voice: { acks: "loud" } }, /voice\.acks/],
+    [{ voice: { startChime: "yes" } }, /voice\.startChime/],
+    [{ voice: { bargeIn: 1 } }, /voice\.bargeIn/],
+    [{ voice: { bargeInOwnerOnly: "no" } }, /voice\.bargeInOwnerOnly/],
+    [{ voice: { aec: 0 } }, /voice\.aec/],
+    [{ voice: { tts: { fallbackModel: "" } } }, /voice\.tts\.fallbackModel/],
+    [{ voice: { tts: { fallbackModel: "   " } } }, /voice\.tts\.fallbackModel/],
+    [{ voice: { tts: { fallbackModel: 42 } } }, /voice\.tts\.fallbackModel/],
+    [
+      { voice: { tts: { model: "s3-pro", fallbackModel: "s3-pro" } } },
+      /voice\.tts\.fallbackModel/,
+    ],
+    [
+      { voice: { tts: { fallbackModel: "s2-pro", model: "s2-pro" } } },
+      /voice\.tts\.fallbackModel/,
+    ],
+  ]) {
+    assert.throws(() => validateConfig(input), pattern);
+  }
+
+  const warned = validateConfig({ voice: { mysteryFlag: true } });
+  assert.equal("mysteryFlag" in warned.config.voice, false);
+  assert.ok(warned.warnings.some((w) => w.includes("voice.mysteryFlag")));
+
+  const loadedExample = loadConfig({
+    env: { BRAID_HOME: "/nonexistent-braid-home-b2" },
+    configPath: EXAMPLE_PATH,
+  });
+  assert.deepEqual(loadedExample.warnings, []);
+  assert.equal(loadedExample.config.voice.tts.latency, "low");
+  assert.equal(loadedExample.config.voice.acks, "minimal");
+});
+
+test("createJevController receives holdQuestion and textQuestion into question set", async () => {
+  const { createJevController } = await import("../controller.mjs");
+  const calls = [];
+  const transport = (request) => {
+    calls.push(request);
+    return {
+      answers: {
+        action: {
+          type: "choice",
+          choice: "done",
+          probabilities: { done: 0.95 },
+          confidence: 0.95,
+        },
+        goal_reached: { type: "noul", noul: 0.95 },
+        next_action_safe: { type: "noul", noul: 0.95 },
+      },
+      latencyMs: 1,
+      model: "fake",
+    };
+  };
+  const cfg = validateConfig({
+    textQuestion: true,
+    holdQuestion: true,
+  }).config;
+  const controller = createJevController({
+    transport,
+    thresholds: cfg.thresholds,
+    textQuestion: cfg.textQuestion === true,
+    holdQuestion: cfg.holdQuestion === true,
+  });
+  await controller({
+    goal: "hold and type",
+    state: {
+      app: "TextEdit",
+      window_title: "Untitled",
+      focused: null,
+      elements: [],
+    },
+    frameSeq: 0,
+  });
+  assert.ok(calls.length >= 1);
+  const questions = calls[0].body?.questions ?? calls[0].questions;
+  assert.ok(questions.hold_ms, "hold_ms question present when holdQuestion on");
+  assert.ok(questions.text, "text question present when textQuestion on");
+
+  const offCalls = [];
+  const offController = createJevController({
+    transport: (req) => {
+      offCalls.push(req);
+      return transport(req);
+    },
+    thresholds: cfg.thresholds,
+  });
+  await offController({
+    goal: "default",
+    state: { app: "TextEdit", window_title: "Untitled", focused: null, elements: [] },
+    frameSeq: 0,
+  });
+  const offQ = offCalls[0].body?.questions ?? offCalls[0].questions;
+  assert.equal("hold_ms" in offQ, false);
+  assert.equal("text" in offQ, false);
 });
