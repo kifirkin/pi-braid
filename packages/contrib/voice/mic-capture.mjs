@@ -91,12 +91,17 @@ export function ensureMicCaptureBinary({
 }
 
 /** `--stall-ms` defaults to 0 because the Node parent watchdog owns stall policy. */
-export function micCaptureArgs({ device = null, stallMs = 0 } = {}) {
+export function micCaptureArgs({
+  device = null,
+  stallMs = 0,
+  aec = false,
+} = {}) {
   const args = [
     "--stall-ms",
     String(Math.max(0, Math.round(Number(stallMs) || 0))),
   ];
   const d = typeof device === "string" ? device.trim() : "";
   if (d && d !== ":0" && d !== "default") args.push("--device", d);
+  if (aec === true) args.push("--aec");
   return args;
 }

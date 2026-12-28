@@ -37,6 +37,8 @@ import {
 } from "./asr-engines.mjs";
 import { loadVoiceConfig } from "./config.mjs";
 import { ensureMicCaptureBinary, micCaptureArgs } from "./mic-capture.mjs";
+import { createBargeTracker } from "./barge-helper.mjs";
+import { createChimePlayer } from "./start-chime.mjs";
 import {
   createFishHttpTts,
   createSupertonicTts,
@@ -337,6 +339,14 @@ export function resolveLocalVoiceConfig({
         envStr(env, "FISH_VOICE_NO_AUDIO"),
       ) === "1",
     bargeIn: envFlag(env, "LOCAL_VOICE_BARGE_IN", false),
+    bargeInOwnerOnly: envFlag(
+      env,
+      "LOCAL_VOICE_BARGE_IN_OWNER_ONLY",
+      true,
+    ),
+    aec: envFlag(env, "LOCAL_VOICE_AEC", true),
+    ttsFallbackModel:
+      envStr(env, "LOCAL_VOICE_TTS_FALLBACK_MODEL", "") || null,
     supertonicDir: modelPath(
       envStr(env, "LOCAL_VOICE_SUPERTONIC_DIR"),
       LOCAL_VOICE_DEFAULTS.supertonicDir,
@@ -856,6 +866,7 @@ export function createLocalVoiceTts({
   spawnImpl = null,
   fetchImpl = null,
   now = null,
+  createFishTtsImpl = createFishHttpTts,
 } = {}) {
   const provider = config?.ttsProvider ?? "fish-http";
   const piper = createPiperTts({
@@ -897,8 +908,40 @@ export function createLocalVoiceTts({
   if (provider === "local") {
     return createVoiceTtsPipeline({ provider, local: supertonic, piper });
   }
-  const fish = createFishHttpTts({
-    apiKey: envStr(env, "FISH_API_KEY") || envStr(env, "FISH_AUDIO_API_KEY"),
+  const fallbackModel =
+    typeof config.ttsFallbackModel === "string" &&
+    config.ttsFallbackModel.trim() &&
+    config.ttsFallbackModel.trim() !== config.fishTtsModel
+      ? config.ttsFallbackModel.trim()
+      : null;
+  const apiKey =
+    envStr(env, "FISH_API_KEY") || envStr(env, "FISH_AUDIO_API_KEY");
+  let secondaryFish = null;
+  if (fallbackModel) {
+    const isFree = fallbackModel.endsWith("-free");
+    secondaryFish = createFishTtsImpl({
+      apiKey,
+      model: fallbackModel,
+      referenceId: config.fishTtsReferenceId,
+      latency: "balanced",
+      speed: isFree ? 1.0 : config.fishTtsSpeed,
+      dailyBudgetUsd: 1,
+      priceUsdPerMBytes: isFree ? 0 : 15,
+      timeoutMs: config.fishTtsTimeoutMs,
+      cooldownMs: config.fishTtsCooldownMs,
+      ledgerPath: null,
+      fetchImpl,
+      player,
+      fallbackTts: supertonic,
+      idleMs: config.ttsIdleMs,
+      firstByteTimeoutMs: config.ttsFirstByteTimeoutMs,
+      echoTailMs: config.echoTailMs,
+      log,
+      ...(now ? { now } : {}),
+    });
+  }
+  const fish = createFishTtsImpl({
+    apiKey,
     model: config.fishTtsModel,
     referenceId: config.fishTtsReferenceId,
     latency: config.fishTtsLatency,
@@ -910,7 +953,7 @@ export function createLocalVoiceTts({
     ledgerPath: config.ttsLedgerFile,
     fetchImpl,
     player,
-    fallbackTts: supertonic,
+    fallbackTts: secondaryFish ?? supertonic,
     idleMs: config.ttsIdleMs,
     firstByteTimeoutMs: config.ttsFirstByteTimeoutMs,
     echoTailMs: config.echoTailMs,
@@ -945,6 +988,8 @@ export function createLocalVoiceClient({
   reloadVoiceConfig = null,
   now = () => Date.now(),
   onShutdown = null,
+  chime = null,
+  getMicAecActive = null,
 } = {}) {
   const entries = Array.isArray(transcript) ? [...transcript] : [];
   let addressee =
@@ -1160,7 +1205,11 @@ export function createLocalVoiceClient({
             ? "mic_starting"
             : "mic_stale"));
     const nowMs = now();
-    const key = `${listening}|local|${effectiveReason ?? ""}`;
+    const micAecActive =
+      typeof getMicAecActive === "function"
+        ? Boolean(getMicAecActive())
+        : config.aec !== false;
+    const key = `${listening}|local|${effectiveReason ?? ""}|${micAecActive}`;
     if (
       !force &&
       key === lastListeningKey &&
@@ -1177,6 +1226,7 @@ export function createLocalVoiceClient({
       reason: effectiveReason,
       micBackend,
       micAgeMs: lastMicChunkAt === null ? null : nowMs - lastMicChunkAt,
+      micAecActive,
       at: new Date(nowMs).toISOString(),
     };
     ipc(message);
@@ -1237,6 +1287,29 @@ export function createLocalVoiceClient({
     vad: config.vad,
     resolveSpeaker: resolveTurnSpeaker,
     canCommit: commitGate,
+    now,
+  });
+
+  function stopChimePlayback() {
+    try {
+      chime?.stop?.();
+    } catch {
+      // chime teardown must never interrupt audio or barge-in
+    }
+  }
+
+  const bargeTracker = createBargeTracker({
+    bargeIn: config.bargeIn === true,
+    bargeInOwnerOnly: config.bargeInOwnerOnly !== false,
+    isOwnerSpeaker,
+    flushTts: () => {
+      stopChimePlayback();
+      tts?.flush?.();
+    },
+    notifyParent: (message) => {
+      ipc(message);
+    },
+    log,
     now,
   });
 
@@ -1350,6 +1423,9 @@ export function createLocalVoiceClient({
 
   function handleTurnEvent(event) {
     if (event.type === "turn_start") {
+      bargeTracker.onTurnStart({
+        playbackActive: Boolean(tts?.isActive?.()),
+      });
       log("turn_start", {});
       return;
     }
@@ -1366,6 +1442,7 @@ export function createLocalVoiceClient({
       },
     };
     if (event.decision !== "commit") {
+      bargeTracker.onTurnDrop();
       log("turn_cleared", {
         reason: event.reason,
         speech_ms: event.speechMs,
@@ -1374,12 +1451,22 @@ export function createLocalVoiceClient({
       });
       return;
     }
+    const commitDecision = bargeTracker.onTurnCommit({
+      speakerResolution: event.speaker ?? sp,
+    });
+    if (commitDecision.action === "ignore_non_owner") {
+      return;
+    }
     if (tts?.isActive?.()) {
-      if (!(config.bargeIn && isOwnerSpeaker(sp))) {
+      if (
+        !commitDecision.wasBargeTurn &&
+        !(config.bargeIn && isOwnerSpeaker(sp))
+      ) {
         log("turn_ignored_playback", { person_id: sp?.personId ?? null });
         return;
       }
       log("barge_in", { person_id: sp?.personId ?? null });
+      stopChimePlayback();
       try {
         tts.flush();
       } catch (err) {
@@ -1436,10 +1523,13 @@ export function createLocalVoiceClient({
     trackMicLevel(chunk);
     emitListening();
     const playback = Boolean(tts?.isActive?.());
-    const canBarge = config.bargeIn && speaker !== null;
-    if (playback && !canBarge) {
-      // Own TTS audio on the mic: drop turns while playback and the echo tail
-      // last instead of transcribing the assistant's own voice.
+    const feedAction = bargeTracker.shouldFeedChunkDuringPlayback({
+      playbackActive: playback,
+      speakerHandleReady: speaker !== null,
+    });
+    if (feedAction === "drop") {
+      // Own TTS audio on the mic with barge-in off: drop turns while playback
+      // and the echo tail last instead of transcribing our own voice.
       tracker.drop();
       return;
     }
@@ -1447,6 +1537,7 @@ export function createLocalVoiceClient({
   }
 
   function speakReply(text, { kind, id }) {
+    stopChimePlayback();
     const lang = languageForText(text, language);
     log("tts_request", { kind, id, lang, chars: text.length });
     if (!tts || typeof tts.speak !== "function") {
@@ -1511,7 +1602,20 @@ export function createLocalVoiceClient({
     if (!message || typeof message !== "object") return;
     if (message.type === "answer") handleAnswer(message);
     else if (message.type === "say") handleSay(message);
-    else if (message.type === "stop") shutdown("parent_stop", 0);
+    else if (message.type === "cue") {
+      if (!shuttingDown) {
+        const kind =
+          typeof message.cue === "string" && message.cue.trim()
+            ? message.cue.trim()
+            : "start";
+        log("cue", { kind });
+        try {
+          chime?.play?.(kind);
+        } catch (err) {
+          log("chime_error", { error: clipError(err) });
+        }
+      }
+    } else if (message.type === "stop") shutdown("parent_stop", 0);
     else log("ipc_ignored", { type: message.type ?? null });
   }
 
@@ -1523,6 +1627,8 @@ export function createLocalVoiceClient({
     shutdownCode = code;
     log("shutdown", { reason, exit_code: code });
     emitListening({ force: true, reason: "shutdown" });
+    bargeTracker.onTurnDrop();
+    stopChimePlayback();
     try {
       tts?.shutdown?.();
     } catch (err) {
@@ -1545,6 +1651,10 @@ export function createLocalVoiceClient({
       lastMicChunkAt,
       pendingAsks: pendingAskIds.size,
       playing: Boolean(tts?.isActive?.()),
+      micAecActive:
+        typeof getMicAecActive === "function"
+          ? Boolean(getMicAecActive())
+          : config.aec !== false,
       addressee: addressee?.mode ?? "off",
       language,
       exitCode: shutdownCode,
@@ -1681,15 +1791,46 @@ function micPlanFor(config) {
   }
 }
 
-function spawnMic(plan, config) {
+function spawnMic(plan, config, { aec = false } = {}) {
   if (plan.backend === "custom") {
     return spawn(process.execPath, [plan.binary], {
       stdio: ["ignore", "pipe", "pipe"],
     });
   }
-  return spawn(plan.binary, micCaptureArgs({ device: config.micDevice }), {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  return spawn(
+    plan.binary,
+    micCaptureArgs({
+      device: config.micDevice,
+      stallMs: 0,
+      aec: aec === true,
+    }),
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+}
+
+/** One retry without AEC after an early mic failure; never loops on stall restarts. */
+export function shouldRetryMicWithoutAec({
+  aecRequested = false,
+  startedSeen = false,
+  lifetimeMs = Infinity,
+  aecRetriedForRun = false,
+  shuttingDown = false,
+} = {}) {
+  if (shuttingDown || !aecRequested || aecRetriedForRun) return false;
+  return !startedSeen || lifetimeMs < 2500;
+}
+
+/** Parse mic-capture stderr readiness and optional aec=on|off suffix. */
+export function parseMicStartedLine(text) {
+  const line = String(text ?? "");
+  if (!/mic-capture: started\b[^\n]*\bout=24000Hz\b/.test(line)) {
+    return { started: false, aec: null };
+  }
+  const match = /\baec=(on|off)\b/.exec(line);
+  return {
+    started: true,
+    aec: match ? match[1] === "on" : null,
+  };
 }
 
 function startInputFile({ file, log, onChunk }) {
@@ -1916,6 +2057,11 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const { speaker, names } = initSpeaker({ config, sherpa, log, voiceMemory });
   const transcript = loadTranscript(config.transcriptFile);
 
+  const chime = config.noAudio ? null : createChimePlayer({ log });
+  let currentAecRequested = config.aec !== false;
+  let micAecActive = currentAecRequested;
+  let micStartedSeen = false;
+  let aecRetriedForRun = false;
   let mic = null;
   let micStartedAt = null;
   let micRestartCount = 0;
@@ -1957,6 +2103,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         speakerMarginThreshold: next.values.speakerMarginThreshold,
       };
     },
+    getMicAecActive: () => micAecActive,
+    chime,
     onShutdown: ({ exitCode }) => {
       if (watchdog) clearInterval(watchdog);
       if (heartbeat) clearInterval(heartbeat);
@@ -1982,6 +2130,34 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
 
   function handleMicFailure(kind, detail = null) {
     if (client.state().shuttingDown || micFailurePending) return;
+    const lifetimeMs =
+      micStartedAt !== null ? Date.now() - micStartedAt : Infinity;
+    if (
+      plan.backend === "coreaudio" &&
+      shouldRetryMicWithoutAec({
+        aecRequested: currentAecRequested,
+        startedSeen: micStartedSeen,
+        lifetimeMs,
+        aecRetriedForRun,
+        shuttingDown: client.state().shuttingDown,
+      })
+    ) {
+      aecRetriedForRun = true;
+      currentAecRequested = false;
+      micAecActive = false;
+      log("mic_aec_retry_without", {
+        kind,
+        lifetime_ms: Math.round(lifetimeMs),
+      });
+      try {
+        mic?.kill?.("SIGKILL");
+      } catch {
+        /* mic process already exited */
+      }
+      mic = null;
+      startMic();
+      return;
+    }
     micFailurePending = true;
     const attempt = micRestartCount + 1;
     micRestartCount = attempt;
@@ -2022,15 +2198,23 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       client.setReady(true, { micBackend: "input_file" });
       return;
     }
-    const proc = spawnMic(plan, config);
+    micStartedSeen = false;
+    const useAec = plan.backend === "coreaudio" && currentAecRequested;
+    const proc = spawnMic(plan, config, { aec: useAec });
     mic = proc;
     log("mic_started", {
       backend: plan.backend,
       pid: proc.pid ?? null,
       device: plan.backend === "custom" ? "custom" : config.micDevice,
+      aec: useAec,
     });
     proc.stderr?.on?.("data", (data) => {
       const text = data.toString().trim();
+      const parsed = parseMicStartedLine(text);
+      if (parsed.started) {
+        micStartedSeen = true;
+        micAecActive = parsed.aec ?? useAec;
+      }
       if (text && !/AVCaptureDeviceType|NSCamera/.test(text)) {
         log("mic_stderr", { text: text.slice(0, 300) });
       }
@@ -2112,6 +2296,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     language: config.language,
     addressee: client.state().addressee,
     barge_in: config.bargeIn,
+    barge_in_owner_only: config.bargeInOwnerOnly !== false,
+    mic_aec: currentAecRequested,
     no_audio: config.noAudio,
   });
   return undefined;

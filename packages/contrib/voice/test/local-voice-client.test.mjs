@@ -652,9 +652,14 @@ test("barge-in flushes playback for an owner turn and ignores a non-owner turn",
   guest.asrQueue.push({ text: "привет", lang: "ru" });
   guest.client.feedChunk(pcmFrames({ speechMs: 200, silentMs: 80 }));
   await guest.client.idle();
-  assert.equal(guest.ttsState.flushed, 0);
+  assert.equal(
+    guest.ttsState.flushed,
+    1,
+    "barge turn cuts playback at onset before speaker-id commit gate",
+  );
   assert.equal(guest.ofKinds("ask").length, 0);
-  assert.ok(guest.kinds().includes("turn_ignored_playback"));
+  assert.ok(guest.kinds().includes("barge_non_owner_ignored"));
+  assert.ok(guest.ofKinds("barge_in").length >= 1);
 });
 
 test("addressee mode on suppresses a turn with no address cue and asks on one with a cue", async (t) => {

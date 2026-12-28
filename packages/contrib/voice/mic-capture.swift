@@ -9,10 +9,11 @@ import Foundation
 // an idle session open. AVAudioEngine reads the CoreAudio HAL directly and emits
 // raw 24 kHz mono s16le PCM on stdout without AVFoundation device discovery.
 
-func parseArgs() -> (device: String?, durationMs: Int, stallMs: Int) {
+func parseArgs() -> (device: String?, durationMs: Int, stallMs: Int, aec: Bool) {
     var device: String? = nil
     var durationMs = 0
     var stallMs = 0
+    var aec = false
     var i = 1
     let argv = CommandLine.arguments
     while i < argv.count {
@@ -27,11 +28,14 @@ func parseArgs() -> (device: String?, durationMs: Int, stallMs: Int) {
         } else if a == "--stall-ms" && i + 1 < argv.count {
             stallMs = Int(argv[i + 1]) ?? 0
             i += 2
+        } else if a == "--aec" {
+            aec = true
+            i += 1
         } else {
             i += 1
         }
     }
-    return (device, durationMs, stallMs)
+    return (device, durationMs, stallMs, aec)
 }
 
 func coreAudioString(_ obj: AudioObjectID, _ selector: AudioObjectPropertySelector) -> String? {
@@ -114,6 +118,16 @@ signal(SIGPIPE, SIG_IGN)
 let engine = AVAudioEngine()
 let input = engine.inputNode
 
+var aecEnabled = false
+if opts.aec {
+    do {
+        try input.setVoiceProcessingEnabled(true)
+        aecEnabled = input.isVoiceProcessingEnabled
+    } catch {
+        FileHandle.standardError.write("mic-capture: setVoiceProcessing failed: \(error.localizedDescription)\n".data(using: .utf8)!)
+    }
+}
+
 if let needle = opts.device {
     if let dev = findInputDevice(matching: needle) {
         if let unit = input.audioUnit {
@@ -182,7 +196,7 @@ do {
     exit(2)
 }
 
-FileHandle.standardError.write("mic-capture: started hw=\(hwFormat.sampleRate)Hz out=24000Hz\n".data(using: .utf8)!)
+FileHandle.standardError.write("mic-capture: started hw=\(hwFormat.sampleRate)Hz out=24000Hz aec=\(aecEnabled ? "on" : "off")\n".data(using: .utf8)!)
 
 DispatchQueue.global(qos: .userInitiated).async {
     if opts.durationMs > 0 {
