@@ -688,6 +688,37 @@ test("compiled input helper prevalidates click_element axTarget without crashing
   assert.equal(typeof parsed.error, "string");
 });
 
+test("input.swift focusWindow and ensureTargetFrontmost fall back to AX frontmost activation after NSRunningApplication.activate fails", () => {
+  const src = readFileSync(join(MODULE_DIR, "adapters", "input.swift"), "utf8");
+  const helperIdx = src.indexOf("func activateViaAxFrontmost(");
+  assert.ok(helperIdx >= 0, "activateViaAxFrontmost helper present");
+  const helperBody = src.slice(
+    helperIdx,
+    src.indexOf("\nfunc ", helperIdx + 1),
+  );
+  assert.ok(helperBody.includes("kAXFrontmostAttribute as CFString"));
+
+  const etfStart = src.indexOf("func ensureTargetFrontmost(");
+  const etfEnd = src.indexOf("\nfunc modifierEntries(", etfStart);
+  const etfBody = src.slice(etfStart, etfEnd);
+  assert.ok(etfBody.includes("_ = activateViaAxFrontmost(app)"));
+  assert.ok(etfBody.includes("activate(options: activationOptions())"));
+  assert.ok(
+    etfBody.includes("activate(options: activationOptions(allWindows: true))"),
+  );
+  assert.equal(etfBody.includes("activate(options: [])"), false);
+
+  const fwStart = src.indexOf("func focusWindow(");
+  const fwEnd = src.indexOf("\nvar outcome = Outcome()", fwStart);
+  const fwBody = src.slice(fwStart, fwEnd);
+  assert.ok(fwBody.includes("_ = activateViaAxFrontmost(running)"));
+  assert.ok(
+    fwBody.includes(
+      'raiseError == .success ? "ax_raise" : "ax_focus_attributes"',
+    ),
+  );
+});
+
 test("input.swift keyCodes includes f1-f12 function keys with standard macOS virtual keycodes", () => {
   const src = readFileSync(join(MODULE_DIR, "adapters", "input.swift"), "utf8");
   const start = src.indexOf("let keyCodes:");

@@ -445,6 +445,15 @@ func activationOptions(allWindows: Bool = false) -> NSApplication.ActivationOpti
     return opts
 }
 
+func activateViaAxFrontmost(_ app: NSRunningApplication) -> Bool {
+    // macOS cooperative activation can ignore NSRunningApplication.activate from
+    // a background helper process; AXFrontmost activates through Accessibility.
+    let appElement = AXUIElementCreateApplication(app.processIdentifier)
+    let err = AXUIElementSetAttributeValue(
+        appElement, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    return err == .success
+}
+
 func waitUntilFrontmost(pid: pid_t, timeoutSec: Double) -> String? {
     let deadline = Date(timeIntervalSinceNow: timeoutSec)
     while true {
@@ -475,7 +484,11 @@ func ensureTargetFrontmost(targetPid: pid_t?, focusIfNeeded: Bool) -> String? {
         if firstErr == "screen_locked" { return firstErr }
         _ = app.activate(options: activationOptions(allWindows: true))
         if let secondErr = waitUntilFrontmost(pid: pid, timeoutSec: 0.4) {
-            return secondErr == "screen_locked" ? secondErr : "target_not_frontmost"
+            if secondErr == "screen_locked" { return secondErr }
+            _ = activateViaAxFrontmost(app)
+            if let thirdErr = waitUntilFrontmost(pid: pid, timeoutSec: 0.4) {
+                return thirdErr == "screen_locked" ? thirdErr : "target_not_frontmost"
+            }
         }
     }
     return nil
@@ -562,6 +575,7 @@ func focusWindow(
         return outcome
     }
     let activated = running.activate(options: activationOptions(allWindows: allWindows))
+    _ = activateViaAxFrontmost(running)
     let appElement = AXUIElementCreateApplication(running.processIdentifier)
     if let windowsRaw = copyAttribute(appElement, kAXWindowsAttribute as String) {
         if let windows = windowsRaw as? [AXUIElement], !windows.isEmpty {
@@ -609,9 +623,18 @@ func focusWindow(
                 if let focusErr = waitUntilFrontmost(
                     pid: running.processIdentifier, timeoutSec: 0.7)
                 {
-                    outcome.error = focusErr
-                    outcome.exitCode = focusErr == "screen_locked" ? 6 : 1
-                    return outcome
+                    if focusErr == "target_not_frontmost" {
+                        _ = activateViaAxFrontmost(running)
+                    }
+                    let retryErr = focusErr == "target_not_frontmost"
+                        ? waitUntilFrontmost(
+                            pid: running.processIdentifier, timeoutSec: 0.4)
+                        : focusErr
+                    if let finalErr = retryErr {
+                        outcome.error = finalErr
+                        outcome.exitCode = finalErr == "screen_locked" ? 6 : 1
+                        return outcome
+                    }
                 }
                 outcome.extra = [
                     "method": method,

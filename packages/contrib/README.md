@@ -71,6 +71,19 @@ registered. Settings are read at extension load: restart the agent after changin
 - No skills. The skill catalog ships with `pi-braid`; the on-demand set is the `pi-braid-skills`
   package.
 
+## Release 0.15.3 notes
+
+Focus reliability on real macOS windows:
+
+- `focus_window` and target-frontmost retries for actions now apply the AX
+  frontmost attribute when `NSRunningApplication.activate` is ignored by macOS
+  cooperative activation from a background helper. Previously `focus_window`
+  failed with a target-not-frontmost error on SDL/unbundled apps such as DOSBox-X
+  while
+  Finder stayed frontmost; verified live that AX activation brings the target
+  app frontmost immediately. The window-focus attribute fallback, `allWindows`
+  behavior and screen-locked refusal are unchanged.
+
 ## Release 0.15.2 notes
 
 Supersedes the unpublished `0.15.1` staging commit (whose CI failed on one

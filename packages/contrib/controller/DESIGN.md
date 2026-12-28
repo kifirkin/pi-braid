@@ -1129,8 +1129,9 @@ axPath? } ] }`; `width` and `height` are the main screen point size.
     (pixel wheel, `wheel1 = dy`, `wheel2 = dx`), `open_app` (resolves `path` or an
     application name in `/Applications`, `/System/Applications` and the per-user
     Applications folder (`$HOME/Applications`), then `NSWorkspace.openApplication`), `focus_window`
-    (`NSRunningApplication.activate(options: [])` plus `AXRaise` on the single
-    matching window unless `allWindows: true`) and `read_screen` (no event). It
+    (`NSRunningApplication.activate` with ignore-other-apps options plus the
+    AX frontmost attribute, `AXRaise` or focus attributes on the single matching
+    window unless `allWindows: true`) and `read_screen` (no event). It
     prints `{ ok, kind, ms, error?, method?, pid?, axPath? }`.
 
 ### JS adapter layer (`adapters.mjs`)
