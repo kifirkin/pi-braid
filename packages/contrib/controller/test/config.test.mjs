@@ -64,6 +64,27 @@ test("defaults carry the thresholds, caps, provider order and Cyrillic safety wo
     bargeIn: false,
     bargeInOwnerOnly: true,
     aec: true,
+    brain: {
+      baseUrl: "https://llm.agent-zero.ai/v1",
+      model: "qwen-3-8-flash",
+      fallbackModels: [],
+      keyEnvs: ["AGENT_ZERO_API_KEY_P0"],
+      maxTokens: 300,
+      timeoutMs: 8000,
+      reasoningEffort: "none",
+    },
+    speechHttp: {
+      model: "realtime-1-mini",
+      baseUrl: "https://api.fish.audio/v1",
+      dailyBudgetUsd: 0.5,
+      maxTurnsPerMinute: 20,
+      maxInputAudioSec: 15,
+      maxHistoryAudioSec: 120,
+      idleTimeoutMs: 20000,
+      maxRequestMs: 60000,
+      fallbackToPipeline: true,
+      contextHints: [],
+    },
     asr: { engine: "parakeet" },
     tts: {
       referenceId: "8ff3d6856bb34a839a0aba13485b3721",
@@ -616,6 +637,27 @@ test("tools.runShell and voice blocks validate types, ranges and unknown keys", 
     bargeIn: false,
     bargeInOwnerOnly: true,
     aec: true,
+    brain: {
+      baseUrl: "https://llm.agent-zero.ai/v1",
+      model: "qwen-3-8-flash",
+      fallbackModels: [],
+      keyEnvs: ["AGENT_ZERO_API_KEY_P0"],
+      maxTokens: 300,
+      timeoutMs: 8000,
+      reasoningEffort: "none",
+    },
+    speechHttp: {
+      model: "realtime-1-mini",
+      baseUrl: "https://api.fish.audio/v1",
+      dailyBudgetUsd: 0.5,
+      maxTurnsPerMinute: 20,
+      maxInputAudioSec: 15,
+      maxHistoryAudioSec: 120,
+      idleTimeoutMs: 20000,
+      maxRequestMs: 60000,
+      fallbackToPipeline: true,
+      contextHints: [],
+    },
     asr: { engine: "parakeet" },
     tts: {
       referenceId: "8ff3d6856bb34a839a0aba13485b3721",
@@ -892,6 +934,8 @@ test("config file under BRAID_HOME is read through loadConfig", () => {
 
 test("stringHelper and live safety defaults are present and partial overrides merge", () => {
   const config = defaultConfig();
+  assert.equal(config.planner.mode, "adaptive");
+  assert.equal(config.planner.model, "qwen3-vl-235b-a22b");
   assert.deepEqual(config.stringHelper, {
     enabled: true,
     baseUrl: "https://llm.agent-zero.ai/v1",

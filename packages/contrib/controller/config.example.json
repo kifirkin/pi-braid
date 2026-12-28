@@ -22,11 +22,11 @@
       "uninstall",
       "password",
       "permission",
-      "Удалить",
-      "Отправить",
-      "Оплатить",
-      "Установить",
-      "Стереть"
+      "\u0423\u0434\u0430\u043b\u0438\u0442\u044c",
+      "\u041e\u0442\u043f\u0440\u0430\u0432\u0438\u0442\u044c",
+      "\u041e\u043f\u043b\u0430\u0442\u0438\u0442\u044c",
+      "\u0423\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c",
+      "\u0421\u0442\u0435\u0440\u0435\u0442\u044c"
     ],
     "forbiddenTextPatterns": ["rm\\s+-rf", "sudo\\s", "password\\s*[:=]"]
   },
@@ -150,6 +150,27 @@
       "maxSessionMinutes": 20,
       "dailyMaxSpendUsd": 2,
       "idleDisconnectMs": 45000
+    },
+    "brain": {
+      "baseUrl": "https://llm.agent-zero.ai/v1",
+      "model": "qwen-3-8-flash",
+      "fallbackModels": [],
+      "keyEnvs": ["AGENT_ZERO_API_KEY_P0"],
+      "maxTokens": 300,
+      "timeoutMs": 8000,
+      "reasoningEffort": "none"
+    },
+    "speechHttp": {
+      "model": "realtime-1-mini",
+      "baseUrl": "https://api.fish.audio/v1",
+      "dailyBudgetUsd": 0.5,
+      "maxTurnsPerMinute": 20,
+      "maxInputAudioSec": 15,
+      "maxHistoryAudioSec": 120,
+      "idleTimeoutMs": 20000,
+      "maxRequestMs": 60000,
+      "fallbackToPipeline": true,
+      "contextHints": []
     }
   },
   "confirm": {
@@ -185,5 +206,24 @@
     "maxBytes": 4194304,
     "clientQueue": 256,
     "heartbeatMs": 15000
+  },
+  "planner": {
+    "mode": "adaptive",
+    "baseUrl": "https://llm.agent-zero.ai/v1",
+    "model": "qwen3-vl-235b-a22b",
+    "fallbackModels": ["qwen-3-8-flash"],
+    "keyEnvs": ["AGENT_ZERO_API_KEY_P0"],
+    "maxTokens": 1536,
+    "timeoutMs": 25000,
+    "reasoningEffort": null,
+    "captureMaxEdge": 1280,
+    "jpegQuality": 75,
+    "maxPromptElements": 60,
+    "maxRecentActions": 5,
+    "maxSequenceSteps": 12,
+    "maxSequenceDurationMs": 4000,
+    "adaptiveMinNonChromeElements": 4,
+    "maxAssistStreakOnRichAx": 6,
+    "maxFailuresBeforeAssist": 2
   }
 }
