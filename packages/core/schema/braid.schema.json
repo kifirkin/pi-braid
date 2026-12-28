@@ -156,7 +156,7 @@
                 "enabled": {
                   "description": "Per-tool enable list for one extension (all tools when unset).",
                   "type": "array",
-                  "x-source": "packages/core/src/lib/config/per-tool-settings.ts:145"
+                  "x-source": "packages/core/src/lib/config/per-tool-settings.ts:163"
                 }
               },
               "type": "object"
@@ -169,7 +169,7 @@
                 "enabled": {
                   "description": "Cross-extension tool enable list (all tools when unset).",
                   "type": "array",
-                  "x-source": "packages/core/src/lib/config/per-tool-settings.ts:189"
+                  "x-source": "packages/core/src/lib/config/per-tool-settings.ts:207"
                 }
               },
               "type": "object"

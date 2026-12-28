@@ -23,12 +23,30 @@
  */
 
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { fileURLToPath } from "node:url";
+
+/** Mirror of pi's agent-directory resolution (`getAgentDir`): the
+ *  PI_CODING_AGENT_DIR override with tilde and file:// expansion, else
+ *  ~/.pi/agent. Kept local so importing settings does not load the whole
+ *  pi-coding-agent runtime; the resolution order matches pi's config.ts. */
+function resolveAgentDir(): string {
+  const envDir = process.env.PI_CODING_AGENT_DIR;
+  if (envDir) {
+    if (envDir === "~") return homedir();
+    if (envDir.startsWith("~/") || (process.platform === "win32" && envDir.startsWith("~\\"))) {
+      return join(homedir(), envDir.slice(2));
+    }
+    if (envDir.startsWith("file://")) return fileURLToPath(envDir);
+    return envDir;
+  }
+  return join(homedir(), ".pi", "agent");
+}
 
 /** Absolute path to pi's settings.json in the active agent directory. */
 export function getSettingsPath(): string {
-  return join(getAgentDir(), "settings.json");
+  return join(resolveAgentDir(), "settings.json");
 }
 
 /** Raw settings.json shape. Individual values are owned by their writers. */

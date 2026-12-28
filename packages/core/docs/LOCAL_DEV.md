@@ -67,8 +67,8 @@ re-runs every command and fails on a disagreement. A count no command re-derives
 is not enrolled: a measurement (a duration, a load average) belongs to the run
 that produced it, and a figure in a released changelog belongs to that release.
 
-The core runtime suite runs its files in a bounded pool: one and a half times
-the machine's own parallelism, capped at sixteen. The width is a flag, so the
+The core runtime suite runs its files in a bounded pool: the machine's own
+parallelism, capped at eight. The width is a flag, so the
 same files can be run one at a time when a failure needs the serial order, and
 their durations can be printed or written for a comparison between two widths:
 

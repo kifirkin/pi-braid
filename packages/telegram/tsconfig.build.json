@@ -9,7 +9,7 @@
     "rootDir": "src",
     "module": "ESNext",
     "incremental": true,
-    "tsBuildInfoFile": "./dist/tsconfig.tsbuildinfo"
+    "tsBuildInfoFile": "./tsconfig.build.tsbuildinfo"
   },
   "include": ["src/**/*.ts"]
 }

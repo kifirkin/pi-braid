@@ -44,9 +44,9 @@
  *     file's own output the run prints under it
  *
  * Pool width:
- *   - default is DEFAULT_JOBS, a bounded multiple of the machine's own
- *     parallelism (most fixtures wait on child processes more than they compete
- *     for a core)
+ *   - default is DEFAULT_JOBS, capped at the machine's own parallelism (most
+ *     fixtures wait on child processes, but past that width the box's cores,
+ *     disk and child-process fan-out inflate every file's duration)
  *   - `--jobs <n>` or PI_TEST_JOBS overrides it; `--jobs 1` forces the serial
  *     order, which is what a bisect against the loop's behaviour needs
  *
@@ -120,14 +120,13 @@ const DEFAULT_TIMEOUT_MS = 60_000;
  *
  * The fixtures are spawn- and I/O-bound: nearly every one of them starts child
  * processes (node drivers, git, sqlite) and then waits, so overlapping the
- * waits is most of the available win. Past a handful of files in flight the
- * suite's own work - the box's cores, its disk, and the locks a fixture holds
- * across processes - is the limit, so the pool is bounded at one and a half
- * times the machine's own parallelism, capped at sixteen, and a two-core
- * container runs three at a time instead of thrashing a fixed width against
- * two cores and timing files out on the way.
+ * waits is most of the available win. Past the machine's own parallelism the
+ * suite's own child-process fan-out is the limit: a 4-core/8-thread box run
+ * with 12 files in flight inflated individual fixture durations three to six
+ * times, took the same wall clock as 8, and timed out two fixtures, so the
+ * pool is capped at the machine's own parallelism the way it always was.
  */
-const DEFAULT_JOBS = Math.max(1, Math.min(16, Math.ceil(availableParallelism() * 1.5)));
+const DEFAULT_JOBS = Math.max(1, Math.min(8, availableParallelism()));
 
 /**
  * How much of a failing file's own output the run prints under its line.
