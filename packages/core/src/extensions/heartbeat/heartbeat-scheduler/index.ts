@@ -18,6 +18,7 @@
  *     re-exported below, not a module file.
  */
 
+import { classifyToolOutcome, toolOutcomeText } from "../../../lib/detection/tool-outcome.js";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   createPolicyEngine,
@@ -245,19 +246,32 @@ export default function heartbeatExtension(pi: ExtensionAPI) {
     const toolName = event?.toolName as string;
     if (!toolName) return;
 
-    // Track tool outcome for richer SOP extraction
+    const outcome = classifyToolOutcome({
+      toolName,
+      isError: Boolean(event?.isError),
+      structuredContent: event?.structuredContent ?? event?.result?.structuredContent,
+      details: event?.details ?? event?.result?.details,
+      text: toolOutcomeText(event?.content ?? event?.result?.content),
+    });
+    // Track raw tool success for SOP/episode extraction, plus systemFailure
+    // separately so degradation metrics never confuse grep exit 1 or a
+    // failing test command with a runtime crash.
     const success = !event?.isError;
-    state.metaLearning.toolTracking.trajectory ??= [];
-    state.metaLearning.toolTracking.trajectory.push({
+    const tt = state.metaLearning.toolTracking;
+    tt.systemToolCalls = (tt.systemToolCalls ?? 0) + 1;
+    if (outcome === "tool_system_error") tt.systemErrorCount = (tt.systemErrorCount ?? 0) + 1;
+    const traj = tt.trajectory ?? [];
+    tt.trajectory = traj;
+    traj.push({
       toolName,
       success,
+      systemFailure: outcome === "tool_system_error",
       turn: state.policyTurnCount,
     });
 
     // Cap trajectory length
-    if (state.metaLearning.toolTracking.trajectory.length > 200) {
-      state.metaLearning.toolTracking.trajectory =
-        state.metaLearning.toolTracking.trajectory.slice(-100);
+    if (traj.length > 200) {
+      tt.trajectory = traj.slice(-100);
     }
   });
 

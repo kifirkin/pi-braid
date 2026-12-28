@@ -128,6 +128,10 @@ export interface ToolTracking {
   lastWebFetchTurn: number;
   lastCodeExecutionTurn: number;
   totalToolsUsed: number;
+  /** Session-cumulative tool results seen for degradation error accounting. */
+  systemToolCalls?: number;
+  /** Session-cumulative system/harness tool failures (excludes command non-zero exits). */
+  systemErrorCount?: number;
   lastToolCallTurn: number;
   /**
    * Tool names recorded since the last tick. The tick copies the window onto
@@ -136,7 +140,7 @@ export interface ToolTracking {
    */
   callsSinceLastTick: string[];
   /** Rich trajectory data from tool_end events */
-  trajectory?: Array<{ toolName: string; success: boolean; turn: number }>;
+  trajectory?: Array<{ toolName: string; success: boolean; turn: number; systemFailure?: boolean }>;
 }
 
 import type { Policy, PolicyContext } from "../../../lib/store/belief-store.js";

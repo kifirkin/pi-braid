@@ -81,6 +81,7 @@ function isLoadableMetricEntry(entry: unknown): boolean {
 function sanitizeLoadedState(loaded: unknown): DegradationState {
   const current = getGlobalState();
   const next: DegradationState = {
+    commandExitNonzero: 0,
     metrics: [],
     config: { ...DEFAULT_CONFIG },
     isDegraded: current.isDegraded,
@@ -143,6 +144,13 @@ function sanitizeLoadedState(loaded: unknown): DegradationState {
 
   // Remaining state fields: booleans only.
   if (typeof src.isDegraded === "boolean") next.isDegraded = src.isDegraded;
+  if (
+    typeof src.commandExitNonzero === "number" &&
+    Number.isFinite(src.commandExitNonzero) &&
+    src.commandExitNonzero >= 0
+  ) {
+    next.commandExitNonzero = Math.floor(src.commandExitNonzero);
+  }
 
   if (dropped > 0 || unknownConfigKeys > 0) {
     _log.warn(

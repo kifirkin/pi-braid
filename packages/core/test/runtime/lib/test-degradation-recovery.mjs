@@ -172,7 +172,9 @@ test("attribution: provider session-health mode names the external cause", () =>
   );
 
   const agent = buildDegradationWhisper(["High error rate: 20.8%"], "healthy");
-  assert.match(agent, /health_maintenance/i, "agent whisper keeps the self-check advice");
+  assert.doesNotMatch(agent, /health_maintenance/i, "agent whisper drops mis-scoped health_maintenance self-check");
+  assert.doesNotMatch(agent, /finalize/i, "agent whisper never recommends task completion as error recovery");
+  assert.match(agent, /context_inspect/i, "agent whisper names context inspection for tool failures");
   assert.match(agent, /re-plan|different approach/i, "agent whisper keeps the re-plan advice");
 });
 
@@ -356,4 +358,60 @@ test("the slot read fails open: a stranger's value is empty, an unreadable recor
 after(() => {
   delete globalThis[ROUTE_EXHAUSTION_SLOT_KEY];
   rmSync(tmpBase, { recursive: true, force: true });
+});
+
+test("auto-recovery parks delivery without wake, requires sustain and honors 30-minute wall-clock cooldown", async () => {
+  clearAllBuckets();
+  publishRoutes([]);
+  const pi = fakePi();
+  autoRecoveryExtension(pi);
+  const turnStart = pi.handlersFor("turn_start")[0];
+  const ctx = makeCtx("auto-recovery-gates");
+
+  // Latch rate-based degradation on this ctx via large window storm deltas
+  // (no consecutiveErrors >= 3, pure high error rate over >= 20 window calls).
+  recordTurnMetrics(ctx, entry(1, 0, 0, 0));
+  recordTurnMetrics(ctx, entry(2, 40, 20, 1));
+  assert.equal(isDegraded(ctx), true, "synthetic rate storm latches degraded");
+
+  let fakeNow = 1_800_000_000_000;
+  const realNow = Date.now;
+  Date.now = () => fakeNow;
+  try {
+    // Advance turnCounter past warm-up (5) and cooldown (10) while sustain not yet met.
+    for (let i = 0; i < 12; i++) {
+      clearAllBuckets();
+      beginTurn();
+      await turnStart({}, ctx);
+    }
+    assert.equal(pi.sent.filter((m) => m.params.customType === "auto-recovery").length, 0, "no whisper before 60s sustain");
+
+    fakeNow += 61_000;
+    clearAllBuckets();
+    beginTurn();
+    await turnStart({}, ctx);
+    const sends1 = pi.sent.filter((m) => m.params.customType === "auto-recovery");
+    assert.equal(sends1.length, 1, "one whisper after sustain met");
+    assert.notEqual(sends1[0].options?.triggerTurn, true, "never wakes agent with triggerTurn: true");
+    assert.equal(sends1[0].options?.triggerTurn ?? false, false, "triggerTurn resolved to false (no wake)");
+
+    // Advance turnCounter another 20 turns within 30 minutes: cooldown blocks repeat.
+    for (let i = 0; i < 20; i++) {
+      fakeNow += 60_000;
+      clearAllBuckets();
+      beginTurn();
+      await turnStart({}, ctx);
+    }
+    assert.equal(pi.sent.filter((m) => m.params.customType === "auto-recovery").length, 1, "30-minute cooldown blocks repeat");
+
+    // Advance past 30-minute cooldown: speaks again on sustained degradation.
+    fakeNow += 31 * 60_000;
+    clearAllBuckets();
+    beginTurn();
+    await turnStart({}, ctx);
+    assert.equal(pi.sent.filter((m) => m.params.customType === "auto-recovery").length, 2, "whisper allowed after 30-minute cooldown");
+  } finally {
+    Date.now = realNow;
+    resetMetrics(ctx);
+  }
 });

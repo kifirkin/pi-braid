@@ -40,6 +40,7 @@ export interface DegradationConfig {
 }
 
 export interface DegradationState {
+  commandExitNonzero: number;
   metrics: PerformanceMetrics[];
   config: DegradationConfig;
   isDegraded: boolean;
@@ -56,6 +57,7 @@ export const DEFAULT_CONFIG: DegradationConfig = {
 
 // Global fallback (legacy - for tool handlers without ctx)
 let _global: DegradationState = {
+  commandExitNonzero: 0,
   metrics: [],
   config: { ...DEFAULT_CONFIG },
   isDegraded: false,
@@ -85,6 +87,7 @@ export function getStateFrom(ctx?: ExtensionContext): DegradationState {
       // still carried over: operator-tuned thresholds are not history.
       // Live session writes are mirrored back into _global (telemetry).
       ({
+        commandExitNonzero: 0,
         metrics: [],
         config: { ..._global.config },
         isDegraded: false,
@@ -180,14 +183,15 @@ export function toScalarEntry(
 
 /** Entries (heartbeat snapshots) in the trailing verdict window. */
 export const VERDICT_WINDOW = 5;
-/** Clean snapshots (consecutiveErrors === 0) required to clear the metric
- *  verdict after a storm. One is not enough: the window may still carry
- *  the storm's deltas. */
+/** Consecutive snapshot intervals with real tool activity and zero new
+ *  system errors required to clear the metric verdict after a storm.
+ *  Counting `consecutiveErrors === 0` snapshots instead of interval deltas
+ *  let one clean tool call inside an error interval fake recovery. */
 export const RECOVERY_CLEAN_ENTRIES = 2;
 /** Below this many tool calls in the window the rate clauses are noise
- *  (1 error in 2 calls is 50% but not a storm); the storm clause still
- *  covers real streaks. */
-export const MIN_WINDOW_TOOL_CALLS = 3;
+ *  (1-3 command results in 8 calls is not a storm); the storm clause still
+ *  covers real back-to-back system-error streaks. */
+export const MIN_WINDOW_TOOL_CALLS = 10;
 
 export interface WindowStats {
   toolCalls: number;
@@ -214,46 +218,80 @@ export function windowStats(metrics: PerformanceMetrics[]): WindowStats {
   };
 }
 
-export function updateDegradationStatusFrom(state: DegradationState): void {
+/** Count trailing snapshot intervals with tool activity and zero new system errors. */
+export function cleanIntervalCount(metrics: PerformanceMetrics[]): number {
+  let count = 0;
+  for (let i = metrics.length - 1; i >= 1; i--) {
+    const addedErrors = metrics[i].errors - metrics[i - 1].errors;
+    const addedCalls = metrics[i].toolCalls - metrics[i - 1].toolCalls;
+    if (addedErrors <= 0 && addedCalls > 0) count++;
+    else break;
+  }
+  return count;
+}
+
+/**
+ * Single source of truth for the degradation verdict and its reasons.
+ * Hysteresis: enters degraded on a consecutive system-error storm, low
+ * healthcheck score, or elevated window error rate (>= MIN_WINDOW_TOOL_CALLS);
+ * leaves degraded only after RECOVERY_CLEAN_ENTRIES consecutive intervals
+ * with real tool activity and zero new system errors (never merely because
+ * window volume thinned out).
+ */
+export function computeDegradationVerdict(state: DegradationState): {
+  degraded: boolean;
+  reasons: string[];
+} {
   const recent = state.metrics.slice(-VERDICT_WINDOW);
   if (recent.length === 0) {
-    state.isDegraded = false;
-    return;
+    return { degraded: false, reasons: [] };
   }
-  // Storm clause: consecutive means the CURRENT trailing streak (the
-  // newest entry carries the scheduler's trailing-error count). A stale
-  // window entry with a high count must not hold the verdict — that
-  // `some()` is what kept degraded latched after the storm ended.
   const newest = recent[recent.length - 1];
-  if (newest.consecutiveErrors >= state.config.maxConsecutiveErrors) {
-    state.isDegraded = true;
-    return;
-  }
+  const healthReasons: string[] = [];
   if (state.lastHealthcheck && state.lastHealthcheck.score < state.config.healthcheckMinScore) {
-    state.isDegraded = true;
-    return;
+    healthReasons.push(`Low healthcheck: ${state.lastHealthcheck.score}%`);
   }
-  // Recovery override: a streak of clean snapshots proves current tool
-  // calls succeed; older window deltas are resolved history. Clear the
-  // metric verdict even if the window average is still elevated.
-  let cleanStreak = 0;
-  for (let i = recent.length - 1; i >= 0 && recent[i].consecutiveErrors === 0; i--) cleanStreak++;
-  if (cleanStreak >= RECOVERY_CLEAN_ENTRIES) {
-    state.isDegraded = false;
-    return;
+
+  if (newest.consecutiveErrors >= state.config.maxConsecutiveErrors) {
+    return {
+      degraded: true,
+      reasons: [`High consecutive errors (max: ${newest.consecutiveErrors})`, ...healthReasons],
+    };
   }
+  if (healthReasons.length > 0) {
+    return { degraded: true, reasons: healthReasons };
+  }
+
+  if (cleanIntervalCount(recent) >= RECOVERY_CLEAN_ENTRIES) {
+    return { degraded: false, reasons: [] };
+  }
+
   const win = windowStats(recent);
+  const rateReasons: string[] = [];
   if (win.toolCalls >= MIN_WINDOW_TOOL_CALLS) {
     if (win.errorRate > state.config.errorRateMax) {
-      state.isDegraded = true;
-      return;
+      rateReasons.push(`High error rate: ${(win.errorRate * 100).toFixed(1)}%`);
     }
     if (win.toolSuccessRate < state.config.toolSuccessMin) {
-      state.isDegraded = true;
-      return;
+      rateReasons.push(`Low tool success: ${win.toolSuccessRate.toFixed(1)}%`);
     }
   }
-  state.isDegraded = false;
+
+  const holdLatched = state.isDegraded === true;
+  if (rateReasons.length > 0 || holdLatched) {
+    return {
+      degraded: true,
+      reasons:
+        rateReasons.length > 0
+          ? rateReasons
+          : ["Unresolved error window (awaiting clean intervals)"],
+    };
+  }
+  return { degraded: false, reasons: [] };
+}
+
+export function updateDegradationStatusFrom(state: DegradationState): void {
+  state.isDegraded = computeDegradationVerdict(state).degraded;
 }
 
 export function captureSystemMetrics(): Pick<PerformanceMetrics, "memoryUsagePercent"> {

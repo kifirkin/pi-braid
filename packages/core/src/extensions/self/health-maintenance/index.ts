@@ -337,9 +337,9 @@ async function executeHealthMaintenanceAction(
     case "status":
       return executeStatus(ctx);
     case "health":
-      return executeHealth(_pi);
+      return executeHealth(ctx);
     case "check":
-      return executeCheck();
+      return executeCheck(ctx);
     case "commit":
       return executeCommit(params.force ?? false, _pi);
     case "rollback":
@@ -356,8 +356,8 @@ async function executeHealthMaintenanceAction(
 }
 
 function executeStatus(ctx?: any): HealthMaintenanceResult {
-  const summary = getMetricsSummary();
-  const config = getConfig();
+  const summary = getMetricsSummary(ctx);
+  const config = getConfig(ctx);
   const meta = getMetacognitiveState();
   const analytics = getAnalyticsMetrics(ctx);
 
@@ -381,9 +381,9 @@ function executeStatus(ctx?: any): HealthMaintenanceResult {
   };
 }
 
-async function executeHealth(_pi: ExtensionAPI): Promise<HealthMaintenanceResult> {
-  const degraded = isDegraded();
-  const reasons = getDegradationReasons();
+async function executeHealth(ctx?: any): Promise<HealthMaintenanceResult> {
+  const degraded = isDegraded(ctx);
+  const reasons = getDegradationReasons(ctx);
   return {
     action: "health",
     success: !degraded,
@@ -395,9 +395,13 @@ async function executeHealth(_pi: ExtensionAPI): Promise<HealthMaintenanceResult
   };
 }
 
-function executeCheck(): HealthMaintenanceResult {
-  const degraded = isDegraded();
-  return { action: "check", success: true, data: { degraded, reasons: getDegradationReasons() } };
+function executeCheck(ctx?: any): HealthMaintenanceResult {
+  const degraded = isDegraded(ctx);
+  return {
+    action: "check",
+    success: true,
+    data: { degraded, reasons: getDegradationReasons(ctx) },
+  };
 }
 
 async function executeCommit(_force: boolean, _pi: ExtensionAPI): Promise<HealthMaintenanceResult> {

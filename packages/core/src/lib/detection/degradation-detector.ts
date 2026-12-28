@@ -17,6 +17,7 @@ export {
   recordTurnMetrics,
   recordError,
   recordToolSuccess,
+  recordCommandExitNonzero,
   isDegraded,
   getDegradationReasons,
   getRecentMetrics,

@@ -274,3 +274,14 @@ test("planted control: with recognition disabled, cases 1 and 5 go silent", asyn
     );
   }
 });
+
+test("error and aborted turns with empty content are error turns, not empty completions", () => {
+  const base = { role: "assistant", provider: PROVIDER, model: MODEL, content: [], usage: { input: 0, output: 0, totalTokens: 0 } };
+  assert.equal(
+    describeEmptyCompletion({ ...base, stopReason: "error", errorMessage: "Provider returned error; model-fallback moved this session" }, TURN),
+    null,
+    "model-fallback rewritten error turn must not emit a bogus empty-completion warning",
+  );
+  assert.equal(describeEmptyCompletion({ ...base, stopReason: "aborted" }, TURN), null, "aborted turn is not an empty completion");
+});
+

@@ -34,7 +34,7 @@ const { default: analyticsExtension } = await import(
   "file://" + join(D, "extensions/heartbeat/analytics/index.js")
 );
 const { getSignals } = await import("file://" + join(D, "lib/reasoning/belief-policy-engine.js"));
-const { recordTurnMetrics } = await import(
+const { recordTurnMetrics, resetMetrics } = await import(
   "file://" + join(D, "lib/detection/degradation-detector.js")
 );
 const { resetCompactionHealth, recordCompactionOutcome } = await import(

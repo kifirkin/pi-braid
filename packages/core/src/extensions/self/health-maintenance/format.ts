@@ -6,6 +6,7 @@ interface StatusData {
     avgHealthcheck?: number;
     avgErrorRate: number;
     avgToolSuccess?: number;
+    commandExitNonzero?: number;
     degraded: boolean;
   };
   metacognition?: { confidence: number; knowledgeGaps?: string[] };
@@ -35,6 +36,11 @@ export function formatHealthMaintenanceOutput(result: HealthMaintenanceResult): 
         lines.push(`- Avg Healthcheck: ${m.avgHealthcheck?.toFixed(1)}%`);
         lines.push(`- Avg Error Rate: ${(m.avgErrorRate * 100)?.toFixed(1)}%`);
         lines.push(`- Avg Tool Success: ${m.avgToolSuccess?.toFixed(1)}%`);
+        if (typeof m.commandExitNonzero === "number") {
+          lines.push(
+            `- Command non-zero exits (excluded from error rate): ${m.commandExitNonzero}`,
+          );
+        }
         lines.push("");
         lines.push(`**Status:** ${m.degraded ? "[high] DEGRADED" : "[low] HEALTHY"}`);
       }

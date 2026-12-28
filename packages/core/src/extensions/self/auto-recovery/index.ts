@@ -29,16 +29,22 @@ const log = createLogger("auto-recovery");
 const COOLDOWN_TURNS = 10; // Don't suggest recovery again within N turns
 const MIN_TURNS_BEFORE_CHECK = 5; // Wait N turns before first check (let agent warm up)
 const STATE_KEY = "auto-recovery";
+export const DEGRADATION_WHISPER_COOLDOWN_MS = 30 * 60 * 1000;
+export const DEGRADATION_SUSTAIN_MS = 60_000;
 
 interface RecoveryState {
   turnCounter: number;
   lastRecoveryTurn: number;
+  lastRecoveryAtMs: number;
+  degradedSinceMs: number | null;
 }
 
 function getState(ctx: ExtensionContext): RecoveryState {
   return getExtensionState(ctx, STATE_KEY, () => ({
     turnCounter: 0,
     lastRecoveryTurn: 0,
+    lastRecoveryAtMs: 0,
+    degradedSinceMs: null,
   }));
 }
 
@@ -65,11 +71,9 @@ export function buildDegradationWhisper(reasons: string[], healthMode: string): 
     `## System Degradation Detected\n\n` +
     `**Degradation reasons:**\n${reasonList}\n\n` +
     `**Recommended actions:**\n` +
-    `1. Run \`health_maintenance(action="check")\` (if available) to assess the current state\n` +
-    `2. Consider whether a different approach would avoid the recurring errors\n` +
-    `3. If the current approach keeps failing, use \`think()\` to re-plan\n` +
-    `4. Use \`finalize()\` with task decomposition if scope is too large\n\n` +
-    `Continuing without addressing degradation risks compounding errors.`
+    `1. Inspect the specific failing tool results first; command exit codes from grep, tests, or scripts can be expected outcomes rather than tool failures.\n` +
+    `2. If genuine tool or system failures recur (timeouts, spawn errors, missing tools), run \`context_inspect\` to check context health, or consider switching model with /model when provider errors fail requests.\n` +
+    `3. If the technical approach itself keeps failing, use \`think()\` to re-plan. Never mark the task complete just to escape errors; finish only when the user's task is actually done.\n`
   );
 }
 
@@ -188,36 +192,55 @@ export default function autoRecoveryExtension(pi: ExtensionAPI): void {
     try {
       const state = getState(ctx);
       state.turnCounter++;
+      const nowMs = Date.now();
+      const degraded = isDegraded(ctx);
+      if (degraded) {
+        if (state.degradedSinceMs === null) state.degradedSinceMs = nowMs;
+      } else {
+        state.degradedSinceMs = null;
+        return;
+      }
 
-      // Warm-up: don't check until agent has had a chance to work
+      // Warm-up and minimum turn spacing remain secondary floors.
       if (state.turnCounter < MIN_TURNS_BEFORE_CHECK) return;
-
-      // Cooldown: don't spam recovery suggestions
       if (state.turnCounter - state.lastRecoveryTurn < COOLDOWN_TURNS) return;
 
-      if (!isDegraded(ctx)) return;
+      // Hard wall-clock cooldown: a noisy rate window must never nag twice
+      // inside 30 minutes. Only system-error storm streaks skip sustain.
+      if (
+        state.lastRecoveryAtMs > 0 &&
+        nowMs - state.lastRecoveryAtMs < DEGRADATION_WHISPER_COOLDOWN_MS
+      ) {
+        return;
+      }
 
       const reasons = getDegradationReasons(ctx);
       if (reasons.length === 0) return;
-
-      state.lastRecoveryTurn = state.turnCounter;
+      const isStorm = reasons.some((r) => /consecutive errors/i.test(r));
+      if (!isStorm && nowMs - (state.degradedSinceMs ?? nowMs) < DEGRADATION_SUSTAIN_MS) {
+        return;
+      }
 
       const healthMode = getSessionHealth(ctx).mode;
       const message = buildDegradationWhisper(reasons, healthMode);
-
-      log.warn(`[auto-recovery] Degraded: ${reasons.join("; ")}`);
+      log.warn(`[auto-recovery] Degraded (sustained): ${reasons.join("; ")}`);
 
       try {
-        sendTrackedMessage(
+        const delivered = sendTrackedMessage(
           pi,
           {
             customType: "auto-recovery",
             content: [{ type: "text" as const, text: message }],
             display: true,
           },
-          { deliverAs: "steer", triggerTurn: true },
+          { deliverAs: "steer", triggerTurn: false, delivery: "park" },
           { type: "enforcement", source: "auto-recovery/degradation" },
         );
+        // Consume cooldown only when a message actually reached the queue.
+        if (delivered) {
+          state.lastRecoveryTurn = state.turnCounter;
+          state.lastRecoveryAtMs = nowMs;
+        }
       } catch (e) {
         log.warn(`[auto-recovery] steer delivery failed: ${(e as Error).message}`);
       }

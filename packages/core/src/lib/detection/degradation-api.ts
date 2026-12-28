@@ -8,16 +8,13 @@ import { saveStateImmediate } from "../state/async-storage.js";
 import { degradationFilePath } from "../config/braid-paths.js";
 import {
   _log,
+  computeDegradationVerdict,
   getGlobalState,
   getStateFrom,
   isCtx,
   mirrorToGlobal,
-  MIN_WINDOW_TOOL_CALLS,
-  RECOVERY_CLEAN_ENTRIES,
   toScalarEntry,
   updateDegradationStatusFrom,
-  VERDICT_WINDOW,
-  windowStats,
   type DegradationConfig,
   type PerformanceMetrics,
 } from "./degradation-state.js";
@@ -102,40 +99,18 @@ export function recordToolSuccess(ctx?: ExtensionContext): void {
   }
 }
 
+/** Record a shell non-zero exit that is NOT a runtime/system error. */
+export function recordCommandExitNonzero(ctx?: ExtensionContext): void {
+  const s = getStateFrom(ctx);
+  s.commandExitNonzero = (s.commandExitNonzero ?? 0) + 1;
+}
+
 export function isDegraded(ctx?: ExtensionContext): boolean {
   return getStateFrom(ctx).isDegraded;
 }
 
 export function getDegradationReasons(ctx?: ExtensionContext): string[] {
-  const reasons: string[] = [];
-  const s = getStateFrom(ctx);
-  const recent = s.metrics.slice(-VERDICT_WINDOW);
-
-  if (recent.length > 0) {
-    // Mirror updateDegradationStatusFrom exactly: the newest entry's
-    // trailing streak (not `some()` over stale entries) and the trailing
-    // window's deltas (not the decaying cumulative share).
-    const newest = recent[recent.length - 1];
-    if (newest.consecutiveErrors >= s.config.maxConsecutiveErrors)
-      reasons.push(`High consecutive errors (max: ${newest.consecutiveErrors})`);
-    let cleanStreak = 0;
-    for (let i = recent.length - 1; i >= 0 && recent[i].consecutiveErrors === 0; i--) cleanStreak++;
-    if (cleanStreak < RECOVERY_CLEAN_ENTRIES) {
-      const win = windowStats(recent);
-      if (win.toolCalls >= MIN_WINDOW_TOOL_CALLS) {
-        if (win.errorRate > s.config.errorRateMax)
-          reasons.push(`High error rate: ${(win.errorRate * 100).toFixed(1)}%`);
-        if (win.toolSuccessRate < s.config.toolSuccessMin)
-          reasons.push(`Low tool success: ${win.toolSuccessRate.toFixed(1)}%`);
-      }
-    }
-  }
-
-  // Always check healthcheck score (doesn't depend on having metrics)
-  if (s.lastHealthcheck && s.lastHealthcheck.score < s.config.healthcheckMinScore)
-    reasons.push(`Low healthcheck: ${s.lastHealthcheck.score}%`);
-
-  return reasons;
+  return computeDegradationVerdict(getStateFrom(ctx)).reasons;
 }
 
 export function getRecentMetrics(count?: number): PerformanceMetrics[];
@@ -158,6 +133,7 @@ export function getMetricsSummary(): {
   avgHealthcheck: number;
   avgErrorRate: number;
   avgToolSuccess: number;
+  commandExitNonzero: number;
   degraded: boolean;
   reasons: string[];
 };
@@ -166,6 +142,7 @@ export function getMetricsSummary(ctx: ExtensionContext): {
   avgHealthcheck: number;
   avgErrorRate: number;
   avgToolSuccess: number;
+  commandExitNonzero: number;
   degraded: boolean;
   reasons: string[];
 };
@@ -178,6 +155,7 @@ export function getMetricsSummary(ctx?: ExtensionContext) {
       avgHealthcheck: 100,
       avgErrorRate: 0,
       avgToolSuccess: 100,
+      commandExitNonzero: s.commandExitNonzero ?? 0,
       degraded: false,
       reasons: [],
     };
@@ -186,6 +164,7 @@ export function getMetricsSummary(ctx?: ExtensionContext) {
     avgHealthcheck: recent.reduce((a, m) => a + m.healthcheckScore, 0) / recent.length,
     avgErrorRate: recent.reduce((a, m) => a + m.errorRate, 0) / recent.length,
     avgToolSuccess: recent.reduce((a, m) => a + m.toolSuccessRate, 0) / recent.length,
+    commandExitNonzero: s.commandExitNonzero ?? 0,
     degraded: isDegraded(ctx),
     reasons: getDegradationReasons(ctx),
   };
@@ -203,5 +182,6 @@ export function resetMetrics(ctx?: ExtensionContext): void {
   const s = getStateFrom(ctx);
   s.metrics = [];
   s.isDegraded = false;
+  s.commandExitNonzero = 0;
   s.lastHealthcheck = null;
 }

@@ -56,6 +56,8 @@ export function createHeartbeatState(): HeartbeatState {
         lastWebFetchTurn: 0,
         lastCodeExecutionTurn: 0,
         totalToolsUsed: 0,
+        systemToolCalls: 0,
+        systemErrorCount: 0,
         lastToolCallTurn: 0,
         callsSinceLastTick: [],
       },

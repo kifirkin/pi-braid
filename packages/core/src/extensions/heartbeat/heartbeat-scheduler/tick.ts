@@ -60,27 +60,32 @@ export function tick(
     source: "heartbeat",
   });
 
-  // Tool outcome stats from the capped trajectory (real error accounting).
+  // Degradation feed uses system errors (not expected shell exit codes) and
+  // session-cumulative counters so window deltas stay exact after trajectory cap.
   const trajectory = state.metaLearning.toolTracking.trajectory ?? [];
-  const trajectoryErrors = trajectory.reduce((n, t) => n + (t.success ? 0 : 1), 0);
+  const isSysFail = (t: { systemFailure?: boolean; success: boolean }) =>
+    typeof t.systemFailure === "boolean" ? t.systemFailure : !t.success;
+  const trajectoryErrors = trajectory.reduce((n, t) => n + (isSysFail(t) ? 1 : 0), 0);
   let trailingErrors = 0;
   for (let i = trajectory.length - 1; i >= 0; i--) {
-    if (trajectory[i].success) break;
+    if (!isSysFail(trajectory[i])) break;
     trailingErrors++;
   }
+  const tracking = state.metaLearning.toolTracking;
+  const useCumulative =
+    typeof tracking.systemToolCalls === "number" && tracking.systemToolCalls > 0;
+  const toolCalls = useCumulative ? (tracking.systemToolCalls as number) : tracking.totalToolsUsed;
+  const errors = useCumulative ? (tracking.systemErrorCount ?? 0) : trajectoryErrors;
 
   recordTurnMetrics(ctx, {
     turnNumber: state.turnCount,
     avgTurnDurationMs: telemetry.lastAssistantDurationMs ?? 0,
     inputTokens: telemetry.inputTokens,
     outputTokens: telemetry.outputTokens,
-    toolCalls: state.metaLearning.toolTracking.totalToolsUsed,
-    errors: trajectoryErrors,
-    errorRate: trajectory.length > 0 ? trajectoryErrors / trajectory.length : 0,
-    toolSuccessRate:
-      trajectory.length > 0
-        ? ((trajectory.length - trajectoryErrors) / trajectory.length) * 100
-        : 100,
+    toolCalls,
+    errors,
+    errorRate: toolCalls > 0 ? errors / toolCalls : 0,
+    toolSuccessRate: toolCalls > 0 ? ((toolCalls - errors) / toolCalls) * 100 : 100,
     consecutiveErrors: trailingErrors,
     tokenUsage: { input: telemetry.inputTokens, output: telemetry.outputTokens },
     memoryUsagePercent: captureSystemMetrics().memoryUsagePercent,

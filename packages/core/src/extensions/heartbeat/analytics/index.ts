@@ -22,9 +22,7 @@ import { safeSessionManagerTyped } from "../../../lib/state/extension-state.js";
 import { emitSignal } from "../../../lib/reasoning/belief-policy-engine.js";
 import { eventBus } from "../../../lib/events/event-bus.js";
 import { isDegraded, getDegradationReasons } from "../../../lib/detection/degradation-detector.js";
-import { sendTrackedMessage } from "../../../lib/utils/injection-tracker.js";
 import { pushBounded } from "../../../lib/utils/bounded.js";
-import { areCognitiveNudgesDisabled } from "../../../lib/config/braid-settings.js";
 // Self-measurement: consume round-21t counters in the degradation
 // whisper. Both formatters return null when nothing loss-worthy; they are the
 // canonical one-liners context_inspect already uses (handlers/shared.ts
@@ -38,7 +36,12 @@ import { formatDriftLine } from "../../../lib/telemetry/drift-signals.js";
 import { getAnalyticsStateInternal } from "./shared.js";
 import { formatABResults } from "./ab-variant.js";
 
-import { recordError, recordToolSuccess } from "../../../lib/detection/degradation-detector.js";
+import {
+  recordCommandExitNonzero,
+  recordError,
+  recordToolSuccess,
+} from "../../../lib/detection/degradation-detector.js";
+import { classifyToolOutcome, toolOutcomeText } from "../../../lib/detection/tool-outcome.js";
 
 export { updateContextDensity, getAnalyticsState } from "./shared.js";
 
@@ -144,11 +147,21 @@ export default function analyticsExtension(pi: ExtensionAPI) {
       if (pending) {
         const success = !event.isError;
         recordToolCall(state, pending.toolName, Date.now() - pending.startTime, success);
-        // Feed degradation detector
-        if (success) {
-          recordToolSuccess(ctx);
-        } else {
+        // Feed degradation detector: only genuine system failures count
+        // toward error streaks; shell non-zero exits are tallied separately.
+        const outcome = classifyToolOutcome({
+          toolName: pending.toolName,
+          isError: Boolean(event.isError),
+          structuredContent:
+            (event as any).structuredContent ?? (event as any).result?.structuredContent,
+          details: (event as any).details ?? (event as any).result?.details,
+          text: toolOutcomeText((event as any).content ?? (event as any).result?.content),
+        });
+        if (outcome === "tool_system_error") {
           recordError(ctx);
+        } else {
+          if (outcome === "expected_exit_nonzero") recordCommandExitNonzero(ctx);
+          recordToolSuccess(ctx);
         }
         // Track tool type for per-turn deduplication in addiction detection
         state.currentTurnTypes.add(pending.toolName);
@@ -339,20 +352,17 @@ export default function analyticsExtension(pi: ExtensionAPI) {
         }
       } else if (!degraded && state.wasDegraded) {
         state.wasDegraded = false;
-        if (areCognitiveNudgesDisabled()) {
-          log.debug("[analytics] Recovery notification suppressed via braid.suppressNudges=true");
-        } else {
-          // Recovery notification - informational, use hint
-          sendTrackedMessage(
-            pi,
-            {
-              customType: "context",
-              content: [{ type: "text", text: "Performance recovered to healthy." }],
-              display: true,
-            },
-            { delivery: "park", deliverAs: "steer" },
-            { type: "heartbeat", source: "heartbeat/analytics/recover" },
+        // Recovery is not an action item: keep it out of model context to
+        // avoid teaching a flapping loop. Emit log + TUI-only user notice and
+        // the observation event below, never a model whisper.
+        log.info("[analytics] Performance recovered to healthy (model whisper suppressed)");
+        try {
+          (ctx as { ui?: { notify?: (msg: string, level: string) => void } }).ui?.notify?.(
+            "Performance recovered to healthy.",
+            "info",
           );
+        } catch {
+          // Headless context without UI: log already recorded the recovery.
         }
         try {
           eventBus.emit({

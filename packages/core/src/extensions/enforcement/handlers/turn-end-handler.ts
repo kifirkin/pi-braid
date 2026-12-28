@@ -62,6 +62,12 @@ function usageCounts(message: object): { input: number; output: number } | null 
 export function isEmptyCompletion(message: unknown): boolean {
   if (!message || typeof message !== "object") return false;
   if ((message as { role?: unknown }).role !== "assistant") return false;
+  // Error and aborted turns produced no delivery by definition; their error
+  // path handles reporting (and model-fallback preserves content:[] while
+  // rewriting errorMessage, which must not be misreported as an empty reply).
+  const m = message as { stopReason?: unknown; errorMessage?: unknown };
+  if (m.stopReason === "error" || m.stopReason === "aborted") return false;
+  if (typeof m.errorMessage === "string" && m.errorMessage.trim().length > 0) return false;
 
   const content = getMessageContent(message);
   const hasText = content.some(
