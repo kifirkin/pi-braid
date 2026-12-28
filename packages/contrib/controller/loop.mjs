@@ -848,7 +848,7 @@ export function createControllerLoop({
     frame,
     state,
     at,
-    { actionAttempt = true } = {},
+    { actionAttempt = true, skipVerify = false } = {},
   ) {
     auditEntry(executionAuditEntry(record, at, frame));
     noteRecentAttempt(record, step, actionAttempt);
@@ -875,6 +875,7 @@ export function createControllerLoop({
     step.refusal = null;
     summary.executed++;
     consecutiveRefusals = 0;
+    if (skipVerify) return { executed: true };
     const kind = record?.kind ?? record?.action ?? step.action;
     const stepIndex = steps.length - 1;
     if (NO_EFFECT_KINDS.has(kind)) {
@@ -1473,13 +1474,15 @@ export function createControllerLoop({
       outcome === "act" &&
       (normalized.action === "sequence" || normalized.action === "wait")
     ) {
-      pushStep({
+      const headerEntry = pushStep({
         frameSeq: frame.seq,
         outcome: "act",
         action: normalized.action,
         target: null,
         at,
       });
+      let lastExecutedRecord = null;
+      let executedSubSteps = 0;
       const rawSteps =
         normalized.action === "wait"
           ? [
@@ -1544,7 +1547,12 @@ export function createControllerLoop({
           });
           recordAttempt(subRecord, subEntry, frame, state, now(), {
             actionAttempt: true,
+            skipVerify: true,
           });
+          if (executedRecord(subRecord)) {
+            executedSubSteps += 1;
+            lastExecutedRecord = subRecord;
+          }
           return subRecord;
         },
       });
@@ -1558,6 +1566,21 @@ export function createControllerLoop({
       ) {
         finish("stopped_by_owner", "screen_locked");
         return snapshot();
+      }
+      // Sub-steps never verify individually: the composite sequence is
+      // verified once on the next frame through its header step, using the
+      // last executed input sub-step record. A pure wait has no effect to
+      // verify.
+      if (executedSubSteps > 0) {
+        headerEntry.executed = true;
+        if (normalized.action === "sequence" && lastExecutedRecord) {
+          pendingVerify = {
+            record: lastExecutedRecord,
+            stepIndex: steps.indexOf(headerEntry),
+            state,
+            frame,
+          };
+        }
       }
       return snapshot();
     }

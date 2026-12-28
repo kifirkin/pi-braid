@@ -66,10 +66,21 @@ export function frameImageDataUrl(frame) {
     const st = statSync(p);
     if (!st.isFile() || st.size <= 0 || st.size > MAX_IMAGE_BYTES) return null;
     const b64 = readFileSync(p).toString("base64");
-    return `data:image/jpeg;base64,${b64}`;
+    return `data:${imageMimeFor(frame, p)};base64,${b64}`;
   } catch {
     return null;
   }
+}
+
+function imageMimeFor(frame, path) {
+  const declared = frame?.image?.mime;
+  if (typeof declared === "string" && declared.startsWith("image/")) {
+    return declared;
+  }
+  const lower = String(path).toLowerCase();
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".webp")) return "image/webp";
+  return "image/jpeg";
 }
 
 function cleanProposal(proposal) {
@@ -209,13 +220,16 @@ export function applyProposalSafety(proposal, state, safety) {
   const targetElement = proposal.target
     ? elements.find((el) => isObject(el) && el.id === proposal.target)
     : null;
+  // Dangerous targets and forbidden text are non-overridable hard refusals in
+  // executor.mjs, so never offer an Allow that cannot execute: escalate
+  // without a proposal so the loop asks the owner for a safer alternative.
   if (targetElement?.dangerous === true) {
     return {
-      outcome: "confirm",
+      outcome: "escalate",
       action: "ask",
       reason: "safety_floor_dangerous_target",
-      proposed,
-      question: "This looks destructive. Confirm before I do it.",
+      question:
+        "That target is blocked by the safety floor and cannot be confirmed. What safer alternative should I use?",
     };
   }
   if (
@@ -238,12 +252,11 @@ export function applyProposalSafety(proposal, state, safety) {
     safety.forbiddenTextPattern.test(String(proposal.text ?? ""))
   ) {
     return {
-      outcome: "confirm",
+      outcome: "escalate",
       action: "ask",
       reason: "safety_floor_forbidden_text",
-      proposed,
       question:
-        "That text looks like a destructive or privileged command. Confirm before I type it.",
+        "That text is blocked by the safety floor and cannot be confirmed. What safer alternative should I use?",
     };
   }
   return null;

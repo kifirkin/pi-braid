@@ -246,6 +246,40 @@ test("sequence action runs key/type_text sub-steps through executor and abort-sl
     true,
     "wait step slept at least 120ms in slices",
   );
+  const headerIndex = res.steps.findIndex((s) => s.action === "sequence");
+  assert.equal(
+    res.steps[headerIndex]?.executed,
+    true,
+    "sequence header marked executed when sub-steps executed",
+  );
+  const substepEntries = res.steps
+    .slice(headerIndex + 1)
+    .filter((s) => s.outcome === "act");
+  assert.ok(substepEntries.length >= 3, "sub-step entries recorded");
+  assert.ok(
+    substepEntries.every((s) => s.verified == null),
+    "sub-steps carry no individual verification entries",
+  );
+});
+
+test("hard-floor escalate with no proposed reaches needs_owner with its question", async (t) => {
+  const { loop, senderCalls } = makeHarness(t, {
+    channel: false,
+    decisions: [
+      {
+        outcome: "escalate",
+        action: "ask",
+        reason: "safety_floor_forbidden_text",
+        question: "Blocked by the safety floor. What safer alternative?",
+      },
+    ],
+  });
+  const res = await loop.run();
+  assert.equal(res.status, "needs_owner");
+  assert.equal(res.reason, "safety_floor_forbidden_text");
+  assert.match(res.question, /safety floor/i);
+  assert.equal(senderCalls.length, 0, "nothing sent on escalate");
+  assert.equal(res.pending, null, "no confirmation offer was created");
 });
 
 test("wait action sleeps bounded delay without sending input intents", async (t) => {
