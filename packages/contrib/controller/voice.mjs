@@ -2240,7 +2240,7 @@ export async function createVoiceDriver({
         goalStatus: chatGoalStatus(),
         ...(turn?.signal ? { signal: turn.signal } : {}),
       });
-    } catch (err) {
+    } catch {
       if (!isBrainTurnCurrent(turn)) {
         emitLog("voice_chat_stale_ignored", { id });
         return;

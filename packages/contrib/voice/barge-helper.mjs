@@ -6,10 +6,7 @@
 export function defaultIsOwnerSpeaker(sp) {
   if (!sp) return false;
   if (sp.personId === "owner") return true;
-  return (
-    sp.bestPerson === "owner" &&
-    sp.quality?.reason === "owner_continuity"
-  );
+  return sp.bestPerson === "owner" && sp.quality?.reason === "owner_continuity";
 }
 
 /** True only when a specific different enrolled person is identified. */

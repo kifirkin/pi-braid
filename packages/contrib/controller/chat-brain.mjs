@@ -66,8 +66,8 @@ function fetchWithSignal(fetchImpl, signal) {
   return (url, init = {}) => {
     const base = init.signal ?? null;
     const combined =
-      base && typeof AbortSignal.any === "function"
-        ? AbortSignal.any([base, signal])
+      base && typeof globalThis.AbortSignal?.any === "function"
+        ? globalThis.AbortSignal.any([base, signal])
         : (base ?? signal);
     return fetchImpl(url, { ...init, signal: combined });
   };

@@ -314,7 +314,7 @@ export async function checkRealtimeSpendingGate({
     response = await fetchImpl(FISH_SELF_URL, {
       method: "GET",
       headers: { Authorization: `Bearer ${key}` },
-      signal: AbortSignal.timeout(8000),
+      signal: globalThis.AbortSignal.timeout(8000),
     });
   } catch {
     return fail(

@@ -339,14 +339,9 @@ export function resolveLocalVoiceConfig({
         envStr(env, "FISH_VOICE_NO_AUDIO"),
       ) === "1",
     bargeIn: envFlag(env, "LOCAL_VOICE_BARGE_IN", false),
-    bargeInOwnerOnly: envFlag(
-      env,
-      "LOCAL_VOICE_BARGE_IN_OWNER_ONLY",
-      true,
-    ),
+    bargeInOwnerOnly: envFlag(env, "LOCAL_VOICE_BARGE_IN_OWNER_ONLY", true),
     aec: envFlag(env, "LOCAL_VOICE_AEC", true),
-    ttsFallbackModel:
-      envStr(env, "LOCAL_VOICE_TTS_FALLBACK_MODEL", "") || null,
+    ttsFallbackModel: envStr(env, "LOCAL_VOICE_TTS_FALLBACK_MODEL", "") || null,
     supertonicDir: modelPath(
       envStr(env, "LOCAL_VOICE_SUPERTONIC_DIR"),
       LOCAL_VOICE_DEFAULTS.supertonicDir,

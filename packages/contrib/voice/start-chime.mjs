@@ -3,12 +3,7 @@
 // afplay. No TTS network request, no speaker-id turn, and every side effect
 // (spawn, fs, temp path, binary path) is injectable for hermetic tests.
 import { spawn } from "node:child_process";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -42,8 +37,7 @@ function writeWavHeader(view, dataBytes, sampleRate) {
 
 /** Two-note ascending soft sine chord (165ms) or single tick, RIFF WAV bytes. */
 export function buildChimeWav(kind = "start") {
-  const notes =
-    CHIME_NOTES[kind] ?? CHIME_NOTES.start;
+  const notes = CHIME_NOTES[kind] ?? CHIME_NOTES.start;
   const fadeSamples = Math.round(FADE_SEC * CHIME_SAMPLE_RATE);
   const totalSamples = notes.reduce(
     (sum, n) => sum + Math.round((n.ms / 1000) * CHIME_SAMPLE_RATE),
@@ -52,24 +46,16 @@ export function buildChimeWav(kind = "start") {
   const pcm = Buffer.alloc(totalSamples * 2);
   let offsetSamples = 0;
   for (const note of notes) {
-    const noteSamples = Math.round(
-      (note.ms / 1000) * CHIME_SAMPLE_RATE,
-    );
+    const noteSamples = Math.round((note.ms / 1000) * CHIME_SAMPLE_RATE);
     const fade = Math.min(fadeSamples, Math.floor(noteSamples / 2));
     for (let i = 0; i < noteSamples; i++) {
       let gain = 1;
       if (i < fade) gain = 0.5 - 0.5 * Math.cos((Math.PI * i) / fade);
       else if (i >= noteSamples - fade) {
-        gain =
-          0.5 -
-          0.5 *
-            Math.cos(
-              (Math.PI * (noteSamples - 1 - i)) / fade,
-            );
+        gain = 0.5 - 0.5 * Math.cos((Math.PI * (noteSamples - 1 - i)) / fade);
       }
       const phase =
-        (2 * Math.PI * note.freq * (offsetSamples + i)) /
-        CHIME_SAMPLE_RATE;
+        (2 * Math.PI * note.freq * (offsetSamples + i)) / CHIME_SAMPLE_RATE;
       const sample = Math.round(
         Math.sin(phase) * gain * CHIME_AMPLITUDE * 32767,
       );
@@ -78,11 +64,7 @@ export function buildChimeWav(kind = "start") {
     offsetSamples += noteSamples;
   }
   const header = Buffer.alloc(44);
-  writeWavHeader(
-    header,
-    pcm.length,
-    CHIME_SAMPLE_RATE,
-  );
+  writeWavHeader(header, pcm.length, CHIME_SAMPLE_RATE);
   return Buffer.concat([header, pcm]);
 }
 

@@ -1161,3 +1161,30 @@ test("driver: chat goalStatus carries lastRun after a settled session", async (t
   });
   assert.equal(goalStatus.pendingConfirm, false);
 });
+
+test("chatBrain optional per-call signal reaches transport options and is omitted by default", async () => {
+  const seenOptions = [];
+  const brain = createChatBrain({
+    env: { AGENT_ZERO_API_KEY_P0: "test-brain-key" },
+    callChat: async (request, options) => {
+      seenOptions.push(options);
+      return { content: "ok" };
+    },
+  });
+  const ctrl = new globalThis.AbortController();
+  const withSignal = await brain({
+    text: "hello",
+    signal: ctrl.signal,
+  });
+  assert.equal(withSignal.ok, true);
+  assert.equal(seenOptions[0].signal, ctrl.signal);
+
+  await brain({ text: "hello again" });
+  assert.equal("signal" in seenOptions[1], false);
+  assert.ok(!ctrl.signal.aborted);
+
+  ctrl.abort();
+  const aborted = await brain({ text: "late", signal: ctrl.signal });
+  assert.equal(aborted.ok, false);
+  assert.equal(aborted.reason, "aborted");
+});

@@ -357,7 +357,7 @@ test("late turn-1 brain answer is dropped after turn 2 starts, signal aborted", 
   });
   const p1 = h.driver.handleAsk({ id: "t1", request: "первый вопрос?" });
   await waitFor(() => calls === 1, "turn 1 reached brain");
-  assert.ok(signals[0] instanceof AbortSignal);
+  assert.ok(signals[0] instanceof globalThis.AbortSignal);
   await h.driver.handleAsk({ id: "t2", request: "второй вопрос?" });
   assert.equal(signals[0].aborted, true, "turn 2 aborted turn 1 signal");
   first.resolve({ ok: true, text: "Поздний первый ответ" });
