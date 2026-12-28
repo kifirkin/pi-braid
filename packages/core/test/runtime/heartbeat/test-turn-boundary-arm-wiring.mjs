@@ -216,10 +216,10 @@ await test("no turn boundary lands the parked arm; agent_settled does", async ()
   await sleep(40);
   assert.equal(ctx.compactCalls.length, 1, "the settle drain lands exactly one");
   assert.equal(readPendingCompactions(ctx).length, 0, "the landed compaction leaves the queue empty");
-  assert.match(
-    String(ctx.compactCalls[0]?.customInstructions ?? ""),
-    /SLIDE_MODE/,
-    "the auto-arm path is the deterministic slide",
+  assert.equal(
+    ctx.compactCalls[0]?.customInstructions,
+    undefined,
+    "the auto-arm path is summarizing compaction (no SLIDE_MODE marker)",
   );
 });
 
@@ -239,22 +239,22 @@ await test("an unreadable boundary changes nothing; the settle drain lands the a
   assert.equal(ctx.compactCalls.length, 1, "agent_settled lands the queued arm");
 });
 
-await test("at the 0.90W backstop the arm waits for the next boundary", async () => {
+await test("at the 0.90W level the arm waits for agent_settled, never a turn boundary", async () => {
   const pi = makeAgent();
-  // 23 entries = 184,000 tokens = 92% of the pinned 200k window, above the
-  // 180,000 hard backstop.
   const { ctx } = makeWorld(23);
 
   const armedAt = await armAtLiveLoopBoundary(pi, ctx);
   assert.equal(
     ctx.compactCalls.length,
     0,
-    "the arm dispatch must not fire the compaction it just queued, even at the backstop",
+    "the arm dispatch must not fire the compaction it just queued, even at 0.90W",
   );
 
-  // The next boundary is the backstop drain: the runaway live loop is cut.
   await endTurn(pi, ctx, armedAt + 1, "toolUse");
-  assert.equal(ctx.compactCalls.length, 1, "the next boundary cuts the runaway run (backstop)");
+  assert.equal(ctx.compactCalls.length, 0, "the next turn boundary never cuts a live run");
+  await pi._emit({ type: "agent_settled" }, ctx);
+  await sleep(40);
+  assert.equal(ctx.compactCalls.length, 1, "agent_settled lands it when idle");
 });
 
 try {

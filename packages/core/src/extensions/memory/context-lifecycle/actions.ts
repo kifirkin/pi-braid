@@ -74,12 +74,10 @@ export function sendCompactNudge(
 }
 
 /**
- * Execute auto-compaction.
- * This is the escalation path: when escalation steps accumulated at high usage
- * (turns without a context-management tool call, plus memory evictions), we
- * auto-trigger compaction. The agent loop automatically continues after
- * compaction completes (pi-core's _runAutoCompaction() returns `true` →
- * agent.continue()). No resume timer is needed.
+ * Execute auto-compaction (escalation path).
+ * Queues a summarizing compaction on the shared batch-settle queue. It runs
+ * only at `agent_settled` while idle, and the enforcement `session_compact`
+ * whisper resumes the agent afterwards (autoResumeAfterCompaction).
  */
 export async function executeAutoCompact(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
   try {
@@ -127,9 +125,14 @@ export async function executeAutoCompact(pi: ExtensionAPI, ctx: ExtensionContext
       { type: "context" as const, source: "context-lifecycle/auto-compact" },
     );
 
-    // 3. Trigger compaction (this aborts the agent loop, timer resumes later)
-    ctx.compact();
-    log.warn("Auto-compaction triggered (escalation path)");
+    // 3. Queue compaction through the shared safe settle scheduler: it fires
+    // only at agent_settled while ctx.isIdle(), never aborting this turn, and
+    // auto-resume is driven by the enforcement session_compact whisper.
+    const { scheduleCompactionAtBatchSettle } = await import(
+      "../context-manager/handlers/tools/context-compress/batch-settle.js"
+    );
+    scheduleCompactionAtBatchSettle(pi, ctx, {}, { kind: "compact" });
+    log.warn("Auto-compaction queued for idle settle (escalation path)");
   } catch (err) {
     log.error("Auto-compaction failed:", err);
   }

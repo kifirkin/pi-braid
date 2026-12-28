@@ -1,41 +1,24 @@
 /**
  * context_compress armed-compaction drain boundaries.
  *
- * The queue drains when the run settles. `turn_end` carries no proof that the
- * loop will dispatch nothing: the loop polls its steering queue after the
- * boundary handlers return, and one queued steer starts another request that
- * the deferred ctx.compact() would abort. The single exception is the 0.90W
- * hard backstop, which cuts a run that would otherwise reach overflow with
- * the queue still armed.
+ * The queue drains ONLY at `agent_settled` when `ctx.isIdle()` is true and no
+ * tool calls or compaction cycle are active. `turn_end` NEVER drains: the loop
+ * polls its steering queue after boundary handlers return, and one queued
+ * steer starts another request that a manual ctx.compact() would abort — even
+ * at or above 0.90W of the window. Immediate pressure protection belongs to
+ * pi-core's non-aborting native threshold compaction.
  *
  * Pinned here:
- *   1. A turn boundary does not drain below the backstop: a run kept alive by
- *      steers keeps its armed compaction queued across every boundary, and
- *      agent_settled lands it exactly once.
- *   2. The backstop boundary still respects the batch: a sibling tool call
- *      still in-flight parks the drain. The batch's completion is read from
- *      tool-call IDENTITY: a sibling whose tool_execution_end was missed but
- *      whose result is persisted in the boundary event's toolResults releases
- *      the batch there, while an id absent from those results (and a malformed
- *      result entry) keeps it parked. An unidentifiable start carries a symbol
- *      marker, so no persisted call id can release it early.
- *   3. Settle path preserved: agent_settled drains, and a queue already
- *      drained at a backstop boundary does not double-fire at settle.
+ *   1. No turn boundary drains (including >=0.90W); agent_settled lands idle.
+ *   2. Active tool identity stays protective: results persisted in boundary
+ *      toolResults release settled ids for bookkeeping only, never to drain.
+ *   3. Settle path: agent_settled drains and never double-fires.
  *   4. No drain while a compaction cycle is already active.
- *   5. Queue integrity: a second LLM-class arm while one is pending is refused
- *      honestly (the first-armed trigger fires with the FIRST declaration's
- *      range — not the second arm's clobbered state), and repeated slide arms
- *      can never drop the firing (earliest-cut) entry via the queue cap.
- *   6. Usage-driven auto-arm: sustained usage above the configured threshold
- *      arms ONE deterministic slide; the knob can disable it.
- *   7. The pending-state advisory line (shared by context_inspect and the
- *      heartbeat) names the armed state and the settle landing.
- *   8. The 0.90W backstop is the one boundary drain: a "toolUse" turn_end at
- *      the arm cuts the live loop (by design); below it the queue stays armed
- *      and agent_settled lands it.
- *   9. Arming never fires. The heartbeat's usage-driven auto-arm runs inside a
- *      turn_end dispatch and only queues; the next boundary at the backstop (or
- *      the settle drain) lands it.
+ *   5. Queue integrity: LLM-class dedup and slide earliest-cut coalescing.
+ *   6. Usage-driven auto-arm queues summarizing compaction (no SLIDE_MODE).
+ *   7. Pending advisory names the settle-and-idle landing boundary.
+ *   8. A live loop never gets cut at turn_end, even at 0.90W.
+ *   9. Arming never fires inside its own turn_end dispatch.
  *  10. The boundary rule itself is an allow-list over stop reasons: a boundary
  *      carrying no readable reason parks, and so does one carrying a reason the
  *      rule does not recognize. The hygiene act still reads it; the drain does
@@ -228,7 +211,7 @@ await test("an armed compaction waits for settle across every turn boundary", as
 
 // ── 2. Never mid-batch at the new boundary ──────────────────────────────────
 
-await test("a backstop boundary with a sibling tool still in-flight does not drain", async () => {
+await test("a turn boundary with a sibling tool still in-flight does not drain; settle does", async () => {
   const pi = makeFakePi();
   registerContextCompress(pi);
   const tool = pi.tools.get("context_compress");
@@ -259,10 +242,13 @@ await test("a backstop boundary with a sibling tool still in-flight does not dra
     ctx,
   );
   await emitTurnEnd(pi, ctx, 1);
-  assert.equal(ctx.compactCalls.length, 1, "drains once the batch has fully landed");
+  assert.equal(ctx.compactCalls.length, 0, "turn_end never drains even after the batch lands");
+  await pi._emit({ type: "agent_settled" }, ctx);
+  await sleep(30);
+  assert.equal(ctx.compactCalls.length, 1, "agent_settled drains once the batch has fully landed");
 });
 
-await test("a persisted result releases its call id at the backstop boundary when the end event is missed", async () => {
+await test("a persisted result releases its call id at turn_end when the end event is missed", async () => {
   const pi = makeFakePi();
   registerContextCompress(pi);
   const tool = pi.tools.get("context_compress");
@@ -287,14 +273,17 @@ await test("a persisted result releases its call id at the backstop boundary whe
   ]);
   assert.equal(
     ctx.compactCalls.length,
-    1,
-    "the persisted sibling result must release the batch at the turn boundary (missed tool_execution_end)",
+    0,
+    "turn_end releases the id in bookkeeping only and never drains the queue",
   );
 
-  // The backstop still runs, but the queue is already empty: no second fire.
+  // With the persisted result released, settle drains once (and only once).
   await pi._emit({ type: "agent_settled" }, ctx);
   await sleep(30);
-  assert.equal(ctx.compactCalls.length, 1, "settle after the boundary drain must not double-fire");
+  assert.equal(ctx.compactCalls.length, 1, "settle drains the released batch once");
+  await pi._emit({ type: "agent_settled" }, ctx);
+  await sleep(30);
+  assert.equal(ctx.compactCalls.length, 1, "second settle does not double-fire");
 });
 
 await test("results that name no active call id keep the batch parked", async () => {
@@ -325,11 +314,14 @@ await test("results that name no active call id keep the batch parked", async ()
     "a result that names no active call id must not release the batch",
   );
 
-  // The sibling's own identity finally arrives: that boundary drains.
+  // The sibling's own identity finally arrives at turn_end, then settle drains.
   await emitTurnEnd(pi, ctx, 1, [
     { role: "toolResult", toolCallId: "sib", toolName: "slow_tool", content: [] },
   ]);
-  assert.equal(ctx.compactCalls.length, 1, "drains once the awaited identity lands");
+  assert.equal(ctx.compactCalls.length, 0, "turn_end still never drains after awaited identity");
+  await pi._emit({ type: "agent_settled" }, ctx);
+  await sleep(30);
+  assert.equal(ctx.compactCalls.length, 1, "settle drains once the awaited identity lands");
 });
 
 await test("a start event with no call id keeps every boundary parked until settle", async () => {
@@ -416,7 +408,7 @@ await test("agent_settled still drains a queue that no turn boundary reached", a
 
 // ── 4. No drain while a compaction cycle is active ──────────────────────────
 
-await test("a backstop boundary does not drain while a compaction cycle is already active", async () => {
+await test("agent_settled does not drain while a compaction cycle is already active", async () => {
   const pi = makeFakePi();
   registerContextCompress(pi);
   const tool = pi.tools.get("context_compress");
@@ -427,16 +419,18 @@ await test("a backstop boundary does not drain while a compaction cycle is alrea
   setCompactionActive(true, ctx);
   try {
     await runInBatch(pi, tool, ctx, "cc", { action: "slide", keep: 4 });
-    await emitTurnEnd(pi, ctx, 0);
+    await pi._emit({ type: "agent_settled" }, ctx);
+    await sleep(20);
     assert.equal(
       ctx.compactCalls.length,
       0,
-      "an active compaction cycle must not be aborted by a boundary drain",
+      "an active compaction cycle must not be overlapped by the settle drain",
     );
   } finally {
     setCompactionActive(false, ctx);
   }
-  await emitTurnEnd(pi, ctx, 1);
+  await pi._emit({ type: "agent_settled" }, ctx);
+  await sleep(30);
   assert.equal(ctx.compactCalls.length, 1, "drains once the cycle is over");
 });
 
@@ -551,10 +545,10 @@ await test("sustained usage above the threshold arms exactly one slide", async (
   await pi._emit({ type: "agent_settled" }, ctx);
   await sleep(30);
   assert.equal(ctx.compactCalls.length, 1, "the settle drain lands the auto-armed slide");
-  assert.match(
-    String(ctx.compactCalls[0]?.customInstructions ?? ""),
-    /SLIDE_MODE/,
-    "the auto arm is the deterministic slide path",
+  assert.equal(
+    ctx.compactCalls[0]?.customInstructions,
+    undefined,
+    "the auto arm is summarizing compaction (no SLIDE_MODE marker)",
   );
 });
 
@@ -674,7 +668,7 @@ await test("no turn boundary lands an armed slide below the backstop; agent_sett
   assert.equal(readPendingCompactions(ctx).length, 0, "the landed compaction leaves the queue empty");
 });
 
-await test("a toolUse turn_end at the 0.90W backstop cuts the live loop anyway", async () => {
+await test("a toolUse turn_end at the 0.90W level never cuts the live loop; settle does", async () => {
   const pi = makeFakePi();
   registerContextCompress(pi);
   const tool = pi.tools.get("context_compress");
@@ -686,7 +680,7 @@ await test("a toolUse turn_end at the 0.90W backstop cuts the live loop anyway",
   assert.equal(
     planted,
     184_000,
-    "planted usage: 23 entries x 8,000 = 184,000 tokens = 92% of the 200k window, at/above the 180,000 hard backstop",
+    "planted usage: 23 entries x 8,000 = 184,000 tokens = 92% of the 200k window, above the old 180,000 backstop",
   );
 
   await runInBatch(pi, tool, ctx, "cc", { action: "slide", keep: 4 });
@@ -699,9 +693,12 @@ await test("a toolUse turn_end at the 0.90W backstop cuts the live loop anyway",
   );
   assert.equal(
     ctx.compactCalls.length,
-    1,
-    "at 184,000 tokens of a 200,000 window the runaway live loop is cut (backstop exception)",
+    0,
+    "turn_end at 92% of the window never calls ctx.compact()",
   );
+  await pi._emit({ type: "agent_settled" }, ctx);
+  await sleep(30);
+  assert.equal(ctx.compactCalls.length, 1, "agent_settled lands the armed compaction when idle");
 });
 
 await test("agent_settled drains a compaction that a toolUse turn_end left armed", async () => {
@@ -793,7 +790,7 @@ await test("an auto-arm inside a toolUse boundary parks; settle lands it", async
   assert.equal(readPendingCompactions(ctx).length, 0, "the landed compaction leaves the queue empty");
 });
 
-await test("an auto-arm at the 0.90W backstop arms without cutting its own dispatch", async () => {
+await test("an auto-arm above 0.90W arms summarizing compaction without cutting any turn boundary", async () => {
   const pi = makeFakePi();
   registerContextCompress(pi);
   const world = makeWorld(23);
@@ -819,13 +816,17 @@ await test("an auto-arm at the 0.90W backstop arms without cutting its own dispa
   );
   assert.equal(readPendingCompactions(ctx).length, 1, "the slide stays queued");
 
-  // The next boundary is a drain boundary at 0.90W: the runaway live loop is cut.
+  // Every further turn boundary stays non-draining, even above 0.90W.
   await emitTurnEnd(pi, ctx, 1, [], "toolUse");
   assert.equal(
     ctx.compactCalls.length,
-    1,
-    "at 184,000 tokens of a 200,000 window the next boundary cuts the runaway live loop (backstop exception)",
+    0,
+    "no turn boundary cuts a live loop above 0.90W",
   );
+  await pi._emit({ type: "agent_settled" }, ctx);
+  await sleep(30);
+  assert.equal(ctx.compactCalls.length, 1, "agent_settled lands the summarizing compaction");
+  assert.equal(ctx.compactCalls[0]?.customInstructions, undefined, "no SLIDE_MODE on auto-arm");
 });
 
 await test("agent_settled lands an auto-arm that a toolUse boundary left queued", async () => {

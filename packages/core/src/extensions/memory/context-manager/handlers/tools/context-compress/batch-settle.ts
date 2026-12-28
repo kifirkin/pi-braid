@@ -1,7 +1,14 @@
 /**
  * Batch-settle compaction scheduler: tracks active tool calls by id and drains
- * the armed compaction queue at `agent_settled` (or the 0.90W backstop at a
- * turn boundary).
+ * the armed compaction queue ONLY at `agent_settled` when the session is idle.
+ *
+ * All deferred manual `ctx.compact()` dispatches share ONE per-session pending
+ * queue, ONE in-flight latch, and ONE liveness epoch. `ctx.compact()` maps to
+ * `AgentSession.compact()`, which begins with `await this.abort()` — calling it
+ * anywhere other than an idle settled boundary aborts a live turn. Immediate
+ * pressure protection stays pi-core's non-aborting native threshold compaction
+ * (`_compactBeforeNextAssistantResponse` / `_runAutoCompaction`), never a
+ * turn-boundary backstop here.
  */
 
 import type { CompactOptions, ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -10,45 +17,10 @@ import {
   readExtensionState,
 } from "../../../../../../lib/state/extension-state.js";
 import { getState } from "../../../../../enforcement/state.js";
-import { getCmState, log } from "../../shared.js";
+import { getCmState, isCompactionActive, log } from "../../shared.js";
 import { snapBoundaryOutsideToolBatch } from "../../tool-batch-boundary.js";
 import { clampedBoundary } from "../../compaction.js";
 import { formatLocalTime } from "../../../../../../lib/utils/local-time.js";
-
-// Batch-settle compaction scheduler.
-// Contract: the tool returns its result FIRST (execute() resolves before a
-// compaction is armed), but ctx.compact() — which aborts the turn — fires only
-// where no request can be in flight. `agent_settled` is that place: pi-core
-// emits it after the run-active flag is cleared, so the abort is a clean no-op
-// and the post-compaction resume wake lands on an idle session.
-//
-// `turn_end` is not that place. Its handlers return before the loop polls its
-// STEERING QUEUE, and a non-empty poll dispatches another request in the same
-// tick; a queued steer is enough. The loop's dispatch decision lives in that
-// queue, not in the assistant message's stop reason, so no reading of the
-// boundary can prove the run has nothing left to do. A drain here fires
-// `ctx.compact()` into the request the steer created, and `AgentSession.compact()`
-// aborts it first: the run ends with "This operation was aborted", not with
-// the answer the steer asked for.
-//
-// The one deliberate exception is the 0.90W hard backstop. A run that never
-// settles (continuous steers, a long tool loop) would otherwise reach overflow
-// with the queue still armed, and an overflow costs more than the turn this
-// abort can lose. Above that arm the queue drains at a turn boundary.
-//
-// A batch with a tool call still active is unsafe for a further reason: a
-// parallel sibling's result has not been delivered, so the abort drops it
-// while the agent is still streaming its response to the context_compress
-// result. The backstop refuses to fire while the active set is non-empty;
-// `agent_settled` clears whatever is left and then drains.
-//
-// Active work is tracked by TOOL CALL ID, never by a count: tool_execution_start
-// registers an id, tool_execution_end deletes its own, and a turn boundary
-// deletes every id the turn's persisted toolResults account for. A count can
-// only be decremented by the exact end event that was missed, so one lost end
-// left it positive and every later boundary returned before the armed
-// compaction could drain; an id-set repaired from the boundary's own result
-// identity cannot drift that way.
 
 export interface PendingCompaction {
   /** Which action armed this entry. */
@@ -59,23 +31,31 @@ export interface PendingCompaction {
   cutEntryId?: string;
   /** Archive entry: branch id of the first kept entry (the declared boundary). */
   firstKeptEntryId?: string;
+  /** Called right before `trigger` when the dispatcher commits to firing. */
+  onDispatch?: () => void;
+  /** Optional dedup key for internal retry/fail-safe dispatches. */
+  dedupKey?: string;
 }
 
 export interface BatchSettleState {
   /** Active tool calls of the current batch (per session): call ids and the
    *  unidentifiable-start marker below, which no call id can equal. */
   activeToolCallIds: Set<string | symbol>;
-  /** Pending compactions armed by context_compress actions, drained at settle. */
+  /** Pending compactions armed by context_compress or internal retry actors. */
   pending: PendingCompaction[];
+  /** Latch: one deferred ctx.compact() call has been dispatched and not yet settled. */
+  compactInFlight: boolean;
+  /** Single scheduled drain macrotask handle; never more than one per session. */
+  drainTimer: ReturnType<typeof setTimeout> | null;
+  /** Monotonic generation; clearing the queue invalidates deferred callbacks. */
+  epoch: number;
+  /** Set on session_shutdown so no timer can dispatch after teardown. */
+  closed: boolean;
 }
 
 /**
  * Marker for a tool_execution_start whose event carries no usable call id.
- * A SYMBOL, never a string: every string is a possible call id and a marker
- * that is one can be deleted by a persisted result that happens to name it,
- * which drained the batch at a boundary the unidentifiable start had not
- * reached. A symbol cannot equal any persisted id, so the marker keeps every
- * boundary conservative and is released only by the AGENT_SETTLED backstop.
+ * A SYMBOL, never a string, so no persisted call id can release it early.
  */
 export const UNIDENTIFIED_TOOL_CALL = Symbol("unidentified-tool-call-start");
 
@@ -86,28 +66,58 @@ export function toolCallIdOf(event: any): string | undefined {
 }
 
 /**
- * The pending list is bounded: one entry per armed action, capped so a
- * pathological re-arming loop cannot grow it without bound. Beyond the cap the
- * NEWEST entry is dropped (log) — at drain time the FIRST-armed entry is the
- * one that fires (first-armed-wins for LLM-class, earliest-cut for slides), so
- * dropping the oldest would discard the very compaction the queue exists to
- * land. Slides beyond the first are redundant by construction (the drain
- * coalesces to the earliest cut), so a dropped newest entry loses nothing.
+ * The pending list is bounded: beyond the cap the NEWEST entry is dropped —
+ * at drain time the FIRST-armed entry is the one that fires (first-armed-wins
+ * for LLM-class, earliest-cut for slides).
  */
 const PENDING_COMPACT_QUEUE_MAX = 8;
 
 export function getBatchSettleState(ctx: any): BatchSettleState {
-  return getExtensionState(ctx, "context-manager/batch-settle", () => ({
+  const st = getExtensionState<BatchSettleState>(ctx, "context-manager/batch-settle", () => ({
     activeToolCallIds: new Set<string | symbol>(),
     pending: [],
+    compactInFlight: false,
+    drainTimer: null,
+    epoch: 0,
+    closed: false,
   }));
+  // Tolerate state buckets created before these fields existed (hot reload).
+  if (!st.activeToolCallIds) st.activeToolCallIds = new Set<string | symbol>();
+  if (!Array.isArray(st.pending)) st.pending = [];
+  if (typeof st.compactInFlight !== "boolean") st.compactInFlight = false;
+  if (st.drainTimer === undefined) st.drainTimer = null;
+  if (typeof st.epoch !== "number") st.epoch = 0;
+  if (typeof st.closed !== "boolean") st.closed = false;
+  return st;
+}
+
+/**
+ * Live idle check: `ctx.isIdle()` is authoritative when exposed (`AgentSession`
+ * isIdle = !runActive && !compacting). Legacy test contexts without `isIdle`
+ * fall back to tool/compaction bookkeeping.
+ */
+export function isCompactionContextIdle(ctx: any): boolean {
+  if (!ctx || (typeof ctx !== "object" && typeof ctx !== "function")) return false;
+  try {
+    if (typeof ctx.isIdle === "function" && ctx.isIdle() !== true) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+/** True only when invoking `ctx.compact()` cannot abort live work or overlap a cycle. */
+export function canDispatchCompactionNow(ctx: any, st: BatchSettleState): boolean {
+  if (!st || st.closed || st.compactInFlight) return false;
+  if (isCompactionActive(ctx)) return false;
+  if (st.activeToolCallIds.size > 0) return false;
+  return isCompactionContextIdle(ctx);
 }
 
 /**
  * Release the call ids a turn's persisted tool results account for. A result
- * with no usable id is ignored: an unmatched active id stays protective, so a
- * malformed event can only delay a drain to the settle backstop, never
- * release a sibling that is still executing.
+ * with no usable id is ignored: an unmatched active id stays protective.
+ * Bookkeeping only — never triggers a drain.
  */
 export function releaseSettledToolCallIds(st: BatchSettleState, toolResults: unknown): void {
   if (!Array.isArray(toolResults)) return;
@@ -119,8 +129,6 @@ export function releaseSettledToolCallIds(st: BatchSettleState, toolResults: unk
 
 /**
  * Read the pending queue without creating state (inspect surfaces it).
- * Exported so context_inspect and the heartbeat advisory can report
- * armed-but-unfired compactions.
  */
 export function readPendingCompactions(ctx: any): Array<{ kind: string; armedAt: number }> {
   try {
@@ -138,20 +146,25 @@ function isLlmClass(kind: string): boolean {
 
 /**
  * True when an LLM-class compaction is already armed and unfired. A second
- * LLM-class arm must be refused BEFORE it writes its own range/anchor state:
- * the drain fires the first-armed trigger, so a later arm would silently
- * overwrite the range state the first trigger consumes (clobber-class loss).
+ * LLM-class arm must be refused BEFORE it writes its own range/anchor state.
  */
 export function hasPendingLlmCompaction(ctx: any): boolean {
   return readPendingCompactions(ctx).some((p) => isLlmClass(p.kind));
 }
 
+/** True when a compaction is armed, queued, or in flight in the shared scheduler. */
+export function isCompactionScheduledOrPending(ctx: any): boolean {
+  try {
+    const st = getBatchSettleState(ctx);
+    return st.compactInFlight || st.pending.length > 0 || isCompactionActive(ctx);
+  } catch {
+    return isCompactionActive(ctx);
+  }
+}
+
 /**
- * One pending-state line for the armed-but-unfired compaction queue
- * ("slide armed 17:28 — fires when the run settles; live usage drops when it
- * lands"). Null when nothing is pending: no surface may fabricate an
- * expectation of a drop that is not armed. Shared by context_inspect and the
- * heartbeat advisory so both state the same fact the same way.
+ * One pending-state line for the armed-but-unfired compaction queue. Shared by
+ * context_inspect and the heartbeat advisory.
  */
 export function formatPendingCompactionsLine(ctx: any): string | null {
   const pending = readPendingCompactions(ctx);
@@ -160,20 +173,16 @@ export function formatPendingCompactionsLine(ctx: any): string | null {
   const kinds = [...new Set(pending.map((p) => p.kind))].join("+");
   const armedClock = formatLocalTime(new Date(newest.armedAt));
   return (
-    `${kinds} armed ${armedClock} — fires when the run settles (or at the 0.90W backstop); ` +
+    `${kinds} armed ${armedClock} — fires when the run settles and the session is idle; ` +
     `until then live usage reads pre-compaction state`
   );
 }
 
 /**
- * Coalesce a multi-entry queue into ONE deterministic slide compaction:
- * the cut lands at the EARLIEST declared boundary (a pending slide's cut or
- * an archive's firstKeptEntryId), so everything each declaration promised to
- * keep stays live, and the archive anchor/summary record (appended to the
- * session at arm time, inside the kept span) survives. Returns the trigger
- * to fire, or null when no cut point resolves (fire-first fallback).
+ * Coalesce a multi-entry queue into ONE deterministic slide compaction at the
+ * EARLIEST declared boundary. Returns null when no slide or no cut resolves.
  */
-function coalesceIntoSlide(ctx: any, queue: PendingCompaction[]): { trigger: () => void } | null {
+function coalesceIntoSlide(ctx: any, queue: PendingCompaction[]): PendingCompaction | null {
   try {
     const branch: Array<{ id: string }> = ctx?.sessionManager?.getBranch?.() ?? [];
     const indexById = new Map(branch.map((e, i) => [e.id, i] as const));
@@ -185,10 +194,6 @@ function coalesceIntoSlide(ctx: any, queue: PendingCompaction[]): { trigger: () 
       if (idx !== undefined && (cutIndex === -1 || idx < cutIndex)) cutIndex = idx;
     }
     if (cutIndex < 0) return null;
-    // The coalesced cut is a supplied boundary: snap it out of any tool batch
-    // it lands in (HTTP 400: a kept slice that opens with a tool result has no
-    // preceding tool_calls), and keep it in front of the branch's most recent
-    // compaction - a cut behind one hands back what it folded.
     const clamped = clampedBoundary(
       branch,
       snapBoundaryOutsideToolBatch(branch, cutIndex),
@@ -196,7 +201,6 @@ function coalesceIntoSlide(ctx: any, queue: PendingCompaction[]): { trigger: () 
     );
     const snappedIndex = clamped.index;
     const cutEntryId = branch[snappedIndex].id;
-    // Re-point the slide state the SLIDE_MODE compaction branch consumes.
     getCmState(ctx).slideMode = {
       active: true,
       cutEntryId,
@@ -205,74 +209,200 @@ function coalesceIntoSlide(ctx: any, queue: PendingCompaction[]): { trigger: () 
       timestamp: Date.now(),
     };
     const slideEntry = queue.find((p) => p.kind === "slide")!;
-    return { trigger: slideEntry.trigger };
+    return { ...slideEntry, cutEntryId };
   } catch {
     return null;
   }
 }
 
-export function firePendingCompactionsIfSettled(ctx: any, st: BatchSettleState): void {
-  if (st.pending.length === 0 || st.activeToolCallIds.size > 0) return;
-  const queue = st.pending;
-  st.pending = [];
-  let trigger = queue[0].trigger;
+/** Pick ONE entry from the armed queue using first-armed / earliest-slide rules. */
+function pickCoalescedEntry(ctx: any, queue: PendingCompaction[]): { entry: PendingCompaction; summary: string } {
+  const first = queue[0]!;
+  let chosen = first;
   let summary = queue.map((p) => p.kind).join(", ");
   if (queue.length > 1) {
     const coalesced = queue.some((p) => p.kind === "slide") ? coalesceIntoSlide(ctx, queue) : null;
     if (coalesced) {
-      trigger = coalesced.trigger;
+      chosen = coalesced;
       summary = `slide subsuming (${summary})`;
     } else if (queue.some((p) => p.kind === "slide")) {
-      // Slide present but no cut point resolved: the slide trigger still runs
-      // (its own slide state was armed at arm time).
-      trigger = queue.find((p) => p.kind === "slide")!.trigger;
+      chosen = queue.find((p) => p.kind === "slide")!;
       summary = `slide-first (${summary})`;
     } else {
-      // LLM-class only (compact/archive/deep_clean): the FIRST armed wins.
-      // Its range/anchor state was persisted at arm time and steers the
-      // compaction it fires; a second back-to-back LLM compaction would run
-      // on the first's output for nothing.
       summary = `first-armed (${summary})`;
     }
-    log.info(
-      `[context-compress] ${queue.length} pending compactions coalesced at settle: ${summary}`,
-    );
+    log.info(`[context-compress] ${queue.length} pending compactions coalesced: ${summary}`);
   }
-  // Defer to a macrotask so the current batch's tool-result messages (emitted
-  // right after each tool_execution_end) land before the aborting compact.
-  setTimeout(() => {
-    try {
-      trigger();
-    } catch {
-      // Tool already disconnected - non-fatal
+  return { entry: chosen, summary };
+}
+
+/**
+ * Commit to one `trigger()` under the per-session in-flight latch, re-checking
+ * idle and tool state at the moment of invocation. Never throws.
+ */
+function runGuardedCompaction(ctx: any, st: BatchSettleState, entry: PendingCompaction): boolean {
+  if (!canDispatchCompactionNow(ctx, st)) return false;
+  st.compactInFlight = true;
+  try {
+    entry.onDispatch?.();
+    const result = (entry.trigger as unknown as () => unknown)();
+    Promise.resolve(result)
+      .catch(() => undefined)
+      .finally(() => {
+        st.compactInFlight = false;
+      });
+  } catch {
+    st.compactInFlight = false;
+  }
+  return true;
+}
+
+/**
+ * Drain the pending queue at `agent_settled`. Never drains on `turn_end`.
+ * When the session is not idle or tools are still active, the queue stays on
+ * `pending` for the next settle — no polling timer is armed.
+ */
+export function firePendingCompactionsIfSettled(ctx: any, st: BatchSettleState): boolean {
+  if (!st) return false;
+  if (st.drainTimer !== null) {
+    clearTimeout(st.drainTimer);
+    st.drainTimer = null;
+  }
+  if (st.pending.length === 0) return false;
+  if (!canDispatchCompactionNow(ctx, st)) return false;
+  const queue = st.pending;
+  const { entry } = pickCoalescedEntry(ctx, queue);
+  st.pending = [];
+  const fired = runGuardedCompaction(ctx, st, entry);
+  if (!fired) {
+    // Lost a race before commit: keep the work queued for the next settle.
+    if (!st.closed && !st.pending.includes(entry)) st.pending.unshift(entry);
+  }
+  return fired;
+}
+
+/**
+ * Schedule the ONE shared drain macrotask (deduplicated by `drainTimer`). The
+ * macrotask re-checks idle, active tools, and compaction-active right before
+ * invoking `ctx.compact()`; if the session is busy the items stay on `pending`
+ * for the next `agent_settled` — never a repeating setTimeout(0) poll.
+ */
+export function scheduleCompactionDrain(ctx: any): void {
+  try {
+    const st = getBatchSettleState(ctx);
+    if (st.closed || st.drainTimer !== null || st.pending.length === 0) return;
+    const timer = setTimeout(() => {
+      st.drainTimer = null;
+      firePendingCompactionsIfSettled(ctx, st);
+    }, 0);
+    (timer as { unref?: () => void } | null)?.unref?.();
+    st.drainTimer = timer;
+  } catch {
+    /* state unavailable */
+  }
+}
+
+/**
+ * Enqueue a delayed retry / fail-safe cycle for the shared safe dispatcher.
+ * Always queues onto the ONE per-session pending queue and schedules the ONE
+ * drain macrotask — never calls ctx.compact() synchronously inside an event
+ * handler, and never fires into a non-idle session.
+ */
+export function requestCompactionWhenIdle(
+  ctx: any,
+  entry: Omit<PendingCompaction, "armedAt">,
+): "dispatched" | "queued" | "pending-exists" | "unavailable" {
+  try {
+    const st = getBatchSettleState(ctx);
+    if (st.closed) return "unavailable";
+    if (entry.dedupKey && st.pending.some((p) => p.dedupKey === entry.dedupKey)) {
+      scheduleCompactionDrain(ctx);
+      return "pending-exists";
     }
-  }, 0);
+    st.pending.push({ ...entry, armedAt: Date.now() });
+    if (st.pending.length > PENDING_COMPACT_QUEUE_MAX) {
+      st.pending.pop();
+      log.warn(
+        `[context-compress] Pending queue overflow: dropped newest ${entry.kind} ` +
+          `(cap ${PENDING_COMPACT_QUEUE_MAX})`,
+      );
+    }
+    scheduleCompactionDrain(ctx);
+    return "queued";
+  } catch {
+    return "unavailable";
+  }
+}
+
+/**
+ * Drop pending items and invalidate deferred callbacks. Used on branch jumps
+ * (`/tree`) so a pre-navigation armed cut never fires on a different branch.
+ */
+export function clearPendingCompactions(ctx: any): void {
+  try {
+    const st = getBatchSettleState(ctx);
+    st.epoch += 1;
+    st.pending = [];
+    st.activeToolCallIds.clear();
+    if (st.drainTimer !== null) {
+      clearTimeout(st.drainTimer);
+      st.drainTimer = null;
+    }
+    getCmState(ctx).slideMode = null;
+  } catch {
+    /* state unavailable - nothing queued through this store */
+  }
+}
+
+/** Terminal teardown on session_shutdown: no callback may compact afterwards. */
+export function closeCompactionScheduler(ctx: any): void {
+  try {
+    const st = getBatchSettleState(ctx);
+    clearPendingCompactions(ctx);
+    st.closed = true;
+    st.compactInFlight = false;
+    if (st.drainTimer !== null) {
+      clearTimeout(st.drainTimer);
+      st.drainTimer = null;
+    }
+  } catch {
+    /* state unavailable */
+  }
+}
+
+/** Outcome hook: a cycle ended, so the in-flight latch is released. */
+export function releaseCompactionSchedulerLatch(ctx: any, clearRemainingPending: boolean): void {
+  try {
+    const st = getBatchSettleState(ctx);
+    st.compactInFlight = false;
+    if (clearRemainingPending) {
+      st.pending = [];
+      st.epoch += 1;
+      if (st.drainTimer !== null) {
+        clearTimeout(st.drainTimer);
+        st.drainTimer = null;
+      }
+    }
+  } catch {
+    /* state unavailable */
+  }
 }
 
 /**
  * Bounded deferral for the DEGRADED compaction path (batch-settle bookkeeping
- * unavailable): a few ticks so a still-executing parallel sibling has a chance
- * to land its result, but NEVER a raw setTimeout(0) — that is the exact
- * mid-batch abort race this scheduler exists to remove. Exported (with
- * `scheduleDegradedCompact`) so the deferral contract is directly testable.
+ * unavailable): never a raw setTimeout(0). Kept exported for its contract test.
  */
 export const DEGRADED_DEFERRAL_MS = 150;
 
 /** Schedule `trigger` on the bounded degraded deferral (see DEGRADED_DEFERRAL_MS). */
 export function scheduleDegradedCompact(trigger: () => void): void {
-  setTimeout(trigger, DEGRADED_DEFERRAL_MS);
+  const timer = setTimeout(trigger, DEGRADED_DEFERRAL_MS);
+  (timer as { unref?: () => void } | null)?.unref?.();
 }
 
 /**
- * Arm a one-shot compaction for the settle drain (or the 0.90W backstop).
- * Returns "pending-exists" when an LLM-class compaction is already armed: the
- * caller must NOT have written its own range/anchor state in that case (the
- * drain fires the first-armed trigger with the FIRST declaration's state).
- * If batch-settle bookkeeping is unavailable (extension state failed), falls
- * back to a bounded DEGRADED_DEFERRAL_MS deferral so a sibling still executing
- * at schedule time has a chance to land its result before the aborting compact
- * fires — never a raw setTimeout(0) (the mid-batch abort race this scheduler
- * removes).
+ * Arm a one-shot compaction for the `agent_settled` idle drain ONLY. Arming
+ * never fires synchronously, even when called from `turn_end` or a heartbeat.
  */
 export function scheduleCompactionAtBatchSettle(
   pi: ExtensionAPI,
@@ -282,23 +412,18 @@ export function scheduleCompactionAtBatchSettle(
     kind: "compact",
   },
 ): "queued" | "pending-exists" {
+  void pi;
   const trigger = () => {
     try {
-      // Signal to session_compact handler that this is agent-initiated
-      // compaction (via context_compress tool), so it should auto-resume.
-      // If user typed /compress, this flag is NOT set.
       getState(ctx).autoResumeAfterCompaction = true;
     } catch {
       // Non-fatal - enforcement state unavailable
     }
-    ctx.compact(options);
+    return (ctx as any).compact(options);
   };
   try {
     const st = getBatchSettleState(ctx);
-    // LLM-class dedup at arm: a second LLM-class arm while one is pending is
-    // refused here so its range/anchor state never clobbers the first's (the
-    // drain fires the first-armed trigger). Slides always queue — the drain
-    // coalesces them to the earliest cut.
+    if (st.closed) return "pending-exists";
     if (isLlmClass(meta.kind) && st.pending.some((p) => isLlmClass(p.kind))) {
       log.info(
         `[context-compress] ${meta.kind} arm refused: an LLM-class compaction is ` +
@@ -314,22 +439,17 @@ export function scheduleCompactionAtBatchSettle(
           ` (cap ${PENDING_COMPACT_QUEUE_MAX}); the first-armed entry still fires.`,
       );
     }
-    // Arming never fires. Every arm site runs while the run is live - inside
-    // the tool call that asked for it, or inside the heartbeat's turn_end
-    // dispatch - and no arm site can see the steering queue that decides
-    // whether another request follows. The entry waits for the settle drain or
-    // the 0.90W backstop.
     return "queued";
   } catch {
-    // Degraded path: batch-settle bookkeeping is unavailable (extension state
-    // failed), so we cannot track in-flight tool executions. Do NOT fall back
-    // to a raw setTimeout(0) — that is the exact mid-batch abort race this
-    // scheduler exists to remove (a still-running parallel sibling's result
-    // would be discarded). Use the bounded DEGRADED_DEFERRAL_MS deferral
-    // instead so a sibling still executing at schedule time has a chance to
-    // land its result before the aborting compact fires; the compact is still
-    // best-effort here, but the race window is materially narrowed.
-    scheduleDegradedCompact(trigger);
+    scheduleDegradedCompact(() => {
+      try {
+        if (isCompactionContextIdle(ctx) && !isCompactionActive(ctx)) {
+          trigger();
+        }
+      } catch {
+        // Tool already disconnected - non-fatal
+      }
+    });
     return "queued";
   }
 }

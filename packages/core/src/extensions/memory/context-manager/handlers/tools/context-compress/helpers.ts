@@ -3,10 +3,7 @@
  * and small optional-selector readers.
  */
 
-import { appendFileSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
 import { analyzeSession } from "../../../analysis.js";
-import { metricsDir } from "../../../../../../lib/config/braid-paths.js";
 import { estimateMessagesTokens } from "../../../../../../lib/detection/context-usage.js";
 
 // Helpers
@@ -51,8 +48,8 @@ export function captureUsage(
  * `systemMessage` is not in model context); any other entry type falls back to
  * its JSON length / 4. Unserializable entries estimate as 0.
  *
- * Shared by the auto-arm keep-budget walk and the slide reply's expected-after
- * estimate so both count the same tokens the same way.
+ * Used by deterministic cut tail sizing and the slide reply's expected-after
+ * estimate so both count tokens the same way.
  */
 export function estimateEntryTokens(entry: unknown): number {
   if (!entry || typeof entry !== "object") return 0;
@@ -85,35 +82,6 @@ export function estimateKeptTokens(entries: readonly unknown[]): number {
     tokens += estimateEntryTokens(entry);
   }
   return tokens;
-}
-
-/**
- * One line per backstop fire.
- *
- * The backstop fired silently, so "how often does it fire in real sessions" was
- * not answerable from any log: the site only called the drain. A JSON line makes
- * the question countable (wc -l on the file, or any reader over it), and the
- * write is wrapped because a counter that can break a turn is worse than an
- * uncounted fire.
- */
-export function recordBackstopFire(usage: { tokens: number; contextWindow: number }): void {
-  try {
-    const dir = metricsDir();
-    mkdirSync(dir, { recursive: true });
-    appendFileSync(
-      join(dir, "context-backstop.jsonl"),
-      `${JSON.stringify({
-        at: new Date().toISOString(),
-        event: "backstop-fire",
-        tokens: usage.tokens,
-        contextWindow: usage.contextWindow,
-        ratio: Number((usage.tokens / usage.contextWindow).toFixed(4)),
-        session: process.env.PI_SESSION_ID ?? null,
-      })}\n`,
-    );
-  } catch {
-    // Uncounted is better than a torn turn.
-  }
 }
 
 // Blank optional selectors.

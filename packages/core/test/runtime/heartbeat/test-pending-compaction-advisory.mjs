@@ -166,7 +166,7 @@ await test("pending compaction is delivered in the heartbeat summary until it la
   await pi._emit({ type: "before_agent_start", prompt: "probe" }, ctx);
 
   const delivered = pi.sent.join("\n---\n");
-  assert.match(delivered, /slide armed/, "the summary must name the armed compaction");
+  assert.match(delivered, /compact armed/, "the summary must name the armed compaction");
   assert.match(
     delivered,
     /when the run settles/,

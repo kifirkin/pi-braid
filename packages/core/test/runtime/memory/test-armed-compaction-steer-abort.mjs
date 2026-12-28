@@ -19,18 +19,17 @@
  *   3. the drain's macrotask lands while that request is in flight.
  *
  * Pre-fix the armed compaction drains at step 3 and aborts the request. After
- * the fix the queue waits for `agent_settled`, which pi-core emits only after
- * the run is inactive, so the request completes and the compaction lands with
- * nothing in flight. The 0.90W hard backstop is the ONE deliberate exception:
- * above it a runaway run is cut even mid-request, because an overflow is worse
- * than the lost turn.
+ * the fix the queue drains ONLY at `agent_settled` when `ctx.isIdle()` is true,
+ * which pi-core emits only after the run is inactive. Even at or above 0.90W of
+ * the window `turn_end` NEVER drains the queue: immediate pressure protection
+ * is pi-core's non-aborting native threshold compaction, not a mid-turn abort.
  *
  * Run: node test/runtime/memory/test-armed-compaction-steer-abort.mjs
  * (built first: npm run build)
  */
 
 import { strict as assert } from "node:assert";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -150,6 +149,7 @@ function makeRun(ctx) {
     requestState: "idle",
     aborts: 0,
   };
+  ctx.isIdle = () => run.requestState !== "in-flight";
   ctx.compact = (options) => {
     ctx.compactCalls.push(options);
     if (run.requestState === "in-flight") {
@@ -229,15 +229,16 @@ await test("an armed compaction does not abort the request a boundary steer disp
   );
 
   // The run ends and the settle drain lands the queue with nothing to abort.
+  run.requestState = "idle";
   await pi._emit({ type: "agent_settled" }, ctx);
   await sleep(30);
   assert.equal(ctx.compactCalls.length, 1, "agent_settled lands the armed compaction exactly once");
   assert.equal(run.aborts, 0, "the settle drain aborts nothing");
 });
 
-// ── 2. The deliberate exception: the 0.90W hard backstop ────────────────────
+// ── 2. No backstop drain at 0.90W either: settle-only landing ───────────────
 
-await test("the 0.90W backstop still cuts a live run (the single deliberate exception)", async () => {
+await test("turn_end at the 0.90W level never drains or aborts; agent_settled lands idle", async () => {
   const pi = makeFakePi();
   registerContextCompress(pi);
   const tool = pi.tools.get("context_compress");
@@ -249,7 +250,7 @@ await test("the 0.90W backstop still cuts a live run (the single deliberate exce
   assert.equal(
     planted,
     184_000,
-    "planted usage: 23 entries x 8,000 = 184,000 tokens = 92% of the 200k window, above the 180,000 backstop",
+    "planted usage: 23 entries x 8,000 = 184,000 tokens = 92% of the 200k window, above the old 180,000 backstop",
   );
 
   await runInBatch(pi, tool, ctx, "cc", { action: "slide", keep: 4 });
@@ -258,26 +259,24 @@ await test("the 0.90W backstop still cuts a live run (the single deliberate exce
 
   assert.equal(
     ctx.compactCalls.length,
-    1,
-    "at 184,000 of a 200,000 window the runaway run is cut at the boundary (backstop)",
+    0,
+    "turn_end at 92% of the window must NOT drain the armed compaction",
   );
   assert.equal(
     run.requestState,
-    "aborted",
-    "the backstop is a deliberate mid-run abort: overflow is the worse failure",
+    "done",
+    "the request the steer dispatched completes; nothing aborts it",
   );
+  assert.equal(run.aborts, 0, "zero mid-run aborts at >=0.90W turn_end");
 
-  // The fire must leave a countable trace. Before this counter existed the
-  // backstop fired silently and "how often does it fire" was unanswerable.
   const metricsPath = join(process.env.PI_CODING_AGENT_DIR, "braid", "metrics", "context-backstop.jsonl");
-  assert.equal(existsSync(metricsPath), true, "a backstop fire writes a metrics line");
-  const lines = readFileSync(metricsPath, "utf8").trim().split("\n").filter(Boolean);
-  assert.equal(lines.length, 1, "one fire, one line");
-  const recorded = JSON.parse(lines[0]);
-  assert.equal(recorded.event, "backstop-fire");
-  assert.equal(recorded.tokens, 184_000);
-  assert.equal(recorded.contextWindow, 200_000);
-  assert.equal(recorded.ratio, 0.92, "the ratio is derivable from the line, not a separate claim");
+  assert.equal(existsSync(metricsPath), false, "no backstop fire metrics line is written");
+
+  run.requestState = "idle";
+  await pi._emit({ type: "agent_settled" }, ctx);
+  await sleep(30);
+  assert.equal(ctx.compactCalls.length, 1, "agent_settled lands the armed compaction once when idle");
+  assert.equal(run.aborts, 0, "the settle drain aborts nothing");
 });
 
 // ── 3. The settled drain: a run that reaches no boundary at all ─────────────

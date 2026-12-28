@@ -1,6 +1,8 @@
 // Compaction Retry Triggers
-// Schedules the ladder retries and the fail-safe dispatch, and resets the
-// ladders at the turn boundary.
+// Schedules the ladder retries and the fail-safe dispatch through the shared
+// safe compaction dispatcher: a retry timer NEVER calls ctx.compact() unless
+// the session is idle with no active tools and no compaction in flight. When
+// not idle the dispatch parks on the per-session pending queue for agent_settled.
 
 import type {
   CompactOptions,
@@ -19,8 +21,13 @@ import {
   getCompactionRetryDelay,
   getOverflowRetryDelay,
 } from "./shared.js";
+import { requestCompactionWhenIdle } from "./tools/context-compress/batch-settle.js";
 
-// Retry Trigger Functions
+function unrefTimer(timer: ReturnType<typeof setTimeout>): ReturnType<typeof setTimeout> {
+  (timer as { unref?: () => void } | null)?.unref?.();
+  return timer;
+}
+
 export function triggerCompactionRetry(
   _pi: ExtensionAPI,
   ctx: ExtensionContext,
@@ -30,35 +37,33 @@ export function triggerCompactionRetry(
   clearCompactionRetryInternal();
   const delayMs = getCompactionRetryDelay(attempt);
 
-  compactionRetryState.retryTimeout = setTimeout(() => {
-    compactionRetryState.retryTimeout = null;
-    const cmState = getCmState(ctx);
-    if (cmState.compactionRetryActive && isCompactionActive(ctx)) {
-      // A real cycle is in flight and will report its own outcome; this retry
-      // is a genuine duplicate.
-      log.info("[Compaction] Retry skipped - already active");
-      resetCompactionRetry();
-      return;
-    }
-    if (cmState.compactionRetryActive) {
-      // The guard outlived the cycle it guarded: a cancelled cycle can end
-      // without ever firing session_compact, so the flag it set is never
-      // cleared (a summary-cap cancel is the observed case, and every later
-      // retry then logged "Retry skipped - already active"). A stale guard
-      // must never be the
-      // terminal state of the summary-cap class: clear it and dispatch, so
-      // the armed bounded recovery gets its cycle instead of starving.
-      log.warn(
-        "[Compaction] Retry guard was stale (no compaction in flight) - clearing it and dispatching",
-      );
-    }
-    cmState.compactionRetryActive = true;
-    // Mark the dispatch in flight before the call, and release it at the
-    // cycle's outcome: see RetryState.inFlight for why the turn_end this
-    // dispatch itself causes must not settle the ladder.
-    compactionRetryState.inFlight = true;
-    ctx.compact();
-  }, delayMs);
+  compactionRetryState.retryTimeout = unrefTimer(
+    setTimeout(() => {
+      compactionRetryState.retryTimeout = null;
+      requestCompactionWhenIdle(ctx, {
+        kind: "compact",
+        dedupKey: "compaction-retry",
+        trigger: () => {
+          const cmState = getCmState(ctx);
+          if (cmState.compactionRetryActive && isCompactionActive(ctx)) {
+            log.info("[Compaction] Retry skipped - already active");
+            resetCompactionRetry();
+            return;
+          }
+          if (cmState.compactionRetryActive) {
+            // Stale guard from a cancelled cycle with no compaction in flight:
+            // clear it so the armed recovery cycle gets its dispatch.
+            log.warn(
+              "[Compaction] Retry guard was stale (no compaction in flight) - clearing it and dispatching",
+            );
+          }
+          cmState.compactionRetryActive = true;
+          compactionRetryState.inFlight = true;
+          return ctx.compact();
+        },
+      });
+    }, delayMs),
+  );
 }
 
 export function triggerOverflowRetry(
@@ -71,51 +76,57 @@ export function triggerOverflowRetry(
   clearOverflowRetryInternal();
   const delayMs = getOverflowRetryDelay(attempt);
 
-  overflowRetryState.retryTimeout = setTimeout(() => {
-    overflowRetryState.retryTimeout = null;
-    const cmState = getCmState(ctx);
-    if (cmState.overflowRetryActive) {
-      log.info("[Overflow] Retry skipped - already active");
-      resetOverflowRetry();
-      return;
-    }
-    cmState.overflowRetryActive = true;
-    overflowRetryState.inFlight = true;
-    const options: CompactOptions = {};
-    if (reducedKeep != null) {
-      options.customInstructions = `Keep the most recent ${reducedKeep} messages.`;
-    }
-    ctx.compact(options);
-  }, delayMs);
+  overflowRetryState.retryTimeout = unrefTimer(
+    setTimeout(() => {
+      overflowRetryState.retryTimeout = null;
+      const options: CompactOptions = {};
+      if (reducedKeep != null) {
+        options.customInstructions = `Keep the most recent ${reducedKeep} messages.`;
+      }
+      requestCompactionWhenIdle(ctx, {
+        kind: "compact",
+        dedupKey: "overflow-retry",
+        trigger: () => {
+          const cmState = getCmState(ctx);
+          if (cmState.overflowRetryActive && isCompactionActive(ctx)) {
+            log.info("[Overflow] Retry skipped - already active");
+            resetOverflowRetry();
+            return;
+          }
+          cmState.overflowRetryActive = true;
+          overflowRetryState.inFlight = true;
+          return ctx.compact(options);
+        },
+      });
+    }, delayMs),
+  );
 }
 
 /**
- * Dispatch the cycle that consumes an armed fail-safe cut. Deferred to a
- * macrotask so the handler that armed it returns first: pi-core's manual
- * compact() aborts the in-flight turn, and calling it synchronously from a
- * failure handler would abort the very turn that is reporting the failure.
- *
- * The deferral is also what makes the dispatch safe to schedule blindly: by
- * the time this runs, the failure routing below the arming site has finished,
- * so a retry it armed (a summary-cap recovery, a transient backoff) is visible
- * here and owns this session's next cycle - that cycle consumes the armed cut
- * instead. One no-progress sequence therefore dispatches exactly one cycle.
+ * Dispatch the cycle that consumes an armed fail-safe cut. Routed through the
+ * shared safe dispatcher (idle check + one pending queue + one latch), never
+ * a raw setTimeout(0) into a live turn. If a bounded retry already owns the
+ * next cycle, the fail-safe stands down and that cycle lands the armed cut.
  */
 export function triggerFailsafeCompaction(ctx: ExtensionContext): void {
-  setTimeout(() => {
-    try {
-      const cmState = getCmState(ctx);
-      if (compactionRetryState.retryTimeout !== null || cmState.compactionRetryActive) {
-        log.info(
-          "[Compaction] Fail-safe dispatch deferred - an armed retry cycle owns the next compaction",
-        );
-        return;
-      }
-      ctx.compact();
-    } catch (e) {
-      log.error("[Compaction] Fail-safe dispatch failed - the armed cut stays armed:", e);
-    }
-  }, 0);
+  try {
+    requestCompactionWhenIdle(ctx, {
+      kind: "compact",
+      dedupKey: "compaction-failsafe",
+      trigger: () => {
+        const cmState = getCmState(ctx);
+        if (compactionRetryState.retryTimeout !== null || cmState.compactionRetryActive) {
+          log.info(
+            "[Compaction] Fail-safe dispatch deferred - an armed retry cycle owns the next compaction",
+          );
+          return;
+        }
+        return ctx.compact();
+      },
+    });
+  } catch (e) {
+    log.error("[Compaction] Fail-safe dispatch failed - the armed cut stays armed:", e);
+  }
 }
 
 function clearCompactionRetryInternal(): void {

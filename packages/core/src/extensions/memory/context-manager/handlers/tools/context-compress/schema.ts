@@ -13,8 +13,8 @@ export const contextCompressSchema = Type.Object({
       "compact = remove obsolete/duplicate entries: LLM summarization, expensive (like context_compact). " +
       "archive = compress a range of messages into a topic summary: LLM summarization of a range, expensive; needs startTag/endTag or range (like context_archive). " +
       "deep_clean = tag current position, archive everything before the tag, then compact: tag + archive + compact, all-in-one. " +
-      "slide = deterministic window cut: drops the oldest entries, keeps the recent N intact, no LLM, instant. " +
-      "When old mass is obsolete, reach for slide first; archive or compact are the preserving options when the range needs a written summary.",
+      "slide = deterministic window cut that drops entries WITHOUT an LLM summary: removes the oldest entries, keeps the recent N verbatim, no LLM, instant. " +
+      "Prefer archive or compact when the dropped range needs a written summary; choose slide only for a deliberate raw cut.",
   }),
   // compact params (also used by slide)
   keep: Type.Optional(

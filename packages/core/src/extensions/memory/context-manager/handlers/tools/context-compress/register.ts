@@ -9,17 +9,25 @@ import {
   TOOL_EXECUTION_END,
   AGENT_SETTLED,
   TURN_END,
+  SESSION_COMPACT,
+  SESSION_COMPACT_FAILED,
+  SESSION_SHUTDOWN,
 } from "../../../../../../lib/core/event-names.js";
-import { isCompactionActive } from "../../shared.js";
-import { tokenArms } from "../../../../../../lib/detection/context-usage.js";
-import { captureUsage, recordBackstopFire } from "./helpers.js";
 import {
+  closeCompactionScheduler,
+  clearPendingCompactions,
   firePendingCompactionsIfSettled,
   getBatchSettleState,
+  releaseCompactionSchedulerLatch,
   releaseSettledToolCallIds,
   toolCallIdOf,
   UNIDENTIFIED_TOOL_CALL,
 } from "./batch-settle.js";
+import {
+  noteCompactionFailedForAutoArm,
+  noteCompactionLandedForAutoArm,
+  resetAutoArmGateForBranchJump,
+} from "./auto-arm.js";
 import { contextCompressSchema } from "./schema.js";
 import { runCompactAction } from "./compact-action.js";
 import { runArchiveAction } from "./archive-action.js";
@@ -27,81 +35,72 @@ import { runDeepCleanAction } from "./deep-clean-action.js";
 import { runSlideAction } from "./slide-action.js";
 
 export function registerContextCompress(pi: ExtensionAPI): void {
-  // Batch-settle scheduling: track the ACTIVE tool calls of every running
-  // batch by call id and fire the deferred compaction when the run settles
-  // (plus the 0.90W backstop at a turn boundary). Never mid-batch (would drop
-  // a parallel sibling's result) and never at tool_execution_end (the run is
-  // still live there — an aborting compact would surface a spurious "This
-  // operation was aborted" error and tear the finishing turn).
   onEvent(pi, TOOL_EXECUTION_START, (event: any, ctx: any) => {
     try {
       const st = getBatchSettleState(ctx);
       st.activeToolCallIds.add(toolCallIdOf(event) ?? UNIDENTIFIED_TOOL_CALL);
     } catch {
-      // Settle tracking is unavailable — the pending compact then fires only
-      // via AGENT_SETTLED below, which is the conservative path.
+      // Settle tracking is unavailable - agent_settled is the conservative drain.
     }
   });
   onEvent(pi, TOOL_EXECUTION_END, (event: any, ctx: any) => {
     try {
       const id = toolCallIdOf(event);
       // Only this call's id is released: a sibling's id survives its own end
-      // event, so the batch stays active until that sibling releases too.
+      // event. Never fire here - the run is still streaming its next response.
       if (id) getBatchSettleState(ctx).activeToolCallIds.delete(id);
-      // NOTE: do NOT fire here. The run is still active (the agent is
-      // processing this tool's result and streaming its next response); an
-      // aborting compact now would surface a spurious "This operation was
-      // aborted" error and tear the finishing turn. The settle drain owns the
-      // fire.
     } catch {
-      // Settle tracking unavailable — see TOOL_EXECUTION_START above; the
-      // AGENT_SETTLED handler remains the conservative trigger.
+      // Settle tracking unavailable - see TOOL_EXECUTION_START above.
     }
   });
   onEvent(pi, TURN_END, (event: any, ctx: any) => {
-    // The 0.90W hard backstop, the ONLY drain that fires while the run may
-    // still dispatch. Below it the queue waits for `agent_settled`: the loop
-    // polls its steering queue after this dispatch and a single queued steer
-    // starts another request, which the deferred ctx.compact() would abort.
-    // Above it the overflow is the worse failure: a run kept alive by
-    // continuous steers never settles, and without this cut the queue stays
-    // armed until the context is gone.
-    //
-    // The persisted results carry the toolCallIds of the calls they answer,
-    // which releases a call whose tool_execution_end never arrived; an active
-    // id with NO result in this event is kept (it may still be executing, and
-    // a count could not tell which sibling completed). The active set is never
-    // blanket-reset here; agent_settled owns that release.
+    // Bookkeeping ONLY: release ids that persisted toolResults account for.
+    // `turn_end` is NEVER a compaction drain: the loop polls its steering queue
+    // after this event and any queued steer dispatches a request that a manual
+    // ctx.compact() would abort. Immediate pressure protection belongs to
+    // pi-core's non-aborting native threshold compaction, not this queue.
     try {
       const st = getBatchSettleState(ctx);
       releaseSettledToolCallIds(st, event?.toolResults);
-      if (st.pending.length === 0 || st.activeToolCallIds.size > 0) return;
-      if (isCompactionActive(ctx)) return;
-      const usage = captureUsage(ctx);
-      if (!usage || usage.tokens < tokenArms(usage.contextWindow).backstop) return;
-      recordBackstopFire(usage);
-      firePendingCompactionsIfSettled(ctx, st);
     } catch {
-      // A failed backstop check must not tear the turn_end event pipeline;
-      // the queue stays armed for the settle drain.
+      // A failed bookkeeping pass must not tear the turn_end pipeline.
     }
   });
   onEvent(pi, AGENT_SETTLED, (_event: any, ctx: any) => {
-    // The one unconditional drain: `agent_settled` is emitted after the run
-    // is no longer active, so ctx.compact()'s abort() is a clean no-op — no
-    // torn request, and the post-compaction resume wake lands when the
-    // session is idle/promptable. The whole pending queue drains here
-    // (coalesced), and the active set is cleared first so a parked compaction
-    // always fires even when a start never saw its end.
+    // The ONLY drain boundary: pi-core emits agent_settled after clearing
+    // _isAgentRunActive, and firePendingCompactionsIfSettled re-checks
+    // ctx.isIdle(), compaction-active, and active tool ids right before
+    // invoking ctx.compact().
     try {
       const st = getBatchSettleState(ctx);
       st.activeToolCallIds.clear();
       firePendingCompactionsIfSettled(ctx, st);
     } catch {
-      // A failed settle trigger must not tear down the AGENT_SETTLED event
-      // pipeline; the pending compactions retry on the next settle cycle.
+      // A failed settle trigger leaves the queue armed for the next settle.
     }
   });
+  onEvent(pi, SESSION_COMPACT, (_event: any, ctx: any) => {
+    // A compaction landed: release the in-flight latch and drop any leftover
+    // pre-compaction armed items so they cannot cut a second time right after
+    // this compaction lands. Record post-cut usage for the auto-arm gate.
+    releaseCompactionSchedulerLatch(ctx, true);
+    noteCompactionLandedForAutoArm(ctx);
+  });
+  onEvent(pi, SESSION_COMPACT_FAILED, (_event: any, ctx: any) => {
+    releaseCompactionSchedulerLatch(ctx, false);
+    noteCompactionFailedForAutoArm(ctx);
+  });
+  onEvent(pi, SESSION_SHUTDOWN, (_event: any, ctx: any) => {
+    closeCompactionScheduler(ctx);
+  });
+  const onTreeJump = (_event: any, ctx: any) => {
+    // Branch leaf jump: a cut or range id armed on the old branch can land on
+    // an unrelated branch later (or after /reload). Drop it before leaf moves.
+    clearPendingCompactions(ctx);
+    resetAutoArmGateForBranchJump(ctx);
+  };
+  onEvent(pi, "session_before_tree", onTreeJump);
+  onEvent(pi, "session_tree", onTreeJump);
 
   pi.registerTool({
     name: "context_compress",
@@ -113,7 +112,8 @@ export function registerContextCompress(pi: ExtensionAPI): void {
       "For long sessions, tag your position with context_navigate(action=tag) and archive deliberately with " +
       "context_compress(action=archive) BEFORE considering compaction — compaction is a bounded safety net " +
       "(substantive, skippable when input unchanged, verifiable, originals recoverable). " +
-      "Never in a parallel batch (it aborts the turn). Use explicit speaker labels in summaries.",
+      "Compaction is queued and runs after the run settles while idle (never mid-turn). " +
+      "action=slide drops entries without an LLM summary; action=compact summarizes via LLM. Use explicit speaker labels in summaries.",
     parameters: contextCompressSchema,
     execute: async (
       _toolCallId: string,

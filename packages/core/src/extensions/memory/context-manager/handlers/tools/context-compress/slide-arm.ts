@@ -55,8 +55,8 @@ export type SlideArmResult = SlideArmed | SlideArmRefusal;
 
 /**
  * Arm a deterministic slide compaction (no LLM call): cut the oldest entries
- * so the most recent `keepCount` stay live. Shared by the slide tool action
- * and the usage-driven auto-arm, so both produce the same cut shape: the
+ * so the most recent `keepCount` stay live. Used by explicit slide requests
+ * and produces this cut shape: the
  * boundary is snapped out of any tool batch, the slide state is persisted for
  * the SLIDE_MODE compaction branch, an audit entry is appended, and the
  * trigger is queued for the settle drain.
