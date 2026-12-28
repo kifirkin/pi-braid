@@ -53,6 +53,34 @@ record; the tag scheme above applies unchanged.
 
 ---
 
+## Core 0.56.3: parallel CI gates, faster suite imports and a fast developer loop (2026-12-29)
+
+`ci:check` now runs its static gates through `scripts/run-ci-gates.mjs` in a bounded parallel pool, builds core and telegram in parallel, and builds once: `PI_BUILD_DONE=1` lets the core runner skip the redundant rebuild when the chain already ran `build:clean`, while a bench still builds its own manifest. The duplicate close-gate invocation left the chain (both files still run inside the core suite and as `npm run test:close-gate`), providers and telegram suites run in parallel, and `check:ci-chain` reads the coordinator plan so every declared `check:*` script stays reached. `npm run test:fast` adds the developer inner loop: incremental core build, parallel workspace typechecks, static import graph from changed files and the fixed config sanity set.
+
+The settings reader resolves pi's agent directory locally (same `PI_CODING_AGENT_DIR` override, tilde and file URL rules) instead of importing the pi coding agent runtime at module load, and the core runtime suite pool is capped at the machine's own parallelism after a wider pool was measured to inflate fixture durations and time out timing-sensitive tests. Suite fixture startup drops from about 1.5s to about 0.5s and the 454-fixture suite runs in about 3m47s on this 4-core box instead of 5m6s. Full SOLO `npm run ci:check` measured 7m42s against 14m39s before.
+
+---
+
+## Contrib 0.16.2: Skydive-style floating action overlay and parallel contrib tests (2026-12-29)
+
+The controller gains an opt-in presentation overlay: `overlay.swift` renders a borderless click-through, non-activating native HUD from controller telemetry while `overlay.mjs` compiles it into a hash-keyed cache binary, shapes events, and ships `--demo` and `--self-test-coords`. The HUD draws an action card with goal caption, model or `VLM assist` badge and status dot, smoothed cursor trails, click ripples with label chips, drag paths, and a keystroke keycap or typed-text preview HUD. Typed text renders as masked dots for password-like labels and secure text fields when `privacyMask` is on. The loop emits display-only `active`, `action`, `verify` and `idle` events synchronously and never fails control when the overlay is unavailable; the planner prompt carries an `overlay_active` note and the done verifier ignores HUD pixels. `overlay` joins the validated config with `enabled: false`, `run --live --overlay` enables it for one run, and `overlay --demo` previews it without a goal.
+
+The contrib test chain now runs through `packages/contrib/scripts/run-tests.mjs`, which keeps the same flag groups and explicit file lists, enumerates controller tests explicitly, refuses when a test file is missing from the plan, and runs independent tasks in a bounded pool while serialising the wall-clock-sensitive voice fixtures. The controller package gains `packages/contrib/controller/test/overlay.test.mjs` covering formatting, coordinate conversion, privacy masking, config validation, binary caching, pipe lifecycle and loop event emission.
+
+---
+
+## Providers 1.1.9: parallel provider test runner (2026-12-29)
+
+The provider suite runs through `packages/providers/test/run-tests.mjs`, which pools every `*.test.mjs` file with a per-file temporary directory and process-group cleanup. The same tests and assertions run; only the process scheduling changed.
+
+---
+
+## Telegram 0.3.8: parallel telegram test runner and dist manifest (2026-12-29)
+
+The telegram suite runs through `packages/telegram/test/run-tests.mjs` in a bounded pool, skips its own dist rebuild when the chain already built this tree (`PI_BUILD_DONE=1`), and keeps its tsbuildinfo outside `dist` so the published `files` list ships `dist/` and every declared extension entry.
+
+---
+
 ## Core 0.56.2: Windows-safe global npm root, pi lookup and branch deletion (2026-12-28)
 
 Fixes GitHub issue #1 (reported by sayoub): on Windows `execSync` runs through `cmd.exe`, where POSIX redirection and the `true` command do not exist. Global npm root lookup now runs `npm root -g` with stderr ignored through stdio options so it returns the global root and prints nothing on failure; running `pi` lookup uses `where pi` on Windows and `which pi` on POSIX with stderr ignored and splits `PATH` with `path.delimiter` so Windows drive letters survive (also recognizing `pi.exe` and `pi.cmd` and checking `.bin` paths with either separator); worker branch deletion uses shell-free `execFileSync` argv for `git branch -D`, so branches are actually deleted on Windows while nonexistent branches still fail without throwing. Covered by new unit, temporary-repo and source-guard tests.
