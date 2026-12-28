@@ -44,7 +44,9 @@
  *     file's own output the run prints under it
  *
  * Pool width:
- *   - default is DEFAULT_JOBS, capped by the machine's own parallelism
+ *   - default is DEFAULT_JOBS, a bounded multiple of the machine's own
+ *     parallelism (most fixtures wait on child processes more than they compete
+ *     for a core)
  *   - `--jobs <n>` or PI_TEST_JOBS overrides it; `--jobs 1` forces the serial
  *     order, which is what a bisect against the loop's behaviour needs
  *
@@ -67,8 +69,10 @@
  *     or whose age is past the ceiling is reclaimed with a line saying which
  *   - the lock covers the build too: `--build` runs `npm run build` after the
  *     lock is taken, because the workspace's own `npm test` builds before it
- *     tests and the build's `rm -rf dist` would otherwise delete a live suite's
- *     dist out from under it
+ *     tests and a clean build would otherwise delete a live suite's dist out
+ *     from under it. PI_BUILD_DONE=1 (set by the full chain after its own
+ *     clean build) skips the redundant rebuild; a bench run always builds its
+ *     own manifest
  *   - the same run spawned by one of this run's own fixtures is inside the
  *     suite rather than beside it: it inherits the holder's token and does not
  *     contend. PI_TEST_ROOT is a bench, not the suite, and takes no lock
@@ -118,11 +122,12 @@ const DEFAULT_TIMEOUT_MS = 60_000;
  * processes (node drivers, git, sqlite) and then waits, so overlapping the
  * waits is most of the available win. Past a handful of files in flight the
  * suite's own work - the box's cores, its disk, and the locks a fixture holds
- * across processes - is the limit, so the cap stays at eight and the machine
- * gets the last word: a two-core container runs two at a time instead of
- * thrashing eight against two cores and timing files out on the way.
+ * across processes - is the limit, so the pool is bounded at one and a half
+ * times the machine's own parallelism, capped at sixteen, and a two-core
+ * container runs three at a time instead of thrashing a fixed width against
+ * two cores and timing files out on the way.
  */
-const DEFAULT_JOBS = Math.max(1, Math.min(8, availableParallelism()));
+const DEFAULT_JOBS = Math.max(1, Math.min(16, Math.ceil(availableParallelism() * 1.5)));
 
 /**
  * How much of a failing file's own output the run prints under its line.
@@ -750,7 +755,21 @@ for (const [signal, code] of [
  * file's group: a signal that killed the runner mid-build must not leave tsc
  * writing into `dist` with nobody waiting for it.
  */
+function chainBuiltThisPackage() {
+  if (process.env.PI_BUILD_DONE !== "1") return false;
+  try {
+    const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    return manifest.scripts?.test === "node scripts/run-tests.mjs --build";
+  } catch {
+    return false;
+  }
+}
+
 async function buildBeforeSuite() {
+  if (chainBuiltThisPackage()) {
+    console.log("  Build: skipped - PI_BUILD_DONE=1 says the chain built this tree");
+    return 0;
+  }
   const child = spawn("npm", ["run", "build"], { cwd: root, stdio: "inherit", detached: true });
   if (typeof child.pid === "number") liveGroups.add(child.pid);
   const status = await new Promise((settle) => {

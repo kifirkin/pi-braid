@@ -7,7 +7,7 @@
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export function registerParitySessionCases(ctx) {
+export async function registerParitySessionCases(ctx) {
   const { check, run, makeSession, block, failLines, copyGate, root, settled, CHECK_RESULT } = ctx;
   let r;
 
@@ -29,7 +29,7 @@ export function registerParitySessionCases(ctx) {
     makeSession(name, block({ source_revision: settled, claims, gate_evidence: rows, ...extra }));
   const passingClaim = { claim: "the fixture leg passes", verified_by: `node ${citedFile}` };
 
-  r = run(paritySession("parity-matched.jsonl", [passingClaim], [{ cmd: `node ${citedFile}`, exit: 0 }]));
+  r = await run(paritySession("parity-matched.jsonl", [passingClaim], [{ cmd: `node ${citedFile}`, exit: 0 }]));
   check(
     "(o1) a claim citing a test file, with the row that records that run, passes",
     r.code === 0 &&
@@ -39,7 +39,7 @@ export function registerParitySessionCases(ctx) {
     `exit=${r.code} counter=${parityCounter(r.stdout) ?? "absent"}`,
   );
 
-  r = run(paritySession("parity-unmatched.jsonl", [passingClaim], [{ cmd: "true", exit: 0 }]));
+  r = await run(paritySession("parity-unmatched.jsonl", [passingClaim], [{ cmd: "true", exit: 0 }]));
   check(
     "(o2) the same claim with no row naming the file is refused, naming the claim, the file and the rows searched",
     r.code === 1 &&
@@ -52,7 +52,7 @@ export function registerParitySessionCases(ctx) {
   );
 
   const redRow = [{ cmd: `node ${citedFile}`, exit: 5 }];
-  r = run(paritySession("parity-exit-completed.jsonl", [passingClaim], redRow));
+  r = await run(paritySession("parity-exit-completed.jsonl", [passingClaim], redRow));
   check(
     "(o3) a matching row that exits non-zero under completed is refused, naming the exit code",
     r.code === 1 &&
@@ -63,7 +63,7 @@ export function registerParitySessionCases(ctx) {
     `exit=${r.code} line=${parityFail(r.stdout)[0]?.slice(0, 90) ?? "absent"}`,
   );
 
-  r = run(paritySession("parity-exit-partial.jsonl", [passingClaim], redRow, { status: "partial" }));
+  r = await run(paritySession("parity-exit-partial.jsonl", [passingClaim], redRow, { status: "partial" }));
   check(
     "(o3) the same row under status=partial passes, and the lifted exit is stated",
     r.code === 0 &&
@@ -85,7 +85,7 @@ export function registerParitySessionCases(ctx) {
     ["a relative claim matches an absolute row", relativeCited, absoluteCited],
     ["an absolute claim matches a relative row", absoluteCited, relativeCited],
   ]) {
-    const rr = run(
+    const rr = await run(
       paritySession(
         `parity-normalise-${name.includes("relative claim") ? "rel" : "abs"}.jsonl`,
         [{ claim: "the fixture leg passes", verified_by: `node ${claimSpelling}` }],
@@ -111,7 +111,7 @@ export function registerParitySessionCases(ctx) {
     ["a read of the file", `read ${citedFile}: the file states the invariant`],
     ["a quoted output naming no file", 'the quoted output: all green, no failures'],
   ]) {
-    const rr = run(
+    const rr = await run(
       paritySession(`parity-exempt-${name.replace(/\W+/g, "-")}.jsonl`, [{ claim: "the fixture leg passes", verified_by: verifiedBy }], [
         { cmd: "true", exit: 0 },
       ]),
@@ -123,7 +123,7 @@ export function registerParitySessionCases(ctx) {
     );
   }
 
-  r = run(
+  r = await run(
     paritySession("parity-unverified.jsonl", [{ ...passingClaim, verdict: "unverified" }], [{ cmd: "true", exit: 0 }]),
   );
   check(
@@ -132,7 +132,7 @@ export function registerParitySessionCases(ctx) {
     `exit=${r.code} counter=${parityCounter(r.stdout) ?? "absent"}`,
   );
 
-  r = run(paritySession("parity-artifact.jsonl", [passingClaim], [{ cmd: "true", exit: 0 }], { artifacts: [citedFile] }));
+  r = await run(paritySession("parity-artifact.jsonl", [passingClaim], [{ cmd: "true", exit: 0 }], { artifacts: [citedFile] }));
   check(
     "(o5) a cited file the block also lists in artifacts is still obliged (an artifact is a product)",
     r.code === 1 && parityFail(r.stdout).length === 1 && parityFail(r.stdout)[0].includes(citedFile),
@@ -140,14 +140,14 @@ export function registerParitySessionCases(ctx) {
   );
 
   const commandClaim = { claim: "the dossier set was read", verified_by: "the dossier set", command: `node ${citedFile} --all` };
-  r = run(paritySession("parity-command.jsonl", [commandClaim], [{ cmd: "true", exit: 0 }]));
+  r = await run(paritySession("parity-command.jsonl", [commandClaim], [{ cmd: "true", exit: 0 }]));
   check(
     "(o6) a command field naming the file is obliged too",
     r.code === 1 && parityFail(r.stdout).length === 1 && parityFail(r.stdout)[0].includes(citedFile),
     `exit=${r.code} line=${parityFail(r.stdout)[0]?.slice(0, 80) ?? "absent"}`,
   );
 
-  r = run(
+  r = await run(
     paritySession("parity-command-row.jsonl", [commandClaim], [{ cmd: `node ${citedFile} --all`, exit_code: 0 }]),
   );
   check(
@@ -186,7 +186,7 @@ export function registerParitySessionCases(ctx) {
       ],
     });
 
-    r = run(makeSession("p-absent-sampler.jsonl", unrun));
+    r = await run(makeSession("p-absent-sampler.jsonl", unrun));
     check(
       "(p1) a sampleable row with no sampler beside the script warns, naming the absent file",
       r.code === 0 && samplerWarn(r.stdout) !== undefined && samplerWarn(r.stdout).includes(samplerPath),
@@ -199,7 +199,7 @@ export function registerParitySessionCases(ctx) {
     copyGate(withSampler);
     writeFileSync(join(withSampler, "gate-sampler.mjs"), "// a re-runner these cases never call\n");
 
-    const rr = run(makeSession("p-with-sampler.jsonl", unrun), [], { checkResult: copied });
+    const rr = await run(makeSession("p-with-sampler.jsonl", unrun), [], { checkResult: copied });
     check(
       "(p2) a sampler beside the script silences the warning, and the row still passes the shape gate",
       rr.code === 0 && samplerWarn(rr.stdout) === undefined && /PASS\s+gate-evidence/.test(rr.stdout),
@@ -210,7 +210,7 @@ export function registerParitySessionCases(ctx) {
     // warning has nothing to qualify: the shape gate is the line that speaks, and
     // the two must not both report one defect.
     const proseRows = block({ source_revision: settled, gate_evidence: ["check ran, all green"] });
-    const r3 = run(makeSession("p-prose-rows.jsonl", proseRows));
+    const r3 = await run(makeSession("p-prose-rows.jsonl", proseRows));
     check(
       "(p3) a block whose rows are not sampleable makes no sampling claim, so only the shape gate reports it",
       r3.code === 1 && samplerWarn(r3.stdout) === undefined && /FAIL\s+gate-evidence-shape/.test(r3.stdout),
@@ -228,7 +228,7 @@ export function registerParitySessionCases(ctx) {
   {
     const emptyPath = join(root, "q-empty.jsonl");
     writeFileSync(emptyPath, "");
-    const empty = run(emptyPath);
+    const empty = await run(emptyPath);
     check(
       "(q1) a session with no assistant message is refused, naming the session",
       empty.code === 1 &&
@@ -237,7 +237,7 @@ export function registerParitySessionCases(ctx) {
     );
 
     const stringPath = makeSession("q-string-block.jsonl", "a string is not a block");
-    const stringBlock = run(stringPath);
+    const stringBlock = await run(stringPath);
     check(
       "(q2) a session whose block is a fenced string is refused, naming the session",
       stringBlock.code === 2 &&
@@ -250,7 +250,7 @@ export function registerParitySessionCases(ctx) {
       toolOnlyPath,
       `${JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "tool_use", name: "read" }] } })}\n`,
     );
-    const toolOnly = run(toolOnlyPath);
+    const toolOnly = await run(toolOnlyPath);
     check(
       "(q3) a session with assistant entries and no text is refused as mid-flight, naming the session",
       toolOnly.code === 1 &&
@@ -258,7 +258,7 @@ export function registerParitySessionCases(ctx) {
       `exit=${toolOnly.code} stderr=${toolOnly.stderr.trim().slice(0, 110)}`,
     );
 
-    const wellFormed = run(makeSession("q-well-formed.jsonl", block({ source_revision: settled })));
+    const wellFormed = await run(makeSession("q-well-formed.jsonl", block({ source_revision: settled })));
     check(
       "(q4) a well-formed close is unchanged: it passes and refuses nothing",
       wellFormed.code === 0 && /RESULT: PASS/.test(wellFormed.stdout) && wellFormed.stderr.trim() === "",

@@ -57,7 +57,7 @@
 //
 // The orchestrator tree that used to hold this file keeps a forwarder to it, so a
 // brief naming that path still works. This copy is the one a reviewer reads and
-// the one the `check:close-gate` leg of `ci:check` runs.
+// the one the `test:close-gate` script and the core suite run.
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -73,55 +73,102 @@ const SPECS = ["research", "impl", "verify", "audit", "project"];
 const STATUSES = ["completed", "partial", "blocked", "error"];
 const REQUIRED = ["worker", "spec", "status", "output_file", "artifacts", "gate_evidence", "claims"];
 
-function fail(msg) { console.error(`FAIL: ${msg}`); process.exit(1); }
+class ExitSignal extends Error {
+  constructor(code) {
+    super(`exit ${code}`);
+    this.code = code;
+  }
+}
+
+function fail(msg) {
+  console.error(`FAIL: ${msg}`);
+  throw new ExitSignal(1);
+}
 
 // The registry and its pairing read are exported for the dry-run driver, which
-// must recompute the corpus numbers through this same code path; everything
-// below runs only when this file is the process entry point. Real paths are
-// compared so a symlinked invocation (`~/.pi/agent/...`) still counts as direct.
+// must recompute the corpus numbers through this same code path. The evaluator
+// is exported too: the gate's own harness drives dozens of fixture blocks, and
+// running them through this function is what keeps each case from paying a new
+// node process while every verdict still comes from the same code path.
 const invokedDirectly = (() => {
   const entry = process.argv[1];
   if (!entry) return false;
   try { return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
-if (invokedDirectly) {
+
+export async function runResultCheck(argv, { capture = false } = {}) {
+  const out = [];
+  const err = [];
+  const originalLog = console.log;
+  const originalError = console.error;
+  if (capture) {
+    console.log = (...args) => out.push(args.map(String).join(" "));
+    console.error = (...args) => err.push(args.map(String).join(" "));
+  }
+  let code;
+  try {
+    code = await evaluateResult(argv);
+  } catch (error) {
+    if (!(error instanceof ExitSignal)) throw error;
+    code = error.code;
+  } finally {
+    if (capture) {
+      console.log = originalLog;
+      console.error = originalError;
+    }
+  }
+  if (!capture) return { code };
+  return {
+    code,
+    stdout: out.length > 0 ? `${out.join("\n")}\n` : "",
+    stderr: err.length > 0 ? `${err.join("\n")}\n` : "",
+  };
+}
+
+async function evaluateResult(argv) {
 let INSTRUMENT_ENFORCED = false;
 // The tree flags are read before the session path because the question they
 // answer comes first: a worker needs the digest in order to write one into a
 // block, so --print-tree-digest takes no session. Without --tree the tree in
 // question is the one the gate was run in, which is where a close that ran with
 // the work usually is.
-const treeFlag = process.argv.indexOf("--tree", 2);
-const treeValue = treeFlag === -1 ? null : (process.argv[treeFlag + 1] ?? null);
+const treeFlag = argv.indexOf("--tree");
+const treeValue = treeFlag === -1 ? null : (argv[treeFlag + 1] ?? null);
 if (treeFlag !== -1 && (treeValue === null || treeValue.startsWith("--"))) {
   console.error("usage: --tree needs a path");
-  process.exit(64);
+  throw new ExitSignal(64);
 }
 const TREE_ROOT = resolve(treeValue ?? process.cwd());
-if (process.argv.includes("--print-tree-digest")) {
+if (argv.includes("--print-tree-digest")) {
   const read = await readTree(TREE_ROOT);
   if (read.error !== undefined) {
     console.error(`FAIL: cannot hash the tree at ${shortenHome(TREE_ROOT)}: ${read.error}`);
-    process.exit(2);
+    throw new ExitSignal(2);
   }
   console.log(`tree:${read.digest}`);
-  process.exit(0);
+  return 0;
 }
-const sessionPath = process.argv[2];
-if (!sessionPath) { console.error("usage: node check-result.mjs <worker-session.jsonl> [--repo <path>]... [--tree <path>] [--print-tree-digest]"); process.exit(64); }
+const sessionPath = argv[0];
+if (!sessionPath) {
+  console.error("usage: node check-result.mjs <worker-session.jsonl> [--repo <path>]... [--tree <path>] [--print-tree-digest]");
+  throw new ExitSignal(64);
+}
 // Extra repos to resolve source_revision against, for a close whose work ran
 // outside this machine's own checkouts. Without this a block from another project
 // is accepted on shape alone (a WARN), which is the wrong verdict for a block
 // whose revision is perfectly checkable - the caller just has to name the repo.
 const EXTRA_REPOS = [];
 let STRICT_STALENESS = false;
-for (let i = 3; i < process.argv.length; i++) {
-  if (process.argv[i] === "--repo" && process.argv[i + 1]) EXTRA_REPOS.push(process.argv[++i]);
-  else if (process.argv[i] === "--strict-staleness") STRICT_STALENESS = true;
-  else if (process.argv[i] === "--fail-on-instrument") INSTRUMENT_ENFORCED = true;
-  else if (process.argv[i] === "--tree" && process.argv[i + 1]) ++i;
-  else if (process.argv[i] !== "--repo") { console.error(`usage: unknown argument ${process.argv[i]}`); process.exit(64); }
+for (let i = 1; i < argv.length; i++) {
+  if (argv[i] === "--repo" && argv[i + 1]) EXTRA_REPOS.push(argv[++i]);
+  else if (argv[i] === "--strict-staleness") STRICT_STALENESS = true;
+  else if (argv[i] === "--fail-on-instrument") INSTRUMENT_ENFORCED = true;
+  else if (argv[i] === "--tree" && argv[i + 1]) ++i;
+  else if (argv[i] !== "--repo") {
+    console.error(`usage: unknown argument ${argv[i]}`);
+    throw new ExitSignal(64);
+  }
 }
 
 function assistantTexts(path) {
@@ -182,7 +229,10 @@ if (texts.length === 0) {
 }
 
 const found = extractLastSchema(texts);
-if (!found) { console.error(`FAIL: ${sessionPath}: no result-schema JSON block found in any assistant message`); process.exit(2); }
+if (!found) {
+  console.error(`FAIL: ${sessionPath}: no result-schema JSON block found in any assistant message`);
+  throw new ExitSignal(2);
+}
 const { schema } = found;
 const results = [];
 const check = (name, ok, detail) => { results.push({ name, ok, detail }); };
@@ -254,7 +304,11 @@ failed += reportInstrumentDisclosure(claimEntries, { schema, INSTRUMENT_ENFORCED
 
 console.log(`\n${failed === 0 ? "RESULT: PASS" : `RESULT: ${failed} check(s) failed`} — worker=${schema.worker} spec=${schema.spec} status=${schema.status}`);
 console.log(`output_file: ${schema.output_file}`);
-process.exit(failed === 0 ? 0 : 1);
+return failed === 0 ? 0 : 1;
+}
+
+if (invokedDirectly) {
+  process.exit((await runResultCheck(process.argv.slice(2))).code);
 }
 
 export { VERIFIER_CLASSES, CLAIM_CLASSES, COUNT_VERBS, DECOMPOSITION_WORDS, CENSUS_SUGGESTION, evaluateClaimCapability, evaluateInstrumentDisclosure, MEASURED_FIGURE_RE } from "./check-result-claims.mjs";

@@ -74,8 +74,9 @@
  * Usage: node packages/core/scripts/check-ci-chain.mjs
  * Exit code: 0 = one chain, 1 = drift
  */
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -417,10 +418,58 @@ const chainRuns = (name) =>
     (seg) => seg === `npm run ${name}` || seg.startsWith(`npm run ${name} `),
   );
 
+/** The segment that runs the independent static checks in a bounded pool. */
+const COORDINATOR_SEGMENT = "node scripts/run-ci-gates.mjs";
+
+/**
+ * The check names a chain segment delegates to the coordinator, read from its
+ * own `--list` answer rather than parsed out of its source. A coordinator that
+ * cannot list what it runs is a problem, never an empty pass: a delegation
+ * nobody can read is a check outside the chain with extra steps.
+ */
+function coordinatorChecks(segments, problems) {
+  if (!segments.includes(COORDINATOR_SEGMENT)) return new Set();
+  const script = join(root, "scripts", "run-ci-gates.mjs");
+  if (!existsSync(script)) {
+    problems.push(
+      `ci:check delegates to "${COORDINATOR_SEGMENT}", but ${relative(root, script)} does not exist`,
+    );
+    return new Set();
+  }
+  const listed = spawnSync(process.execPath, [script, "--list"], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  if (listed.status !== 0) {
+    problems.push(
+      `${relative(root, script)} --list exited ${listed.status ?? listed.signal}, so the delegated checks are unread: ${(listed.stderr ?? "").trim() || "no output"}`,
+    );
+    return new Set();
+  }
+  const names = new Set();
+  for (const line of (listed.stdout ?? "").split("\n")) {
+    const name = line.trim();
+    if (name === "") continue;
+    if (!name.startsWith("check:")) {
+      problems.push(`${relative(root, script)} --list named "${name}", which is not a check:* script`);
+      continue;
+    }
+    names.add(name);
+  }
+  return names;
+}
+
 const missing = [];
+const delegated = coordinatorChecks(chainSegments, problems);
+for (const name of delegated) {
+  if (!Object.hasOwn(manifest.scripts, name)) {
+    problems.push(`${name}: delegated to ${COORDINATOR_SEGMENT} but no such script is declared in package.json`);
+  }
+}
 for (const [name, body] of Object.entries(manifest.scripts)) {
   if (!name.startsWith("check:") || name === "check:ci-chain") continue;
-  if (chainRuns(name)) continue;
+  if (chainRuns(name) || delegated.has(name)) continue;
   const advisory = ADVISORY.get(name);
   if (advisory === undefined) {
     missing.push(
@@ -448,6 +497,11 @@ for (const [name, body] of Object.entries(manifest.scripts)) {
 if (missing.length > 0) {
   console.error(`check-ci-chain: ${missing.length} check(s) outside the chain`);
   for (const problem of missing) console.error(`  - ${problem}`);
+  process.exit(1);
+}
+if (problems.length > 0) {
+  console.error(`check-ci-chain: ${problems.length} problem(s)`);
+  for (const problem of problems) console.error(`  - ${problem}`);
   process.exit(1);
 }
 

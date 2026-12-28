@@ -34,6 +34,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSyn
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { registerRevisionCases } from "./test-check-result/revision-cases.mjs";
 import { registerStampCapabilityCases } from "./test-check-result/stamp-capability-cases.mjs";
@@ -157,14 +158,50 @@ function block(extra = {}) {
   };
 }
 
-function run(session, extraArgs = [], opts = {}) {
+// The gate exports its evaluator. With it, the fixture drives every case in this
+// process over its own arguments, so the verdict comes from the same code path
+// without paying a fresh node startup per case. A CHECK_RESULT copy from before
+// that export - the RED recording path - has no evaluator and falls back to the
+// subprocess run above.
+let evaluateInProcess = null;
+if (!process.env.CHECK_RESULT) {
+  try {
+    const module = await import(pathToFileURL(CHECK_RESULT).href);
+    if (typeof module.runResultCheck === "function") evaluateInProcess = module.runResultCheck;
+  } catch {
+    evaluateInProcess = null;
+  }
+}
+const baseCwd = process.cwd();
+async function runCase(session, extraArgs = [], opts = {}) {
+  if (opts.checkResult || !evaluateInProcess) {
+    return spawnAndWait(session, extraArgs, opts);
+  }
+  const applied = { BRAID_GATE_REPOS: fixtureRepo, ...opts.env };
+  const saved = new Map();
+  for (const [key, value] of Object.entries(applied)) {
+    saved.set(key, process.env[key]);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    if (opts.cwd) process.chdir(opts.cwd);
+    else process.chdir(baseCwd);
+    return await evaluateInProcess([session, ...extraArgs], { capture: true });
+  } finally {
+    process.chdir(baseCwd);
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+function spawnAndWait(session, extraArgs = [], opts = {}) {
   const r = spawnSync(process.execPath, [opts.checkResult ?? CHECK_RESULT, session, ...extraArgs], {
     encoding: "utf8",
     cwd: opts.cwd,
     env: {
       ...process.env,
-      // The default search path names the fixture repo, so a case that tests
-      // something else does not first have to make its revision resolvable.
       BRAID_GATE_REPOS: fixtureRepo,
       ...opts.env,
     },
@@ -180,7 +217,7 @@ console.log(`validator under test: ${CHECK_RESULT}\n`);
 
 const ctx = {
   check,
-  run,
+  run: runCase,
   makeSession,
   block,
   failLines,
@@ -201,10 +238,10 @@ const ctx = {
   CHECK_RESULT,
 };
 
-registerRevisionCases(ctx);
-registerStampCapabilityCases(ctx);
-registerFreshnessEvidenceCases(ctx);
-registerParitySessionCases(ctx);
+await registerRevisionCases(ctx);
+await registerStampCapabilityCases(ctx);
+await registerFreshnessEvidenceCases(ctx);
+await registerParitySessionCases(ctx);
 
 // ── (r) fixture commits ignore hostile signing configuration in the env ──────
 // The fixture helper strips GIT_CONFIG_* from the child environment and turns

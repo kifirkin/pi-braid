@@ -6,7 +6,7 @@
       "claim": "how many fixtures the core runner counts",
       "stated": {
         "file": "docs/LOCAL_DEV.md",
-        "line": 141,
+        "line": 163,
         "pattern": "core suite's (\\S+) fixtures"
       },
       "derived": {
@@ -19,7 +19,7 @@
       "claim": "how many of the counted fixtures import node:test",
       "stated": {
         "file": "docs/LOCAL_DEV.md",
-        "line": 141,
+        "line": 163,
         "pattern": "- (\\S+) of the core suite's"
       },
       "derived": {
@@ -32,7 +32,7 @@
       "claim": "the loader fixture's child drivers, as its runner allowance reason states them",
       "stated": {
         "file": "scripts/run-tests.mjs",
-        "line": 195,
+        "line": 200,
         "pattern": "(\\w+) child drivers"
       },
       "derived": {
@@ -45,7 +45,7 @@
       "claim": "how many of those drivers run at a time, as the same reason states it",
       "stated": {
         "file": "scripts/run-tests.mjs",
-        "line": 195,
+        "line": 200,
         "pattern": "drivers, (\\S+) at a time"
       },
       "derived": {

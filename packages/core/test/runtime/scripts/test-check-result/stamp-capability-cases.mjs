@@ -4,7 +4,7 @@
  * session with no result block.
  */
 
-export function registerStampCapabilityCases(ctx) {
+export async function registerStampCapabilityCases(ctx) {
   const { check, run, makeSession, block, withGates, settled } = ctx;
   let r;
 
@@ -21,7 +21,7 @@ export function registerStampCapabilityCases(ctx) {
   const stampFail = (stdout) => stdout.split("\n").filter((l) => l.startsWith("FAIL gate-evidence-stamps:"));
   const counterLine = (stdout) => stdout.split("\n").find((l) => l.startsWith("gate-evidence-stamps:"));
 
-  r = run(makeSession("scan-unstamped.jsonl", withGates([{ cmd: "git ls-files | wc -l", exit: 0 }])));
+  r = await run(makeSession("scan-unstamped.jsonl", withGates([{ cmd: "git ls-files | wc -l", exit: 0 }])));
   check(
     "(g) a completed block with a recognized scan row and no stamp is REFUSED",
     r.code === 1 &&
@@ -40,7 +40,7 @@ export function registerStampCapabilityCases(ctx) {
 
   // The tier boundary: the same row in a block that does not claim completion is
   // a warning, and the counter still prints.
-  r = run(
+  r = await run(
     makeSession(
       "scan-unstamped-partial.jsonl",
       withGates([{ cmd: "git ls-files | wc -l", exit: 0 }], { status: "partial" }),
@@ -56,7 +56,7 @@ export function registerStampCapabilityCases(ctx) {
     `exit=${r.code} warn=${stampWarn(r.stdout).length} fail=${stampFail(r.stdout).length}`,
   );
 
-  r = run(
+  r = await run(
     makeSession(
       "scan-stamped.jsonl",
       withGates([{ cmd: "git ls-files | wc -l", exit: 0, stamp: "scanned 12 files at abc1234" }]),
@@ -70,14 +70,14 @@ export function registerStampCapabilityCases(ctx) {
     `exit=${r.code} counter=${counterLine(r.stdout) ?? "absent"}`,
   );
 
-  r = run(makeSession("scan-unrecognized.jsonl", withGates([{ cmd: "npm run ci:check", exit: 0 }])));
+  r = await run(makeSession("scan-unrecognized.jsonl", withGates([{ cmd: "npm run ci:check", exit: 0 }])));
   check(
     "(g) an unrecognized command with no stamp is not a scan and does not warn",
     r.code === 0 && stampWarn(r.stdout).length === 0 && counterLine(r.stdout) === undefined,
     `exit=${r.code} counter=${counterLine(r.stdout) ?? "absent"}`,
   );
 
-  r = run(
+  r = await run(
     makeSession(
       "scan-wrapper.jsonl",
       withGates([{ cmd: "node packages/core/scripts/check-placement.mjs --strict", exit: 0 }]),
@@ -89,7 +89,7 @@ export function registerStampCapabilityCases(ctx) {
     `exit=${r.code} counter=${counterLine(r.stdout) ?? "absent"}`,
   );
 
-  r = run(
+  r = await run(
     makeSession(
       "scan-unreadable.jsonl",
       withGates([{ cmd: "node count.mjs", exit: 0, stamp: "scanned twelve files" }]),
@@ -110,7 +110,7 @@ export function registerStampCapabilityCases(ctx) {
   // the stamp is the one this machine actually recorded, and the rule that refuses
   // it is the unit, not the revision.
   const phraseStamp = "scanned 42 tests in packages/telegram at 130129c";
-  r = run(
+  r = await run(
     makeSession("scan-phrase-unit.jsonl", withGates([{ cmd: "npm test -w packages/telegram", exit: 0, stamp: phraseStamp }])),
   );
   check(
@@ -120,7 +120,7 @@ export function registerStampCapabilityCases(ctx) {
       /ONE lowercase word/.test(stampFail(r.stdout)[0] ?? ""),
     `exit=${r.code} fail=${stampFail(r.stdout)[0]?.slice(0, 100) ?? "absent"}`,
   );
-  r = run(
+  r = await run(
     makeSession("scan-phrase-unit-fixed.jsonl", withGates([{ cmd: "npm test -w packages/telegram", exit: 0, stamp: "scanned 42 tests at 130129c" }])),
   );
   check(
@@ -129,7 +129,7 @@ export function registerStampCapabilityCases(ctx) {
     `exit=${r.code} counter=${counterLine(r.stdout) ?? "absent"}`,
   );
 
-  r = run(
+  r = await run(
     makeSession("scan-nonstring.jsonl", withGates([{ cmd: "ls -la", exit: 0, stamp: 12 }])),
   );
   check(
@@ -159,7 +159,7 @@ export function registerStampCapabilityCases(ctx) {
     "node scripts/check-doc-status.mjs",
   ];
   for (const cmd of recognizedVerbs) {
-    const rr = run(makeSession(`verb-${cmd.replace(/\W+/g, "-")}.jsonl`, withGates([{ cmd, exit: 0 }])));
+    const rr = await run(makeSession(`verb-${cmd.replace(/\W+/g, "-")}.jsonl`, withGates([{ cmd, exit: 0 }])));
     check(
       `(g) verb shape recognized and refused when unstamped: ${cmd}`,
       rr.code === 1 && stampWarn(rr.stdout).length === 1 && stampFail(rr.stdout).length === 1,
@@ -167,7 +167,7 @@ export function registerStampCapabilityCases(ctx) {
     );
   }
   for (const cmd of unrecognizedCommands) {
-    const rr = run(makeSession(`noverb-${cmd.replace(/\W+/g, "-")}.jsonl`, withGates([{ cmd, exit: 0 }])));
+    const rr = await run(makeSession(`noverb-${cmd.replace(/\W+/g, "-")}.jsonl`, withGates([{ cmd, exit: 0 }])));
     check(
       `(g) verb shape unrecognized: ${cmd}`,
       rr.code === 0 && stampWarn(rr.stdout).length === 0 && counterLine(rr.stdout) === undefined,
@@ -175,7 +175,7 @@ export function registerStampCapabilityCases(ctx) {
     );
   }
 
-  r = run(
+  r = await run(
     makeSession(
       "scan-mixed.jsonl",
       withGates([
@@ -230,7 +230,7 @@ export function registerStampCapabilityCases(ctx) {
   ];
 
   for (const [label, claim, verifiedBy, expected] of capabilityCases) {
-    const rr = run(makeSession(`cap-${label.replace(/\W+/g, "-").slice(0, 40)}.jsonl`, claimFixture(claim, verifiedBy)));
+    const rr = await run(makeSession(`cap-${label.replace(/\W+/g, "-").slice(0, 40)}.jsonl`, claimFixture(claim, verifiedBy)));
     const warns = capabilityWarnLines(rr.stdout);
     const counter = capabilityCounterLine(rr.stdout) ?? "";
     const rulesOk =
@@ -243,7 +243,7 @@ export function registerStampCapabilityCases(ctx) {
     );
   }
 
-  r = run(
+  r = await run(
     makeSession(
       "cap-multi.jsonl",
       block({
@@ -274,7 +274,7 @@ export function registerStampCapabilityCases(ctx) {
     ["content", "the file contains 9 entries"],
     ["classification", "the leak class is private"],
   ]) {
-    const rr = run(makeSession(`cap-unpinned-${cls}.jsonl`, claimFixture(claim, "the fixture's own prose attestation")));
+    const rr = await run(makeSession(`cap-unpinned-${cls}.jsonl`, claimFixture(claim, "the fixture's own prose attestation")));
     check(
       `(h) an unpinned verifier on a ${cls} claim warns nothing for capability reasons`,
       rr.code === 0 &&
@@ -288,7 +288,7 @@ export function registerStampCapabilityCases(ctx) {
   // The fabricated-number block from the instrument-registry dry run: schema-valid,
   // one fabricated count. It must keep passing with no capability warn — the
   // registry reads instrument shapes, not numbers.
-  r = run(
+  r = await run(
     makeSession(
       "cap-t6-zero-point.jsonl",
       block({
@@ -318,7 +318,7 @@ export function registerStampCapabilityCases(ctx) {
 
   // ── exit-code discipline: no block is exit 2 ─────────────────────────────────
 
-  r = run(makeSession("none.jsonl", null));
+  r = await run(makeSession("none.jsonl", null));
   check("a session with no result block exits 2", r.code === 2, `exit=${r.code}`);
 
 }

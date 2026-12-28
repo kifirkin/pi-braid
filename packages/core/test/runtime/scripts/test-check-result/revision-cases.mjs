@@ -9,12 +9,12 @@ import { mkdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
-export function registerRevisionCases(ctx) {
+export async function registerRevisionCases(ctx) {
   const { check, run, makeSession, block, failLines, copyGate, root, fixtureRepo, fixtureHead, gateCheckoutRoot, ghost, settled, fixtureGit } = ctx;
 
   // ── (a) the field is required ────────────────────────────────────────────────
 
-  let r = run(makeSession("missing.jsonl", block()));
+  let r = await run(makeSession("missing.jsonl", block()));
   check(
     "(a) a block without source_revision exits 1 on that leg alone",
     r.code === 1 && failLines(r.stdout) === 1 && /FAIL\s+source-revision/.test(r.stdout) && /missing or empty/.test(r.stdout),
@@ -30,7 +30,7 @@ export function registerRevisionCases(ctx) {
     ["null", null],
   ]) {
     const s = makeSession(`malformed-${label.replace(/ /g, "-")}.jsonl`, block({ source_revision: value }));
-    r = run(s);
+    r = await run(s);
     check(
       `(b) ${label} source_revision exits 1`,
       r.code === 1 && failLines(r.stdout) === 1 && /FAIL\s+source-revision/.test(r.stdout),
@@ -47,7 +47,7 @@ export function registerRevisionCases(ctx) {
     ["full", fixtureHead],
     ["short", fixtureHead.slice(0, 12)],
   ]) {
-    r = run(makeSession(`head-${label}.jsonl`, block({ source_revision: sha })), ["--repo", fixtureRepo]);
+    r = await run(makeSession(`head-${label}.jsonl`, block({ source_revision: sha })), ["--repo", fixtureRepo]);
     check(
       `(c) ${label} sha resolves in the named repo and the check names it`,
       r.code === 0 && /RESULT: PASS/.test(r.stdout) && r.stdout.includes(`source-revision  (resolved in ${fixtureRepo})`),
@@ -57,7 +57,7 @@ export function registerRevisionCases(ctx) {
 
   // The default search path, without --repo: $PWD is tried, so running the gate
   // from inside the working tree resolves that tree's own revision.
-  r = run(makeSession("pwd-resolves.jsonl", block({ source_revision: fixtureHead })), [], {
+  r = await run(makeSession("pwd-resolves.jsonl", block({ source_revision: fixtureHead })), [], {
     cwd: fixtureRepo,
     env: { BRAID_GATE_REPOS: "" },
   });
@@ -70,7 +70,7 @@ export function registerRevisionCases(ctx) {
   // The gate's own checkout is a default too, and only when the gate is inside
   // one: a copy outside any work tree names $PWD and nothing else.
   if (gateCheckoutRoot !== "") {
-    r = run(makeSession("own-checkout.jsonl", block({ source_revision: ghost })), [], {
+    r = await run(makeSession("own-checkout.jsonl", block({ source_revision: ghost })), [], {
       cwd: root,
       env: { BRAID_GATE_REPOS: "" },
     });
@@ -117,7 +117,7 @@ export function registerRevisionCases(ctx) {
     fixtureGit(dir, ["commit", "-q", "--allow-empty", "-m", "fixture"]);
   }
 
-  r = run(makeSession("ghost.jsonl", block({ source_revision: ghost })), ["--repo", otherRepos[0]], {
+  r = await run(makeSession("ghost.jsonl", block({ source_revision: ghost })), ["--repo", otherRepos[0]], {
     cwd: root,
     env: { BRAID_GATE_REPOS: otherRepos[1] },
   });
@@ -159,7 +159,7 @@ export function registerRevisionCases(ctx) {
   for (const [name, verifiedBy] of weaselCases) {
     const b = block({ source_revision: settled }); // resolves through the env, so the claims leg is the only FAIL
     b.claims[0].verified_by = verifiedBy;
-    const rr = run(makeSession(`weasel-${name}.jsonl`, b));
+    const rr = await run(makeSession(`weasel-${name}.jsonl`, b));
     check(
       `(e) verified_by ${name} (${JSON.stringify(verifiedBy)}) exits 1 on that leg alone`,
       rr.code === 1 && failLines(rr.stdout) === 1 && /FAIL\s+claims-verified-by-names/.test(rr.stdout),
@@ -171,7 +171,7 @@ export function registerRevisionCases(ctx) {
   for (const [name, verifiedBy] of [["command", "npm test -w packages/telegram"], ["path", "packages/telegram/test/index.test.mjs:2246"], ["quoted-absence", "no check exists; stated as an absence in the report"]] ) {
     const b = block({ source_revision: settled });
     b.claims[0].verified_by = verifiedBy;
-    const rr = run(makeSession(`verifier-${name}.jsonl`, b));
+    const rr = await run(makeSession(`verifier-${name}.jsonl`, b));
     check(
       `(e) verified_by naming ${name} does not fail that leg`,
       !/FAIL\s+claims-verified-by-names/.test(rr.stdout),
@@ -185,7 +185,7 @@ export function registerRevisionCases(ctx) {
   // of --repo: the revision is checkable, the gate just has to be told where.
 
   if (fixtureHead) {
-    const without = run(makeSession("foreign-without.jsonl", block({ source_revision: fixtureHead })), [], {
+    const without = await run(makeSession("foreign-without.jsonl", block({ source_revision: fixtureHead })), [], {
       cwd: root,
       env: { BRAID_GATE_REPOS: "" },
     });
@@ -194,7 +194,7 @@ export function registerRevisionCases(ctx) {
       without.code === 1 && /FAIL\s+source-revision/.test(without.stdout),
       `exit=${without.code}`,
     );
-    const withRepo = run(
+    const withRepo = await run(
       makeSession("foreign-with.jsonl", block({ source_revision: fixtureHead })),
       ["--repo", fixtureRepo],
       { cwd: root, env: { BRAID_GATE_REPOS: "" } },

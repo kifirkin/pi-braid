@@ -97,13 +97,20 @@ function workflow(runs) {
 }
 
 /** Build a throwaway root, run the check, remove the root. */
-function runCase({ ciYml, manifest: pkg }) {
+function runCase({ ciYml, manifest: pkg, coordinator }) {
   const tree = mkdtempSync(join(tmpdir(), "cichain-"));
   try {
     const scriptsDir = join(tree, "packages/core/scripts");
     mkdirSync(scriptsDir, { recursive: true });
     mkdirSync(join(tree, ".github/workflows"), { recursive: true });
     copyFileSync(SCRIPT, join(scriptsDir, "check-ci-chain.mjs"));
+    if (coordinator !== undefined) {
+      mkdirSync(join(tree, "scripts"), { recursive: true });
+      writeFileSync(
+        join(tree, "scripts", "run-ci-gates.mjs"),
+        `for (const line of ${JSON.stringify(coordinator)}) console.log(line);\n`,
+      );
+    }
     writeFileSync(join(tree, ".github/workflows/ci.yml"), ciYml);
     writeFileSync(join(tree, "package.json"), JSON.stringify(pkg, null, 2));
     const r = spawnSync("node", [join(scriptsDir, "check-ci-chain.mjs")], {
@@ -524,4 +531,39 @@ test("the ripgrep provisioning step is sanctioned, its neighbours are not", () =
     assert.equal(status, 1, `${neighbour}: ${out}`);
     assert.match(out, /runs outside the chain/, `${neighbour}: ${out}`);
   }
+});
+
+test("a chain segment delegating to the gate coordinator covers the checks it lists", () => {
+  const delegated = manifest("npm run check:docs && node scripts/run-ci-gates.mjs");
+  const clean = runCase({
+    ciYml: workflow(["npm ci", "npm run ci:check"]),
+    manifest: delegated,
+    coordinator: ["check:write-scope"],
+  });
+  assert.equal(clean.status, 0, clean.out);
+  assert.match(clean.out, /check-ci-chain: clean/);
+
+  const missing = runCase({
+    ciYml: workflow(["npm ci", "npm run ci:check"]),
+    manifest: delegated,
+    coordinator: [],
+  });
+  assert.equal(missing.status, 1, missing.out);
+  assert.match(missing.out, /check:write-scope: declared in package\.json but never run by ci:check/);
+
+  const bogus = runCase({
+    ciYml: workflow(["npm ci", "npm run ci:check"]),
+    manifest: delegated,
+    coordinator: ["check:write-scope", "not-a-check"],
+  });
+  assert.equal(bogus.status, 1, bogus.out);
+  assert.match(bogus.out, /not a check:\* script/);
+
+  const undeclared = runCase({
+    ciYml: workflow(["npm ci", "npm run ci:check"]),
+    manifest: delegated,
+    coordinator: ["check:write-scope", "check:ghost"],
+  });
+  assert.equal(undeclared.status, 1, undeclared.out);
+  assert.match(undeclared.out, /check:ghost: delegated to node scripts\/run-ci-gates\.mjs/);
 });
