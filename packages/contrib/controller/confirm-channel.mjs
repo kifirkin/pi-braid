@@ -63,6 +63,15 @@ function sanitizeProposed(proposed) {
       typeof value === "boolean"
     ) {
       out[key] = value;
+    } else if (
+      key === "args" &&
+      Array.isArray(value) &&
+      value.length <= 64 &&
+      value.every((item) => typeof item === "string" && item.length <= 512)
+    ) {
+      // Flat string argument vectors (launch_binary args) stay plain JSON so
+      // remote mailbox approvers see the exact argument list being confirmed.
+      out[key] = [...value];
     }
   }
   return out;

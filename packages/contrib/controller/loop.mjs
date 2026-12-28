@@ -23,6 +23,11 @@ import {
   stateHash,
 } from "./controller.mjs";
 import { NO_EFFECT_KINDS } from "./executor.mjs";
+import {
+  formatLaunchPreview,
+  validateLaunchBinaryParams,
+} from "./launch-intent.mjs";
+import { runSequence } from "./sequence-runner.mjs";
 import { normalizeAfterKey } from "./string-helper.mjs";
 
 export const LOOP_STATUSES = [
@@ -84,6 +89,11 @@ function proposalOf(decision) {
         typeof value === "boolean"
       ) {
         out[key] = value;
+      } else if (
+        Array.isArray(value) &&
+        value.every((item) => typeof item === "string")
+      ) {
+        out[key] = [...value];
       }
     }
   }
@@ -114,6 +124,8 @@ function confirmIdFor(goal, frameSeq, proposed) {
     proposed?.title ?? null,
     proposed?.name ?? null,
     proposed?.command ?? null,
+    proposed?.binary ?? null,
+    proposed?.args ?? null,
     proposed?.afterKey ?? null,
   ]);
   return `confirm-${createHash("sha256").update(seed).digest("hex").slice(0, 16)}`;
@@ -1285,6 +1297,44 @@ export function createControllerLoop({
       }
     }
 
+    // launch_binary mirrors run_shell's never-silent rule: always asks the
+    // owner through the channel with exact binary + args, refused without an
+    // armed channel. Invalid parameter shapes fall through to executor refusal.
+    let forcedLaunchRefusal = null;
+    if (outcome === "act" && normalized.action === "launch_binary") {
+      const parsedLaunch = validateLaunchBinaryParams({
+        binary: normalized.binary,
+        args: Array.isArray(normalized.args) ? normalized.args : [],
+        cwd: normalized.cwd,
+      });
+      if (parsedLaunch.ok) {
+        const lv = parsedLaunch.value;
+        const preview = `Run binary: ${formatLaunchPreview(lv.binary, lv.args)}? Allow?`;
+        if (!channel) {
+          forcedLaunchRefusal = {
+            binary: lv.binary,
+            args: [...lv.args],
+            cwd: lv.cwd ?? null,
+          };
+        } else {
+          outcome = "confirm";
+          normalized = {
+            ...normalized,
+            outcome: "confirm",
+            action: "ask",
+            reason: "launch_confirmation_required",
+            proposed: {
+              action: "launch_binary",
+              binary: lv.binary,
+              args: [...lv.args],
+              ...(lv.cwd ? { cwd: lv.cwd } : {}),
+            },
+            question: preview,
+          };
+        }
+      }
+    }
+
     // An unanswered question past its TTL is dropped before this decision.
     if (pending && pending.confirmed !== true && at > pending.expiresAt) {
       pending = null;
@@ -1354,6 +1404,159 @@ export function createControllerLoop({
         actionAttempt: true,
       });
       if (attempt.refused && refusalLimitReached(at, entry.refusal)) {
+        return snapshot();
+      }
+      return snapshot();
+    }
+
+    if (forcedLaunchRefusal) {
+      const entry = pushStep({
+        frameSeq: frame.seq,
+        outcome,
+        action: "launch_binary",
+        target: null,
+        question: `Run binary: ${formatLaunchPreview(forcedLaunchRefusal.binary, forcedLaunchRefusal.args)}? Allow?`,
+        confirmId: confirmIdNow,
+        at,
+      });
+      const params = {
+        binary: forcedLaunchRefusal.binary,
+        args: [...forcedLaunchRefusal.args],
+        ...(forcedLaunchRefusal.cwd ? { cwd: forcedLaunchRefusal.cwd } : {}),
+      };
+      let intentId;
+      try {
+        const preview = executor.plan(
+          { outcome: "act", action: "launch_binary", ...params },
+          { frame: frameView, goal },
+        );
+        intentId =
+          (typeof preview?.intentId === "string" && preview.intentId) ||
+          (typeof preview?.id === "string" && preview.id) ||
+          null;
+      } catch {
+        intentId = null;
+      }
+      const record = {
+        ok: false,
+        refused: true,
+        failed: false,
+        safetyViolation: false,
+        reason: "launch_confirmation_unavailable",
+        intentId,
+        id: intentId,
+        kind: "launch_binary",
+        action: "launch_binary",
+        target: null,
+        text: null,
+        effect: null,
+        status: "refused",
+        startedMs: at,
+        at,
+        params,
+        frameSeq: frame.seq,
+        stateHash: stateHash(state),
+      };
+      const attempt = recordAttempt(record, entry, frame, state, at, {
+        actionAttempt: true,
+      });
+      if (attempt.refused && refusalLimitReached(at, entry.refusal)) {
+        return snapshot();
+      }
+      return snapshot();
+    }
+
+    // Bounded keyboard/type/wait sequences and single waits execute through
+    // runSequence with <=50ms abort slices; non-wait sub-steps still pass
+    // through executor.execute (safety floor + sender) one by one.
+    if (
+      outcome === "act" &&
+      (normalized.action === "sequence" || normalized.action === "wait")
+    ) {
+      pushStep({
+        frameSeq: frame.seq,
+        outcome: "act",
+        action: normalized.action,
+        target: null,
+        at,
+      });
+      const rawSteps =
+        normalized.action === "wait"
+          ? [
+              {
+                kind: "wait",
+                ms: Number(
+                  normalized.delayMs ?? normalized.proposed?.delayMs ?? 500,
+                ),
+              },
+            ]
+          : Array.isArray(normalized.steps)
+            ? normalized.steps
+            : Array.isArray(normalized.proposed?.steps)
+              ? normalized.proposed.steps
+              : [];
+      const seqResult = await runSequence(rawSteps, {
+        maxAbortSliceMs: 50,
+        stopOnError: true,
+        sleepImpl: (ms) => sleepBetweenSteps(ms),
+        shouldAbort: () =>
+          abortReason
+            ? { abort: true, reason: abortReason }
+            : { abort: false, reason: null },
+        executeSubStep: async (step) => {
+          if (!isObject(step)) return { ok: false, reason: "invalid_sub_step" };
+          const subDecision =
+            step.kind === "key"
+              ? {
+                  outcome: "act",
+                  action: "key",
+                  key: step.key,
+                  ...(Number.isFinite(step.holdMs)
+                    ? { holdMs: step.holdMs }
+                    : {}),
+                  reason: "sequence_substep",
+                }
+              : step.kind === "type_text"
+                ? {
+                    outcome: "act",
+                    action: "type_text",
+                    text: step.text,
+                    ...(step.afterKey ? { afterKey: step.afterKey } : {}),
+                    ...(step.target ? { target: step.target } : {}),
+                    reason: "sequence_substep",
+                  }
+                : null;
+          if (!subDecision) {
+            return { ok: false, reason: "unsupported_sub_step" };
+          }
+          const subRecord = await executor.execute({
+            decision: subDecision,
+            frame: frameView,
+            signal: abortController.signal,
+            isAborted: () => abortReason !== null,
+          });
+          const subEntry = pushStep({
+            frameSeq: frame.seq,
+            outcome: "act",
+            action: subDecision.action,
+            target: null,
+            at: now(),
+          });
+          recordAttempt(subRecord, subEntry, frame, state, now(), {
+            actionAttempt: true,
+          });
+          return subRecord;
+        },
+      });
+      if (abortReason || seqResult.aborted) {
+        finish("stopped_by_owner", abortReason ?? "sequence_aborted");
+        return snapshot();
+      }
+      if (
+        Array.isArray(seqResult.subResults) &&
+        seqResult.subResults.some((r) => r?.reason === "screen_locked")
+      ) {
+        finish("stopped_by_owner", "screen_locked");
         return snapshot();
       }
       return snapshot();
@@ -1485,6 +1688,17 @@ export function createControllerLoop({
       if (shellProposal && !confirmQuestion.includes(shellProposal)) {
         confirmQuestion = runShellQuestion(shellProposal);
       }
+      const launchLabel =
+        proposed.action === "launch_binary" &&
+        typeof proposed.binary === "string"
+          ? formatLaunchPreview(
+              proposed.binary,
+              Array.isArray(proposed.args) ? proposed.args : [],
+            )
+          : null;
+      if (launchLabel && !confirmQuestion.includes(String(proposed.binary))) {
+        confirmQuestion = `Run binary: ${launchLabel}? Allow?`;
+      }
       const pendingEntry = {
         confirmId,
         question: confirmQuestion,
@@ -1496,7 +1710,7 @@ export function createControllerLoop({
         expiresAt: at + ttl,
         confirmed: false,
         confirmedAt: null,
-        label: shellProposal ?? targetElement?.label ?? null,
+        label: shellProposal ?? launchLabel ?? targetElement?.label ?? null,
         provider:
           nonEmptyString(normalized.provider) ??
           nonEmptyString(decideResult?.provider),

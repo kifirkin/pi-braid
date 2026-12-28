@@ -51,6 +51,7 @@ import {
   perceiveLive,
 } from "./adapters.mjs";
 import { createExecutor, plan as planExecutor } from "./executor.mjs";
+import { createLivePlannerDecide } from "./live-planner.mjs";
 import { createAuditLog } from "./audit.mjs";
 import { answerConfirm } from "./confirm-channel.mjs";
 import { createControllerLoop } from "./loop.mjs";
@@ -2101,7 +2102,7 @@ async function runLiveLoop(options, config, deps) {
       runShellEnabled: config.tools?.runShell?.enabled === true,
       stringHelper,
     });
-    const decide = ({ goal: goalText, state, frame, ownerNotes }) =>
+    const jevDecide = ({ goal: goalText, state, frame, ownerNotes }) =>
       controller({
         goal: goalText,
         state,
@@ -2109,6 +2110,18 @@ async function runLiveLoop(options, config, deps) {
         frame,
         ownerNotes,
       });
+    const decide =
+      config.planner?.mode === "jev"
+        ? jevDecide
+        : createLivePlannerDecide({
+            jevDecide,
+            config,
+            env,
+            fetchImpl: deps.fetchImpl ?? globalThis.fetch,
+            transport: deps.plannerTransport ?? null,
+            imageReader: deps.plannerImageReader ?? null,
+            safety,
+          });
     const sender = createLiveSender({
       run: deps.run,
       enabled: true,

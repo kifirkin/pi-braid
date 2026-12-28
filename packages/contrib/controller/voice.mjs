@@ -51,6 +51,7 @@ import {
 } from "./chat-brain.mjs";
 import { createExecutor } from "./executor.mjs";
 import { createControllerLoop, DEFAULT_LOOP_LIMITS } from "./loop.mjs";
+import { createLivePlannerDecide } from "./live-planner.mjs";
 import {
   resolveLiveCursorPosition,
   resolveLiveStringHelper,
@@ -983,6 +984,7 @@ export function createLiveSession({
   now = Date.now,
   perceive = null,
   decide = null,
+  plannerTransport = null,
   sender = null,
   run = null,
   capture = null,
@@ -1112,7 +1114,7 @@ export function createLiveSession({
       includeImage: true,
       stringHelper: effectiveStringHelper,
     });
-    const liveDecide = ({ goal: goalText, state, frame, ownerNotes }) =>
+    const jevLiveDecide = ({ goal: goalText, state, frame, ownerNotes }) =>
       controller({
         goal: goalText,
         state,
@@ -1120,6 +1122,17 @@ export function createLiveSession({
         frame,
         ownerNotes,
       });
+    const liveDecide =
+      config.planner?.mode === "jev"
+        ? jevLiveDecide
+        : createLivePlannerDecide({
+            jevDecide: jevLiveDecide,
+            config,
+            env,
+            fetchImpl: fetchImpl ?? globalThis.fetch,
+            transport: plannerTransport,
+            safety,
+          });
     const liveSender = createLiveSender({ run, enabled: true, safety });
     boundaries = {
       perceive: livePerceive,
