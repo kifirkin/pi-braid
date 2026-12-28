@@ -11,6 +11,7 @@ import Foundation
 import AppKit
 import CoreGraphics
 import ApplicationServices
+import Carbon.HIToolbox
 
 func emit(_ object: [String: Any]) {
     let data =
@@ -47,6 +48,7 @@ struct Outcome {
 struct InputOptions {
     var status = false
     var json: String? = nil
+    var selfTestTypeMap = false
 }
 
 func parseOptions(_ args: [String]) -> InputOptions {
@@ -56,6 +58,8 @@ func parseOptions(_ args: [String]) -> InputOptions {
         let arg = args[i]
         if arg == "--status" {
             options.status = true
+        } else if arg == "--self-test-type-map" {
+            options.selfTestTypeMap = true
         } else if arg == "--json" {
             guard i + 1 < args.count else { finish(kind: "", startedNs: 0, error: "usage", exitCode: 2) }
             i += 1
@@ -76,6 +80,44 @@ func parseOptions(_ args: [String]) -> InputOptions {
 }
 
 let options = parseOptions(Array(CommandLine.arguments.dropFirst()))
+
+if options.selfTestTypeMap {
+    guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+        TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) != nil
+    else {
+        emit(["error": "keyboard_layout_unavailable"])
+        exit(1)
+    }
+    let map = layoutKeyMapping()
+    guard !map.isEmpty else {
+        emit(["error": "keyboard_layout_empty"])
+        exit(1)
+    }
+    let layoutData = Unmanaged<CFData>.fromOpaque(
+        TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)!
+    ).takeUnretainedValue() as Data
+    let ptr = (layoutData as NSData).bytes.bindMemory(
+        to: UCKeyboardLayout.self, capacity: 1)
+    var mismatches = 0
+    for (str, entry) in map {
+        var deadKeyState: UInt32 = 0
+        var chars = [UniChar](repeating: 0, count: 4)
+        var actualLen = 0
+        let mods: UInt32 = entry.1 ? (UInt32(shiftKey) >> 8) : 0
+        let err = UCKeyTranslate(
+            ptr, UInt16(entry.0), UInt16(kUCKeyActionDown), mods,
+            UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysBit),
+            &deadKeyState, 4, &actualLen, &chars)
+        let expected = Array(str.utf16)
+        if err != noErr || actualLen != 1 || expected.count != 1
+            || chars[0] != expected[0]
+        {
+            mismatches += 1
+        }
+    }
+    emit(["mappedCount": map.count, "mismatches": mismatches])
+    exit(0)
+}
 
 if options.status {
     emit([
@@ -189,35 +231,80 @@ func clickAt(_ point: CGPoint) -> Bool {
     return true
 }
 
+func layoutKeyMapping() -> [String: (CGKeyCode, Bool)] {
+    var map: [String: (CGKeyCode, Bool)] = [:]
+    guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() else {
+        return map
+    }
+    guard let rawData = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
+        return map
+    }
+    let layoutData = Unmanaged<CFData>.fromOpaque(rawData).takeUnretainedValue() as Data
+    let ptr = (layoutData as NSData).bytes.bindMemory(to: UCKeyboardLayout.self, capacity: 1)
+    for rawCode in 0..<128 {
+        let code = CGKeyCode(rawCode)
+        for useShift in [false, true] {
+            var deadKeyState: UInt32 = 0
+            var chars = [UniChar](repeating: 0, count: 4)
+            var actualLen = 0
+            let mods: UInt32 = useShift ? (UInt32(shiftKey) >> 8) : 0
+            let err = UCKeyTranslate(
+                ptr, UInt16(code), UInt16(kUCKeyActionDown), mods,
+                UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysBit),
+                &deadKeyState, 4, &actualLen, &chars)
+            if err == noErr && actualLen == 1 {
+                if let scalar = Unicode.Scalar(chars[0]) {
+                    let str = String(Character(scalar))
+                    if map[str] == nil || (map[str]?.1 == true && !useShift) {
+                        map[str] = (code, useShift)
+                    }
+                }
+            }
+        }
+    }
+    return map
+}
+
+func postOneTypedKey(_ code: CGKeyCode, needsShift: Bool, units: [UniChar]) -> Bool {
+    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
+        let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
+    else { return false }
+    let flags: CGEventFlags = needsShift ? CGEventFlags.maskShift : []
+    down.flags = flags
+    up.flags = flags
+    down.setIntegerValueField(.keyboardEventAutorepeat, value: 0)
+    up.setIntegerValueField(.keyboardEventAutorepeat, value: 0)
+    units.withUnsafeBufferPointer { buf in
+        down.keyboardSetUnicodeString(stringLength: buf.count, unicodeString: buf.baseAddress)
+        up.keyboardSetUnicodeString(stringLength: buf.count, unicodeString: buf.baseAddress)
+    }
+    guard postEvent(down) else { return false }
+    usleep(6_000)
+    guard postEvent(up) else { return false }
+    usleep(10_000)
+    return true
+}
+
 func typeText(_ text: String) -> String? {
     if text.isEmpty { return nil }
-    // One keyDown/keyUp pair per character: apps handling physical keyDown
-    // (calculators, terminals, games) read only the first character of a
-    // multi-character keyboardSetUnicodeString event. A single grapheme
-    // cluster is still sliced into at most 20 UTF-16 units without splitting
-    // across characters so surrogate pairs inside one Character stay together.
+    // Layout characters get their physical keycode and shift flag for raw
+    // keycode consumers (SDL/games) while keeping the Unicode string for
+    // Cocoa views. Non-layout characters fall back to Unicode strings on
+    // keycode 0 (0xFFFF drops Cyrillic and accented characters in AppKit).
+    let map = layoutKeyMapping()
     for character in text {
-        let units = Array(String(character).utf16)
-        for start in stride(from: 0, to: units.count, by: 20) {
-            let end = min(start + 20, units.count)
-            let chunk = Array(units[start..<end])
-            guard
-                let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
-                let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)
+        let str = String(character)
+        if let entry = map[str] {
+            guard postOneTypedKey(entry.0, needsShift: entry.1, units: Array(str.utf16))
             else { return "event_post_failed" }
-            down.flags = []
-            up.flags = []
-            down.setIntegerValueField(.keyboardEventAutorepeat, value: 0)
-            chunk.withUnsafeBufferPointer { buffer in
-                down.keyboardSetUnicodeString(
-                    stringLength: buffer.count, unicodeString: buffer.baseAddress)
-                up.keyboardSetUnicodeString(
-                    stringLength: buffer.count, unicodeString: buffer.baseAddress)
+        } else {
+            let units = Array(str.utf16)
+            for start in stride(from: 0, to: units.count, by: 20) {
+                let end = min(start + 20, units.count)
+                let chunk = Array(units[start..<end])
+                guard postOneTypedKey(0, needsShift: false, units: chunk)
+                else { return "event_post_failed" }
             }
-            down.post(tap: .cghidEventTap)
-            usleep(4_000)
-            up.post(tap: .cghidEventTap)
-            usleep(12_000)
         }
     }
     // CGEvent.post is asynchronous into the HID tap: without a drain window the

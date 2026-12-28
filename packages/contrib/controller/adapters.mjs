@@ -39,7 +39,7 @@ export const ADAPTER_FRAMEWORKS = {
     "AppKit",
   ],
   ax: ["AppKit", "ApplicationServices"],
-  input: ["AppKit", "CoreGraphics", "ApplicationServices"],
+  input: ["AppKit", "CoreGraphics", "ApplicationServices", "Carbon"],
 };
 
 export const MIN_SHORT_SIDE = 320;
