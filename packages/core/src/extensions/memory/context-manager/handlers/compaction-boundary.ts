@@ -12,6 +12,7 @@ import {
   snapBoundaryOutsideToolBatch,
 } from "./tool-batch-boundary.js";
 import { findPreviousSummary } from "./compaction-chunked-plan.js";
+import { collectCompactionFileDetails } from "./compaction-file-manifest.js";
 import { estimateEntryTokens } from "./tools/context-compress/helpers.js";
 import { collectPriorLiveMessageEntries } from "./compaction-span.js";
 
@@ -338,6 +339,8 @@ export function buildDeterministicCut(
         tokensBefore?: number;
         keepRecentTokens?: number;
         settings?: { keepRecentTokens?: number };
+        fileOps?: unknown;
+        turnPrefixMessages?: readonly unknown[];
       }
     | undefined,
   account: {
@@ -407,6 +410,14 @@ export function buildDeterministicCut(
       causeLabel: causeParts.join(": "),
     });
     const summary = withCarriedSummary(body, priorSummary);
+    const fileDetails = collectCompactionFileDetails(
+      branch,
+      omittedMessages.map((item) => item.message),
+      {
+        fileOps: prep?.fileOps,
+        extraMessages: prep?.turnPrefixMessages,
+      },
+    );
 
     const cmState = getCmState(ctx);
     cmState.slideMode = {
@@ -426,8 +437,8 @@ export function buildDeterministicCut(
         firstKeptEntryId: cutEntryId,
         tokensBefore: typeof prep?.tokensBefore === "number" ? prep.tokensBefore : 0,
         details: {
-          readFiles: [],
-          modifiedFiles: [],
+          readFiles: fileDetails.readFiles,
+          modifiedFiles: fileDetails.modifiedFiles,
           deterministicCut: true,
           partial: false,
           omittedMessages: omittedItems.length,

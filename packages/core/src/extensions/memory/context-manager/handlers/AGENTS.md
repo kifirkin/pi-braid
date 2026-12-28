@@ -39,6 +39,7 @@ distinction.
 | `compaction-guards.ts`         | High-context deterministic guard, safe-to-remove pre-filter, semantic compression.                                                   |
 | `compaction-recovery.ts`       | Summary-cap chunked recovery, compaction instruction builder, memory-evict tail.                                                     |
 | `compaction-boundary.ts`       | Boundary clamping, carried-summary merge, dropped-span capture, deterministic cut.                                                   |
+| `compaction-file-manifest.ts`  | Pure file-op manifest for extension compaction results: `readFiles`/`modifiedFiles` from span tool calls plus prior details.         |
 | `compaction-span.ts`           | Range message extraction, compacted/kept counters, input fingerprint, verify stage.                                                  |
 | `compaction-archive.ts`        | Append-only originals archive.                                                                                                       |
 | `compaction-intercept.ts`      | Session-scoped pre-append intercept: queued text, appendMessage wrapper, manual-compaction hold.                                     |
@@ -50,7 +51,9 @@ distinction.
 | `compaction-retry.ts`          | Entry for failure routing and retry triggers; re-exports the two parts.                                                              |
 | `compaction-retry-failures.ts` | Failure handlers: summary token-cap, overflow, transient, context-window, threshold.                                                 |
 | `compaction-retry-triggers.ts` | Retry triggers (compaction, overflow, fail-safe dispatch) and turn-end retry reset.                                                  |
-| `compaction-chunked.ts`        | Entry for bounded chunked summarization: the chunk chain, message serializer, test seam; re-exports the two parts.                   |
+| `compaction-chunked.ts`        | Facade for bounded chunked summarization; re-exports the chunk chain, model route, planning and recovery parts.                      |
+| `compaction-chunked-model.ts`  | Chunk chain with utilityModel candidate route and fresh session-model fallback, message serializer, summary notes.                   |
+| `compaction-chunked-route.ts`  | Chunked summary result/error types, forced-failure test seam, utilityModel-then-session candidate list.                              |
 | `compaction-chunked-plan.ts`   | Chunk sizing constants, unit grouping, chunk packing, previous-summary lookup.                                                       |
 | `compaction-chunked-fold.ts`   | Fold-shrink rung: prompt strings, fold-compression rewrite call, deterministic head-and-tail reduction.                              |
 | `compaction-partial.ts`        | Bounded partial-prefix summary boundary resolution and native non-cancel compaction fallbacks (keeps unsummarized remainder live).   |
