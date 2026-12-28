@@ -71,6 +71,24 @@ function estimateSessionSize(ctx: ExtensionContext): number {
   }
 }
 
+/** Count entries a model actually sees after the last persisted compaction cut. */
+export function countLiveBranchEntries(branch: unknown): number {
+  if (!Array.isArray(branch) || branch.length === 0) return 0;
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const e = branch[i] as { type?: string; firstKeptEntryId?: unknown } | null;
+    if (e && e.type === "compaction") {
+      if (typeof e.firstKeptEntryId === "string") {
+        const idx = branch.findIndex(
+          (b) => (b as { id?: string } | null)?.id === e.firstKeptEntryId,
+        );
+        if (idx >= 0) return branch.length - idx;
+      }
+      return branch.length - (i + 1);
+    }
+  }
+  return branch.length;
+}
+
 function shouldRotate(ctx: ExtensionContext): { needed: boolean; reason: string } {
   const state = _sessionRotationState();
   const size = estimateSessionSize(ctx);
@@ -139,7 +157,8 @@ export function registerRotationHandlers(pi: ExtensionAPI): void {
       try {
         const sm = ctx.sessionManager as { getBranch?(): unknown[] };
         const branch = sm.getBranch?.() ?? [];
-        if (branch.length > 150) {
+        const liveDepth = countLiveBranchEntries(branch);
+        if (liveDepth > 150) {
           const timeSinceDeepBranchWhisper = state.lastDeepBranchWhisperTimestamp
             ? Date.now() - state.lastDeepBranchWhisperTimestamp
             : Infinity;
@@ -162,14 +181,13 @@ export function registerRotationHandlers(pi: ExtensionAPI): void {
                       text: [
                         "## Session Branch Depth Notice",
                         "",
-                        `The current branch is ${branch.length} entries deep. Deep branches can slow down context operations.`,
+                        `The live branch context holds ${liveDepth} entries after the last compaction boundary (compacted-away file history is not counted).`,
                         "",
-                        "To keep the session manageable:",
-                        "1. **`context_navigate(action='tag')`** - mark a checkpoint before continuing on a long thread",
-                        "2. **`context_compress`** - compress completed work mid-session",
-                        "3. **`finalize()`** - when done with current work; rotates session with summary",
+                        "To keep the live context compact while continuing your current task:",
+                        "1. **`context_compress(action='compact')`** - summarize older context and keep the summary",
+                        "2. **`context_navigate(action='tag')`** - checkpoint milestones before compacting",
                         "",
-                        "These are non-urgent suggestions - take them when natural in your workflow.",
+                        "Never call `finalize()` just to reduce context: it marks the task complete and does not compact it.",
                       ].join("\n"),
                     },
                   ],
@@ -221,20 +239,13 @@ export function registerRotationHandlers(pi: ExtensionAPI): void {
       state.continuationSummary = buildContinuationSummary(ctx);
       state.pendingRotation = true;
 
-      // Off the run-stop lane while a run is streaming. `followUp` drains
-      // one message per run stop, so a notice queued there waits for the
-      // agent to stop - the measured median was 12 minutes, and 15 of 24
-      // notices landed after the agent had already taken the action they
-      // asked for. While streaming, park it: pi-core flushes parked
-      // messages at the same `turn_end`, after handler dispatch. When the
-      // session is idle, keep the wake - a parked notice would never start
-      // a turn. `ctx.isIdle()` is probed at the same moment pi-core reads
-      // its own `isStreaming`; a race lands in a branch that either parks or
-      // appends, both safe, and the wake gate covers the pre-flight window.
-      const idle = typeof ctx.isIdle === "function" ? ctx.isIdle() : true;
-      const deliveryOptions = idle
-        ? { triggerTurn: true }
-        : { delivery: "park" as const, deliverAs: "steer" };
+      // Advisory-only delivery: ALWAYS park on the steer lane and NEVER wake
+      // an idle session (`triggerTurn: true`). Waking an idle agent just to
+      // tell it the JSONL file grew starts a fresh paid LLM turn whose sole
+      // output is reacting to a size notice - and that extra turn can itself
+      // hit provider socket errors and trigger model-fallback cascades right
+      // after compaction/settle.
+      const deliveryOptions = { delivery: "park" as const, deliverAs: "steer" };
 
       // Notify agent - ONCE - with identity-framed language (not compliance directives)
       sendTrackedMessage(
@@ -250,14 +261,15 @@ export function registerRotationHandlers(pi: ExtensionAPI): void {
                 "",
                 reason,
                 "",
-                "The session has grown large. To keep working smoothly:",
-                "1. **`context_compress(action='archive', startIndex, endIndex, topic, summary)`** - archive completed work and keep the live session running",
-                "2. **`memory_store(...)`** - preserve critical facts before compression",
-                "3. **`finalize()`** - when the current work is done; rotates the session with a summary",
+                "Note: session JSONL file size includes compacted-away history on disk and is not itself model context.",
+                "First check live context usage (`context_inspect(detail='quick')`, cold tool: tool_search first): if live context tokens are comfortable, keep working and ignore this notice.",
+                "If older live context is heavy:",
+                "1. **`context_compress(action='compact')`** - summarize older context while keeping a summary",
+                "2. **`context_compress(action='archive', ...)`** - archive a completed range with a summary",
+                "3. **`memory_store(...)`** - preserve critical facts before compacting",
                 "",
-                "If this stamp predates your last `context_compress`/`finalize`, this notice is already satisfied; ignore it.",
-                "",
-                "Taking any of these actions will reset the session counter for 25 turns.",
+                "Do not call `finalize()` for context relief: it marks the task complete and does not compact context.",
+                "Running `context_compress` resets this session counter; until then only a 25-turn cooldown applies.",
               ].join("\n"),
             },
           ],
@@ -285,6 +297,14 @@ export function registerRotationHandlers(pi: ExtensionAPI): void {
         state.actionTaken = true;
         state.actionTakenAtTurn = state.turnsSinceRotation;
         log.info(`Rotation action recorded: ${event.toolName} at turn ${state.turnsSinceRotation}`);
+      }
+      if (event.toolName === "context_compress" && !event.isError) {
+        state.turnsSinceRotation = 0;
+        state.lastNudgeTurn = 0;
+        state.lastNudgeTimestamp = 0;
+        state.nudgeCount = 0;
+        state.pendingRotation = false;
+        log.info("Rotation turn counter reset by context_compress");
       }
     } catch (err) {
       log.error("tool_end action tracking error:", err);
@@ -347,6 +367,21 @@ export function registerRotationHandlers(pi: ExtensionAPI): void {
 // Prevents stale state from leaking between sessions.
 
 export function registerSessionShutdownHandler(pi: ExtensionAPI): void {
+  pi.on("session_compact", async () => {
+    try {
+      const state = _sessionRotationState();
+      state.turnsSinceRotation = 0;
+      state.lastNudgeTurn = 0;
+      state.lastNudgeTimestamp = 0;
+      state.nudgeCount = 0;
+      state.pendingRotation = false;
+      state.actionTaken = true;
+      state.actionTakenAtTurn = 0;
+    } catch {
+      /* counter reset is best-effort */
+    }
+  });
+
   pi.on(SESSION_SHUTDOWN, async (_event: unknown, ctx: ExtensionContext) => {
     log.debug("Session shutdown: clearing compaction retry state and intercept");
     const cmState = getCmState(ctx);

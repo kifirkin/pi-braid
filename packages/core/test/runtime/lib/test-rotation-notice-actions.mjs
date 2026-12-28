@@ -13,8 +13,8 @@
  *   - the turn arm fires once the file has actually grown (the co-trigger), so a
  *     long session is not silenced, only made honest;
  *   - the size arm and the age arm still fire on their own;
- *   - the notice's first offered action does not end the session, and the
- *     session-ending action is still offered as one option among others.
+ *   - no offered context action ends the session: finalize() marks a task
+ *     complete without compacting context, so it is never listed as relief.
  *
  * Run: node test/runtime/lib/test-rotation-notice-actions.mjs
  * (built first: npm run build)
@@ -209,8 +209,9 @@ test("the notice's first offered action does not end the session", async () => {
     `the first action must be one a live seat can take: ${numbered[0]}`,
   );
   assert.match(numbered[0], /context_compress/, "a live seat can archive");
-  assert.ok(
+  assert.equal(
     numbered.some((line) => line.includes("finalize")),
-    "ending the session stays one option among others",
+    false,
+    "finalize() never appears as a numbered context-relief action (it completes tasks, not compacts)",
   );
 });

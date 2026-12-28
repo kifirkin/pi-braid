@@ -67,10 +67,55 @@ function simpleHash(s: string): number {
  * @param ctx - ExtensionContext to access session entries
  * @returns DensityResult with aggregate metrics
  */
+/**
+ * Live entries for density measurement: when sessionManager exposes the
+ * current branch, take only entries from the newest compaction's
+ * `firstKeptEntryId` onward (what pi-core buildContextEntries keeps live),
+ * not the whole file's pre-compaction ancestors and abandoned branches.
+ * Raw all-file `getEntries()` made `duplicates` and `totalTokens` accumulate
+ * compacted-away history forever and fired false "near-duplicate" nudges.
+ */
+export function collectLiveDensityEntries(sessionManager: unknown): any[] {
+  const sm = sessionManager as {
+    getBranch?: () => any[];
+    getEntries?: () => any[];
+  } | null;
+  try {
+    if (typeof sm?.getBranch === "function") {
+      const branch = sm.getBranch() ?? [];
+      let lastCompactIdx = -1;
+      for (let i = branch.length - 1; i >= 0; i--) {
+        if (branch[i]?.type === "compaction") {
+          lastCompactIdx = i;
+          break;
+        }
+      }
+      if (lastCompactIdx >= 0) {
+        const keepId = branch[lastCompactIdx]?.firstKeptEntryId;
+        let start = lastCompactIdx + 1;
+        if (typeof keepId === "string") {
+          const idx = branch.findIndex((e: any) => e?.id === keepId);
+          if (idx >= 0) start = idx;
+        }
+        const live = branch.slice(start);
+        const sumText = branch[lastCompactIdx]?.summary;
+        if (typeof sumText === "string" && sumText.trim()) {
+          return [{ type: "message", message: { role: "assistant", content: sumText } }, ...live];
+        }
+        return live;
+      }
+      return branch;
+    }
+    return sm?.getEntries?.() ?? [];
+  } catch {
+    return [];
+  }
+}
+
 export function evaluateContextDensity(ctx: ExtensionContext): DensityResult {
   let entries: any[] = [];
   try {
-    entries = ctx.sessionManager?.getEntries?.() ?? [];
+    entries = collectLiveDensityEntries(ctx.sessionManager);
   } catch {
     /* fallback: empty */
   }

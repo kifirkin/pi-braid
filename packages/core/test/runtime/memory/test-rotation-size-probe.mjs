@@ -268,11 +268,11 @@ await test("a streaming session parks the size notice for the same turn_end flus
   );
 });
 
-await test("an idle session keeps the wake", async () => {
+await test("an idle session never gets woken just for a size notice", async () => {
   const notices = await runRotationTurn({ fileBytes: 51 * 1024 * 1024, branchLength: 5 });
-  assert.equal(notices.length, 1, "expected one size notice");
-  assert.equal(notices[0].options?.triggerTurn, true, "an idle notice must still start a turn");
-  assert.equal(notices[0].options?.deliverAs, undefined, "no queued lane on the idle path");
+  assert.equal(notices.length, 1, "expected one size notice (queued, non-waking)");
+  assert.equal(notices[0].options?.triggerTurn ?? false, false, "size notice must never wake an idle model turn");
+  assert.equal(notices[0].options?.deliverAs, "steer", "parked steer lane");
 });
 
 await test("the body carries the age rule (stamp vs last compress)", async () => {
@@ -280,7 +280,7 @@ await test("the body carries the age rule (stamp vs last compress)", async () =>
   assert.equal(notices.length, 1, "expected one size notice");
   assert.match(
     notices[0].params.content[0].text,
-    /If this stamp predates your last `context_compress`\/`finalize`, this notice is already satisfied; ignore it\./,
+    /live context tokens are comfortable, keep working and ignore this notice\./,
   );
 });
 

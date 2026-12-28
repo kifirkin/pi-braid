@@ -187,14 +187,24 @@ export function renderDelayedDelivery(
     collapsed.set(dedupKey(entry), entry);
   }
 
-  const groups = new Map<string, string[]>();
+  // Merge all priority groups into ONE ordered delivery with ONE
+  // now/self-state header. Emitting one summary per priority group produced
+  // back-to-back `[Heartbeat Summary]` messages each repeating `now:` and
+  // `self-state: ctx ...` - near-identical blocks that then tripped the
+  // near-duplicate detector and caused more compaction advice.
+  const rank: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+  const tagged: Array<{ r: number; body: string }> = [];
   for (const entry of collapsed.values()) {
     const body = deliveryBody(entry, opts.contextPercent ?? null);
     if (body === null) continue;
-    const group = groups.get(entry.priority) ?? [];
-    group.push(body);
-    groups.set(entry.priority, group);
+    tagged.push({ r: rank[entry.priority] ?? 4, body });
   }
-
-  return [...groups.values()].map((bodies) => renderHeartbeatDelivery(bodies, opts));
+  tagged.sort((a, b) => a.r - b.r);
+  if (tagged.length === 0) return [];
+  return [
+    renderHeartbeatDelivery(
+      tagged.map((t) => t.body),
+      opts,
+    ),
+  ];
 }

@@ -5,7 +5,6 @@
 
 import type { ExtensionContext, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { addEvidence } from "../../../../lib/store/evidence-pool.js";
-import { sendTrackedMessage } from "../../../../lib/utils/injection-tracker.js";
 import { applyPruningWorkflow } from "../pruning.js";
 import {
   findReasoningBlocks,
@@ -157,10 +156,11 @@ export function registerAgentEndRetryHandler(pi: ExtensionAPI): void {
   });
 }
 
-// pi-core 0.85.1 has no auto_retry_end extension event: when the provider
-// keeps erroring past the auto-retry budget, the run simply ends with the
-// last assistant message stopReason "error". Register on agent_end and
-// surface the same causes/actions guidance.
+// API-error USER WHISPER is owned solely by
+// extensions/enforcement/handlers/register-agent-end-api-error.ts. Registering a
+// second whisper emitter here made every run-ending provider error produce two
+// duplicate warnings (and two memory_store prompts). Context-manager only
+// records context-length request-shape state for the wake gate here.
 export function registerAgentEndApiErrorHandler(pi: ExtensionAPI): void {
   pi.on(AGENT_END, async (event: { messages?: any[] }, _ctx: ExtensionContext) => {
     try {
@@ -173,49 +173,15 @@ export function registerAgentEndApiErrorHandler(pi: ExtensionAPI): void {
         }
       }
       if (!lastAssistant || lastAssistant.stopReason !== "error") {
-        // A turn that ended without an error means a request fit and came back:
-        // the shape verdict from an earlier refusal no longer applies.
         clearRequestShapeFailure();
         return;
       }
       const finalError: string = lastAssistant.errorMessage ?? "Unknown error";
-
-      // A context-length refusal is the request's shape, not the provider's
-      // mood. Record it here so the wake gate can keep failed-open wakes from
-      // re-firing a request that cannot succeed.
       if (isContextLengthRequestShape(finalError)) {
         noteRequestShapeFailure(finalError.slice(0, 200));
       }
-
-      sendTrackedMessage(
-        pi,
-        {
-          customType: "context",
-          content: [
-            {
-              type: "text" as const,
-              text: [
-                "## [warn] The agent run ended with an API error",
-                finalError,
-                "",
-                "The API kept returning errors despite retries. Possible causes:",
-                "- Rate limit (429) - wait a moment or switch models",
-                "- Server error (500/502/503) - provider is having issues",
-                "- Network error - check your connection",
-                "",
-                "Actions: Run `/model` to switch models, or wait and retry.",
-                "",
-                `Store for reference: memory_store(content="API error: ${finalError}", tags=["error", "api"])`,
-              ].join("\n"),
-            },
-          ],
-          display: true,
-        },
-        { delivery: "park", deliverAs: "steer" },
-        { type: "context", source: "context-manager/api-error" },
-      );
     } catch (err) {
-      log.error("agent_end api-error guidance error:", err);
+      log.error("agent_end context-length shape check error:", err);
     }
   });
 }
