@@ -105,6 +105,27 @@ export const DEFAULT_VOICE = {
   bargeIn: false,
   bargeInOwnerOnly: true,
   aec: true,
+  brain: {
+    baseUrl: "https://llm.agent-zero.ai/v1",
+    model: "qwen-3-8-flash",
+    fallbackModels: [],
+    keyEnvs: ["AGENT_ZERO_API_KEY_P0"],
+    maxTokens: 300,
+    timeoutMs: 8000,
+    reasoningEffort: "none",
+  },
+  speechHttp: {
+    model: "realtime-1-mini",
+    baseUrl: "https://api.fish.audio/v1",
+    dailyBudgetUsd: 0.5,
+    maxTurnsPerMinute: 20,
+    maxInputAudioSec: 15,
+    maxHistoryAudioSec: 120,
+    idleTimeoutMs: 20000,
+    maxRequestMs: 60000,
+    fallbackToPipeline: true,
+    contextHints: [],
+  },
   asr: { engine: "parakeet" },
   tts: {
     referenceId: "8ff3d6856bb34a839a0aba13485b3721",
@@ -121,6 +142,29 @@ export const DEFAULT_VOICE = {
     dailyMaxSpendUsd: 2.0,
     idleDisconnectMs: 45000,
   },
+};
+
+/** Generative VLM planner used as a fallback/assist beside the JEV controller.
+ *  "adaptive" runs JEV first on rich-AX screens and asks the VLM only when JEV
+ *  fails or the screen has no usable AX targets (canvas/games). */
+export const DEFAULT_PLANNER = {
+  mode: "adaptive",
+  baseUrl: "https://llm.agent-zero.ai/v1",
+  model: "qwen3-vl-235b-a22b",
+  fallbackModels: ["qwen-3-8-flash"],
+  keyEnvs: ["AGENT_ZERO_API_KEY_P0"],
+  maxTokens: 1536,
+  timeoutMs: 25000,
+  reasoningEffort: null,
+  captureMaxEdge: 1280,
+  jpegQuality: 75,
+  maxPromptElements: 60,
+  maxRecentActions: 5,
+  maxSequenceSteps: 12,
+  maxSequenceDurationMs: 4000,
+  adaptiveMinNonChromeElements: 4,
+  maxAssistStreakOnRichAx: 6,
+  maxFailuresBeforeAssist: 2,
 };
 
 export const DEFAULT_CAPSULE = {
@@ -189,8 +233,22 @@ export function defaultConfig() {
       fallbackModels: [...DEFAULT_STRING_HELPER.fallbackModels],
       keyEnvs: [...DEFAULT_STRING_HELPER.keyEnvs],
     },
+    planner: {
+      ...DEFAULT_PLANNER,
+      fallbackModels: [...DEFAULT_PLANNER.fallbackModels],
+      keyEnvs: [...DEFAULT_PLANNER.keyEnvs],
+    },
     voice: {
       ...DEFAULT_VOICE,
+      brain: {
+        ...DEFAULT_VOICE.brain,
+        fallbackModels: [...DEFAULT_VOICE.brain.fallbackModels],
+        keyEnvs: [...DEFAULT_VOICE.brain.keyEnvs],
+      },
+      speechHttp: {
+        ...DEFAULT_VOICE.speechHttp,
+        contextHints: [...DEFAULT_VOICE.speechHttp.contextHints],
+      },
       asr: { ...DEFAULT_VOICE.asr },
       tts: { ...DEFAULT_VOICE.tts },
       realtime: { ...DEFAULT_VOICE.realtime },
@@ -491,6 +549,81 @@ function validateLive(user, path, warnings) {
   }
 }
 
+function validatePlanner(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(Object.keys(DEFAULT_PLANNER));
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    const value = user[key];
+    if (key === "mode") {
+      if (!["adaptive", "jev", "generative"].includes(value)) {
+        fail(
+          at,
+          `must be "adaptive", "jev" or "generative" (got ${JSON.stringify(value)})`,
+        );
+      }
+    } else if (key === "baseUrl") {
+      expectString(value, at);
+      let parsed;
+      try {
+        parsed = new URL(value);
+      } catch {
+        fail(at, `is not a valid URL: ${value}`);
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        fail(at, "must use http or https");
+      }
+    } else if (key === "model") {
+      expectString(value, at);
+    } else if (key === "fallbackModels") {
+      if (
+        !Array.isArray(value) ||
+        value.some((m) => typeof m !== "string" || !m.trim())
+      ) {
+        fail(at, "must be an array of non-empty strings");
+      }
+    } else if (key === "keyEnvs") {
+      expectStringArray(value, at);
+    } else if (key === "reasoningEffort") {
+      if (
+        value !== null &&
+        !["none", "minimal", "low", "medium", "high"].includes(value)
+      ) {
+        fail(
+          at,
+          `must be null or one of none, minimal, low, medium, high (got ${JSON.stringify(value)})`,
+        );
+      }
+    } else if (key === "maxTokens") {
+      expectFiniteNumber(value, at, { integer: true, min: 256, max: 8192 });
+    } else if (key === "timeoutMs") {
+      expectFiniteNumber(value, at, { integer: true, min: 5000, max: 120000 });
+    } else if (key === "captureMaxEdge") {
+      expectFiniteNumber(value, at, { integer: true, min: 640, max: 1920 });
+    } else if (key === "jpegQuality") {
+      expectFiniteNumber(value, at, { integer: true, min: 40, max: 95 });
+    } else if (key === "maxPromptElements") {
+      expectFiniteNumber(value, at, { integer: true, min: 20, max: 150 });
+    } else if (key === "maxRecentActions") {
+      expectFiniteNumber(value, at, { integer: true, min: 0, max: 10 });
+    } else if (key === "maxSequenceSteps") {
+      expectFiniteNumber(value, at, { integer: true, min: 1, max: 32 });
+    } else if (key === "maxSequenceDurationMs") {
+      expectFiniteNumber(value, at, { integer: true, min: 200, max: 10000 });
+    } else if (key === "adaptiveMinNonChromeElements") {
+      expectFiniteNumber(value, at, { integer: true, min: 1, max: 30 });
+    } else if (key === "maxAssistStreakOnRichAx") {
+      expectFiniteNumber(value, at, { integer: true, min: 1, max: 20 });
+    } else if (key === "maxFailuresBeforeAssist") {
+      expectFiniteNumber(value, at, { integer: true, min: 1, max: 5 });
+    }
+  }
+}
+
 function validateStringHelper(user, path, warnings) {
   expectObject(user, path);
   const allowed = new Set(Object.keys(DEFAULT_STRING_HELPER));
@@ -634,10 +767,10 @@ function validateVoiceSection(user, path, base, warnings) {
     } else if (key === "speakerMinDurationSec") {
       expectFiniteNumber(value, at, { min: 0.1, max: 10 });
     } else if (key === "mode") {
-      if (!["pipeline", "local", "realtime"].includes(value)) {
+      if (!["pipeline", "local", "realtime", "speech-http"].includes(value)) {
         fail(
           at,
-          `must be "pipeline", "local" or "realtime" (got ${JSON.stringify(value)})`,
+          `must be "pipeline", "local", "realtime" or "speech-http" (got ${JSON.stringify(value)})`,
         );
       }
     } else if (key === "acks") {
@@ -652,6 +785,135 @@ function validateVoiceSection(user, path, base, warnings) {
     ) {
       if (typeof value !== "boolean") {
         fail(at, "must be a boolean");
+      }
+    } else if (key === "brain") {
+      expectObject(value, at);
+      const brainAllowed = new Set(Object.keys(base.brain));
+      for (const field of Object.keys(value)) {
+        const fieldPath = `${at}.${field}`;
+        if (!brainAllowed.has(field)) {
+          warnings.push(`unknown config key "${fieldPath}" ignored`);
+          continue;
+        }
+        const fieldValue = value[field];
+        if (field === "baseUrl") {
+          expectString(fieldValue, fieldPath);
+          let parsed;
+          try {
+            parsed = new URL(fieldValue);
+          } catch {
+            fail(fieldPath, `is not a valid URL: ${fieldValue}`);
+          }
+          if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+            fail(fieldPath, "must use http or https");
+          }
+        } else if (field === "model") {
+          expectString(fieldValue, fieldPath);
+        } else if (field === "fallbackModels") {
+          if (
+            !Array.isArray(fieldValue) ||
+            fieldValue.some((m) => typeof m !== "string" || !m.trim())
+          ) {
+            fail(fieldPath, "must be an array of non-empty strings");
+          }
+        } else if (field === "keyEnvs") {
+          expectStringArray(fieldValue, fieldPath);
+        } else if (field === "maxTokens") {
+          expectFiniteNumber(fieldValue, fieldPath, {
+            integer: true,
+            min: 32,
+            max: 4096,
+          });
+        } else if (field === "timeoutMs") {
+          expectFiniteNumber(fieldValue, fieldPath, {
+            integer: true,
+            min: 1000,
+            max: 60000,
+          });
+        } else if (field === "reasoningEffort") {
+          if (
+            fieldValue !== null &&
+            !["none", "minimal", "low", "medium", "high"].includes(fieldValue)
+          ) {
+            fail(
+              fieldPath,
+              `must be null or one of none, minimal, low, medium, high (got ${JSON.stringify(fieldValue)})`,
+            );
+          }
+        }
+      }
+    } else if (key === "speechHttp") {
+      expectObject(value, at);
+      const shAllowed = new Set(Object.keys(base.speechHttp));
+      for (const field of Object.keys(value)) {
+        const fieldPath = `${at}.${field}`;
+        if (!shAllowed.has(field)) {
+          warnings.push(`unknown config key "${fieldPath}" ignored`);
+          continue;
+        }
+        const fieldValue = value[field];
+        if (field === "baseUrl") {
+          expectString(fieldValue, fieldPath);
+          let parsed;
+          try {
+            parsed = new URL(fieldValue);
+          } catch {
+            fail(fieldPath, `is not a valid URL: ${fieldValue}`);
+          }
+          if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+            fail(fieldPath, "must use http or https");
+          }
+        } else if (field === "model") {
+          expectString(fieldValue, fieldPath);
+        } else if (field === "dailyBudgetUsd") {
+          expectFiniteNumber(fieldValue, fieldPath, { min: 0.05, max: 50 });
+        } else if (field === "maxTurnsPerMinute") {
+          expectFiniteNumber(fieldValue, fieldPath, {
+            integer: true,
+            min: 1,
+            max: 60,
+          });
+        } else if (field === "maxInputAudioSec") {
+          expectFiniteNumber(fieldValue, fieldPath, { min: 2, max: 30 });
+        } else if (field === "maxHistoryAudioSec") {
+          expectFiniteNumber(fieldValue, fieldPath, { min: 0, max: 240 });
+        } else if (field === "idleTimeoutMs") {
+          expectFiniteNumber(fieldValue, fieldPath, {
+            integer: true,
+            min: 16000,
+            max: 120000,
+          });
+        } else if (field === "maxRequestMs") {
+          expectFiniteNumber(fieldValue, fieldPath, {
+            integer: true,
+            min: 20000,
+            max: 180000,
+          });
+        } else if (field === "fallbackToPipeline") {
+          if (typeof fieldValue !== "boolean") {
+            fail(fieldPath, "must be a boolean");
+          }
+        } else if (field === "contextHints") {
+          if (!Array.isArray(fieldValue)) {
+            fail(fieldPath, "must be an array of strings");
+          }
+          if (fieldValue.length > 30) {
+            fail(fieldPath, "must be an array of at most 30 strings");
+          }
+          fieldValue.forEach((hint, i) => {
+            if (
+              typeof hint !== "string" ||
+              hint.length < 1 ||
+              hint.length > 40 ||
+              /[<>\x00-\x1f\x7f]/.test(hint)
+            ) {
+              fail(
+                `${fieldPath}[${i}]`,
+                "must be 1..40 chars without <, > or control characters",
+              );
+            }
+          });
+        }
       }
     } else if (key === "asr") {
       expectObject(value, at);
@@ -902,8 +1164,22 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
       fallbackModels: [...base.stringHelper.fallbackModels],
       keyEnvs: [...base.stringHelper.keyEnvs],
     },
+    planner: {
+      ...base.planner,
+      fallbackModels: [...base.planner.fallbackModels],
+      keyEnvs: [...base.planner.keyEnvs],
+    },
     voice: {
       ...base.voice,
+      brain: {
+        ...base.voice.brain,
+        fallbackModels: [...base.voice.brain.fallbackModels],
+        keyEnvs: [...base.voice.brain.keyEnvs],
+      },
+      speechHttp: {
+        ...base.voice.speechHttp,
+        contextHints: [...base.voice.speechHttp.contextHints],
+      },
       asr: { ...base.voice.asr },
       tts: { ...base.voice.tts },
       realtime: { ...base.voice.realtime },
@@ -927,6 +1203,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
     loop: validateLoop,
     tools: validateTools,
     stringHelper: validateStringHelper,
+    planner: validatePlanner,
     voice: validateVoice,
     confirm: validateConfirm,
     live: validateLive,
@@ -972,6 +1249,14 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
   ) {
     fail("voice.tts.fallbackModel", "must differ from voice.tts.model");
   }
+  if (
+    config.voice.speechHttp.maxRequestMs < config.voice.speechHttp.idleTimeoutMs
+  ) {
+    fail(
+      "voice.speechHttp.maxRequestMs",
+      "must be >= voice.speechHttp.idleTimeoutMs",
+    );
+  }
   if (config.provider !== null) {
     if (!config.providers.some((p) => p.id === config.provider)) {
       fail(
@@ -1014,8 +1299,22 @@ export function applyEnvOverrides(config, { env = process.env } = {}) {
       fallbackModels: [...config.stringHelper.fallbackModels],
       keyEnvs: [...config.stringHelper.keyEnvs],
     },
+    planner: {
+      ...config.planner,
+      fallbackModels: [...config.planner.fallbackModels],
+      keyEnvs: [...config.planner.keyEnvs],
+    },
     voice: {
       ...config.voice,
+      brain: {
+        ...config.voice.brain,
+        fallbackModels: [...config.voice.brain.fallbackModels],
+        keyEnvs: [...config.voice.brain.keyEnvs],
+      },
+      speechHttp: {
+        ...config.voice.speechHttp,
+        contextHints: [...config.voice.speechHttp.contextHints],
+      },
       asr: { ...config.voice.asr },
       tts: { ...config.voice.tts },
       realtime: { ...config.voice.realtime },
