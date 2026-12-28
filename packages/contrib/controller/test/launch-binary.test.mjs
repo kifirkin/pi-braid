@@ -162,7 +162,7 @@ test("PATH lookup resolves symlinked realpath and spawns argv with shell false",
     spawnImpl,
     fsImpl,
     pathEnv: `relative-dir:/missing-dir:/opt/tools:/usr/bin`,
-    homedir: "/home/tester",
+    homedir: "/tmp/tester-home",
     startupWindowMs: 25,
   });
   const result = await launch({
@@ -182,7 +182,7 @@ test("PATH lookup resolves symlinked realpath and spawns argv with shell false",
   assert.equal(calls[0].opts.shell, false);
   assert.equal(calls[0].opts.detached, true);
   assert.deepEqual(calls[0].opts.stdio, ["ignore", "pipe", "pipe"]);
-  assert.equal(calls[0].opts.cwd, "/home/tester");
+  assert.equal(calls[0].opts.cwd, "/tmp/tester-home");
   assert.deepEqual(Object.keys(calls[0].opts.env).sort(), ["HOME", "PATH"]);
   assert.equal(child.unrefCalled, true);
   assert.doesNotThrow(() => {
@@ -196,7 +196,7 @@ test("slash binary resolves against cwd, and missing/cwd errors never spawn", as
       "/work/bin/tool": { executable: true },
       "/opt/not-exec": { executable: false },
     },
-    dirs: ["/work", "/home/tester"],
+    dirs: ["/work", "/tmp/tester-home"],
   });
   let spawnCount = 0;
   const launch = createLaunchBinaryAdapter({
@@ -206,7 +206,7 @@ test("slash binary resolves against cwd, and missing/cwd errors never spawn", as
       return makeFakeChild();
     },
     pathEnv: "/usr/bin",
-    homedir: "/home/tester",
+    homedir: "/tmp/tester-home",
     startupWindowMs: 15,
   });
   const rel = await launch({ binary: "./bin/tool", args: [], cwd: "/work" });
@@ -229,7 +229,7 @@ test("early nonzero exit and spawn error events fail with bounded details", asyn
   const exiting = createLaunchBinaryAdapter({
     fsImpl,
     pathEnv: "/usr/bin",
-    homedir: "/home/tester",
+    homedir: "/tmp/tester-home",
     startupWindowMs: 500,
     spawnImpl: () => {
       const child = makeFakeChild(7001);
@@ -249,7 +249,7 @@ test("early nonzero exit and spawn error events fail with bounded details", asyn
   const failingSpawn = createLaunchBinaryAdapter({
     fsImpl,
     pathEnv: "/usr/bin",
-    homedir: "/home/tester",
+    homedir: "/tmp/tester-home",
     startupWindowMs: 500,
     spawnImpl: () => {
       const child = makeFakeChild(7002);
