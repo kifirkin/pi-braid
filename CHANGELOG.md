@@ -53,6 +53,18 @@ record; the tag scheme above applies unchanged.
 
 ---
 
+## Core 0.56.2: Windows-safe global npm root, pi lookup and branch deletion (2026-12-28)
+
+Fixes GitHub issue #1 (reported by sayoub): on Windows `execSync` runs through `cmd.exe`, where POSIX redirection and the `true` command do not exist. Global npm root lookup now runs `npm root -g` with stderr ignored through stdio options so it returns the global root and prints nothing on failure; running `pi` lookup uses `where pi` on Windows and `which pi` on POSIX with stderr ignored and splits `PATH` with `path.delimiter` so Windows drive letters survive (also recognizing `pi.exe` and `pi.cmd` and checking `.bin` paths with either separator); worker branch deletion uses shell-free `execFileSync` argv for `git branch -D`, so branches are actually deleted on Windows while nonexistent branches still fail without throwing. Covered by new unit, temporary-repo and source-guard tests.
+
+---
+
+## Contrib 0.16.1: verified failures drive VLM assist and cleaner type_text extraction (2026-12-28)
+
+In adaptive planner mode the VLM-assist failure streak read `recentActions` from the loop, but loop entries were written once at execution time with status `executed` and never updated when next-frame verification failed (`verified: false`, for example `text_missing`). The assist streak therefore stayed at zero on typed-text failures and JEV repeated bad typing without VLM assistance. `applyVerify` now folds explicit verification failures into the matching `recentActions` entry (setting `status` to `failed` with the verification reason, while `verified` true marks it verified and OCR-inconclusive `verified` null stays neutral), and `computeFailureStreakFromRecentActions` counts `verified === false` items. On the real loop this now triggers VLM assist at `maxFailuresBeforeAssist`. `extractTypedText` also strips a trailing explanatory parenthetical and trailing comma or semicolon from unquoted goal clauses, so a goal clause like `1.15 (digits ...), then ...` produces the literal `1.15` to type instead of typing the instruction words. Covered by a new loop-plus-planner test file and explicit controller regression suites.
+
+---
+
 ## Core 0.56.1: summarizing settle-only compaction, clean exit filtering, calmer whispers (2026-12-28)
 
 Supersedes an unpublished 0.56.0 cut with the live-branch density fallback for minimal `getBranch()` harnesses and `SESSION_COMPACT` / `SESSION_TREE` constants.
