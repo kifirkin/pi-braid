@@ -128,9 +128,8 @@ export async function executeAutoCompact(pi: ExtensionAPI, ctx: ExtensionContext
     // 3. Queue compaction through the shared safe settle scheduler: it fires
     // only at agent_settled while ctx.isIdle(), never aborting this turn, and
     // auto-resume is driven by the enforcement session_compact whisper.
-    const { scheduleCompactionAtBatchSettle } = await import(
-      "../context-manager/handlers/tools/context-compress/batch-settle.js"
-    );
+    const { scheduleCompactionAtBatchSettle } =
+      await import("../context-manager/handlers/tools/context-compress/batch-settle.js");
     scheduleCompactionAtBatchSettle(pi, ctx, {}, { kind: "compact" });
     log.warn("Auto-compaction queued for idle settle (escalation path)");
   } catch (err) {

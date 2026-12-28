@@ -15,13 +15,16 @@ function normalizeAbortSignal(value) {
 
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function runSequence(sequence, {
-  executeSubStep,
-  shouldAbort,
-  sleepImpl = defaultSleep,
-  maxAbortSliceMs = 50,
-  stopOnError = true,
-} = {}) {
+export async function runSequence(
+  sequence,
+  {
+    executeSubStep,
+    shouldAbort,
+    sleepImpl = defaultSleep,
+    maxAbortSliceMs = 50,
+    stopOnError = true,
+  } = {},
+) {
   const steps = Array.isArray(sequence) ? sequence : (sequence?.steps ?? []);
   if (!Array.isArray(steps) || steps.length === 0) {
     return {
@@ -37,8 +40,12 @@ export async function runSequence(sequence, {
   if (typeof executeSubStep !== "function") {
     throw new TypeError("runSequence: executeSubStep function is required");
   }
-  const abortCheck = typeof shouldAbort === "function" ? shouldAbort : () => false;
-  const sliceMs = Math.max(5, Math.min(200, Math.round(Number(maxAbortSliceMs) || 50)));
+  const abortCheck =
+    typeof shouldAbort === "function" ? shouldAbort : () => false;
+  const sliceMs = Math.max(
+    5,
+    Math.min(200, Math.round(Number(maxAbortSliceMs) || 50)),
+  );
   const subResults = [];
   const total = steps.length;
 
@@ -67,7 +74,12 @@ export async function runSequence(sequence, {
         remaining -= slice;
         const post = normalizeAbortSignal(await abortCheck());
         if (post.abort) {
-          subResults.push({ index: i, kind: "wait", ok: false, partialMs: waited });
+          subResults.push({
+            index: i,
+            kind: "wait",
+            ok: false,
+            partialMs: waited,
+          });
           return {
             completed: i,
             currentIndex: i,
@@ -88,14 +100,23 @@ export async function runSequence(sequence, {
     try {
       result = await executeSubStep(step, i);
     } catch (err) {
-      result = { ok: false, reason: `sub_step_exception:${err?.name ?? "Error"}` };
+      result = {
+        ok: false,
+        reason: `sub_step_exception:${err?.name ?? "Error"}`,
+      };
     }
     const ok = result != null && result.ok !== false;
     subResults.push({
       index: i,
       kind: step?.kind ?? "unknown",
       ok,
-      ...(ok ? {} : { reason: String(result?.reason ?? result?.error ?? "sub_step_failed").slice(0, 120) }),
+      ...(ok
+        ? {}
+        : {
+            reason: String(
+              result?.reason ?? result?.error ?? "sub_step_failed",
+            ).slice(0, 120),
+          }),
     });
     if (!ok && stopOnError) {
       return {
@@ -104,7 +125,9 @@ export async function runSequence(sequence, {
         total,
         aborted: false,
         failed: true,
-        reason: String(result?.reason ?? result?.error ?? "sub_step_failed").slice(0, 120),
+        reason: String(
+          result?.reason ?? result?.error ?? "sub_step_failed",
+        ).slice(0, 120),
         subResults,
       };
     }

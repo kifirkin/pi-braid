@@ -63,14 +63,19 @@ export function countNonChromeElements(state) {
   let count = 0;
   for (const el of readElements(state)) {
     if (!isObject(el)) continue;
-    const role = String(el.role ?? "").trim().toLowerCase();
+    const role = String(el.role ?? "")
+      .trim()
+      .toLowerCase();
     if (CHROME_AX_ROLES.includes(role)) continue;
     count += 1;
   }
   return count;
 }
 
-export function isThinAxState(state, minNonChromeElements = DEFAULT_ASSIST_MIN_NONCHROME) {
+export function isThinAxState(
+  state,
+  minNonChromeElements = DEFAULT_ASSIST_MIN_NONCHROME,
+) {
   return countNonChromeElements(state) < minNonChromeElements;
 }
 
@@ -83,7 +88,9 @@ export function computeFailureStreakFromRecentActions(recentActions) {
     const status = String(item.status ?? "").toLowerCase();
     const isFailure =
       FAILURE_STATUSES.has(status) ||
-      (status !== "done" && typeof item.reason === "string" && item.reason.length > 0);
+      (status !== "done" &&
+        typeof item.reason === "string" &&
+        item.reason.length > 0);
     if (!isFailure) break;
     streak += 1;
   }
@@ -114,8 +121,15 @@ function shouldAssistAfterJev(decision, recentActions, options) {
   if (IMMEDIATE_ASSIST_REASONS.has(reason)) {
     return { useAssist: true, reason: `jev_reason_${reason}` };
   }
-  if (outcome === "re-perceive" && reason !== "stale_frame" && reason !== "stale_state") {
-    return { useAssist: true, reason: `jev_re_perceive_${reason || "unknown"}` };
+  if (
+    outcome === "re-perceive" &&
+    reason !== "stale_frame" &&
+    reason !== "stale_state"
+  ) {
+    return {
+      useAssist: true,
+      reason: `jev_re_perceive_${reason || "unknown"}`,
+    };
   }
   const recentStreak = computeFailureStreakFromRecentActions(recentActions);
   const trackedStreak = options.executionFailureStreak;
@@ -147,7 +161,9 @@ export function createPlannerAssistRouter({
   maxAssistStreakOnRichAx = 6,
 } = {}) {
   if (!["adaptive", "jev", "generative"].includes(mode)) {
-    throw new Error(`planner assist router: invalid mode ${JSON.stringify(mode)}`);
+    throw new Error(
+      `planner assist router: invalid mode ${JSON.stringify(mode)}`,
+    );
   }
   let currentGoal = null;
   let assistSourceActive = false;
@@ -194,10 +210,18 @@ export function createPlannerAssistRouter({
       return { mode: "jev", reason: null };
     },
 
-    afterJev({ goal = null, state = null, jevDecision = null, recentActions = [] } = {}) {
+    afterJev({
+      goal = null,
+      state = null,
+      jevDecision = null,
+      recentActions = [],
+    } = {}) {
       ensureGoal(goal);
       if (mode !== "adaptive") {
-        return { mode: mode === "generative" ? "generative" : "jev", reason: mode };
+        return {
+          mode: mode === "generative" ? "generative" : "jev",
+          reason: mode,
+        };
       }
       const thinAx = isThinAxState(state, minNonChromeElements);
       if (assistSourceActive && thinAx) {

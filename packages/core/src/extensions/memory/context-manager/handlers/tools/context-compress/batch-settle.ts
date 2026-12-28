@@ -216,7 +216,10 @@ function coalesceIntoSlide(ctx: any, queue: PendingCompaction[]): PendingCompact
 }
 
 /** Pick ONE entry from the armed queue using first-armed / earliest-slide rules. */
-function pickCoalescedEntry(ctx: any, queue: PendingCompaction[]): { entry: PendingCompaction; summary: string } {
+function pickCoalescedEntry(
+  ctx: any,
+  queue: PendingCompaction[],
+): { entry: PendingCompaction; summary: string } {
   const first = queue[0]!;
   let chosen = first;
   let summary = queue.map((p) => p.kind).join(", ");

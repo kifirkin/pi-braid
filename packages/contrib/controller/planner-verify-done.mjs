@@ -57,9 +57,25 @@ export function createDoneVerifier({ complete } = {}) {
     throw new TypeError("createDoneVerifier: complete function is required");
   }
 
-  return async function verifyDone({ goal, claim = null, evidence = null, imageDataUrl, signal = null } = {}) {
-    if (typeof goal !== "string" || goal.trim() === "" || typeof imageDataUrl !== "string" || imageDataUrl === "") {
-      return { reached: false, verified: false, transportError: true, reason: "invalid_verify_input" };
+  return async function verifyDone({
+    goal,
+    claim = null,
+    evidence = null,
+    imageDataUrl,
+    signal = null,
+  } = {}) {
+    if (
+      typeof goal !== "string" ||
+      goal.trim() === "" ||
+      typeof imageDataUrl !== "string" ||
+      imageDataUrl === ""
+    ) {
+      return {
+        reached: false,
+        verified: false,
+        transportError: true,
+        reason: "invalid_verify_input",
+      };
     }
     const userContent = [
       {
@@ -67,8 +83,10 @@ export function createDoneVerifier({ complete } = {}) {
         text: JSON.stringify({
           goal: goal.slice(0, 600),
           claimedAnswer: claim == null ? "" : String(claim).slice(0, 300),
-          claimedEvidence: evidence == null ? "" : String(evidence).slice(0, 300),
-          instruction: "Is the goal's requested end state visibly satisfied on this screenshot? Reply only JSON with reached (boolean) and reason.",
+          claimedEvidence:
+            evidence == null ? "" : String(evidence).slice(0, 300),
+          instruction:
+            "Is the goal's requested end state visibly satisfied on this screenshot? Reply only JSON with reached (boolean) and reason.",
         }),
       },
       { type: "image_url", image_url: { url: imageDataUrl } },
@@ -81,16 +99,32 @@ export function createDoneVerifier({ complete } = {}) {
         signal,
       });
     } catch {
-      return { reached: false, verified: false, transportError: true, reason: "done_verify_transport_exception" };
+      return {
+        reached: false,
+        verified: false,
+        transportError: true,
+        reason: "done_verify_transport_exception",
+      };
     }
     if (!res || res.ok === false) {
-      return { reached: false, verified: false, transportError: true, reason: "done_verify_transport_error" };
+      return {
+        reached: false,
+        verified: false,
+        transportError: true,
+        reason: "done_verify_transport_error",
+      };
     }
-    const obj = res.parsed && typeof res.parsed === "object" && !Array.isArray(res.parsed)
-      ? res.parsed
-      : parseJsonObjectLocal(res.text);
+    const obj =
+      res.parsed && typeof res.parsed === "object" && !Array.isArray(res.parsed)
+        ? res.parsed
+        : parseJsonObjectLocal(res.text);
     if (!obj || typeof obj.reached !== "boolean") {
-      return { reached: false, verified: false, transportError: true, reason: "done_verify_unparseable" };
+      return {
+        reached: false,
+        verified: false,
+        transportError: true,
+        reason: "done_verify_unparseable",
+      };
     }
     return {
       reached: obj.reached,

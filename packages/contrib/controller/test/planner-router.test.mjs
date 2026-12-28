@@ -13,7 +13,12 @@ function richState(n = 8) {
     window_title: "Calculator",
     elements: [
       { id: "w", role: "window", label: "Calculator" },
-      ...Array.from({ length: n }, (_, i) => ({ id: `e${i}`, role: "button", label: `B${i}`, pressable: true })),
+      ...Array.from({ length: n }, (_, i) => ({
+        id: `e${i}`,
+        role: "button",
+        label: `B${i}`,
+        pressable: true,
+      })),
     ],
   };
 }
@@ -42,12 +47,22 @@ test("countNonChromeElements excludes chrome roles and accepts screen_state wrap
 test("mode jev never routes to generative even on thin-AX canvas or failures", () => {
   const r = createPlannerAssistRouter({ mode: "jev" });
   assert.equal(r.beforeJev({ goal: "play", state: canvasState() }).mode, "jev");
-  assert.equal(r.afterJev({ goal: "play", state: canvasState(), jevDecision: { outcome: "re-perceive", reason: "no_resolvable_target" } }).mode, "jev");
+  assert.equal(
+    r.afterJev({
+      goal: "play",
+      state: canvasState(),
+      jevDecision: { outcome: "re-perceive", reason: "no_resolvable_target" },
+    }).mode,
+    "jev",
+  );
 });
 
 test("mode generative always routes to generative", () => {
   const r = createPlannerAssistRouter({ mode: "generative" });
-  assert.equal(r.beforeJev({ goal: "calc", state: richState(10) }).mode, "generative");
+  assert.equal(
+    r.beforeJev({ goal: "calc", state: richState(10) }).mode,
+    "generative",
+  );
 });
 
 test("adaptive prefers JEV on rich-AX screens and never pre-skips JEV", () => {
@@ -63,7 +78,10 @@ test("adaptive skips JEV pre-call on thin-AX canvas and hands back to JEV once A
   assert.equal(pre1.reason, "thin_ax_no_jev_targets");
   r.noteDecisionSource("generative");
   // Still canvas -> stay on VLM without calling JEV.
-  assert.equal(r.beforeJev({ goal: "play DUNE2", state: canvasState() }).mode, "generative");
+  assert.equal(
+    r.beforeJev({ goal: "play DUNE2", state: canvasState() }).mode,
+    "generative",
+  );
   // AX appeared (native dialog over game) -> back to JEV on very next step.
   const richPre = r.beforeJev({ goal: "play DUNE2", state: richState(6) });
   assert.equal(richPre.mode, "jev");
@@ -84,8 +102,16 @@ test("JEV refusal and missing-field reasons trigger immediate VLM assist on rich
   for (const reason of reasons) {
     const r = createPlannerAssistRouter({ mode: "adaptive" });
     r.beforeJev({ goal: "goal", state: richState(10) });
-    const out = r.afterJev({ goal: "goal", state: richState(10), jevDecision: { outcome: "escalate", action: "ask", reason } });
-    assert.equal(out.mode, "generative", `reason ${reason} should trigger assist`);
+    const out = r.afterJev({
+      goal: "goal",
+      state: richState(10),
+      jevDecision: { outcome: "escalate", action: "ask", reason },
+    });
+    assert.equal(
+      out.mode,
+      "generative",
+      `reason ${reason} should trigger assist`,
+    );
   }
 });
 
@@ -94,7 +120,13 @@ test("JEV grid point fallback (fallbackFrom click_element) triggers assist inste
   const out = r.afterJev({
     goal: "click menu item",
     state: richState(2),
-    jevDecision: { outcome: "act", action: "click_point", x: 100, y: 200, fallbackFrom: "click_element" },
+    jevDecision: {
+      outcome: "act",
+      action: "click_point",
+      x: 100,
+      y: 200,
+      fallbackFrom: "click_element",
+    },
   });
   assert.equal(out.mode, "generative");
   assert.equal(out.reason, "jev_grid_point_fallback");
@@ -102,8 +134,16 @@ test("JEV grid point fallback (fallbackFrom click_element) triggers assist inste
 
 test("never assist around confirmation, hard safety floors, goal_reached, deliberate model_ask, or stale frame", () => {
   const cases = [
-    { outcome: "confirm", action: "run_shell", reason: "unsafe_requires_confirmation" },
-    { outcome: "confirm", action: "click_element", reason: "safety_floor_forbidden_label" },
+    {
+      outcome: "confirm",
+      action: "run_shell",
+      reason: "unsafe_requires_confirmation",
+    },
+    {
+      outcome: "confirm",
+      action: "click_element",
+      reason: "safety_floor_forbidden_label",
+    },
     { outcome: "stop", action: "stop", reason: "goal_reached" },
     { outcome: "escalate", action: "ask", reason: "model_ask" },
     { outcome: "re-perceive", action: "read_screen", reason: "stale_frame" },
@@ -112,7 +152,11 @@ test("never assist around confirmation, hard safety floors, goal_reached, delibe
   for (const jevDecision of cases) {
     const r = createPlannerAssistRouter({ mode: "adaptive" });
     const out = r.afterJev({ goal: "g", state: richState(8), jevDecision });
-    assert.equal(out.mode, "jev", `must not assist for ${JSON.stringify(jevDecision)}`);
+    assert.equal(
+      out.mode,
+      "jev",
+      `must not assist for ${JSON.stringify(jevDecision)}`,
+    );
   }
 });
 
@@ -121,23 +165,56 @@ test("deliberate ask with non-standard reason still goes to owner (not overridde
   const out = r.afterJev({
     goal: "g",
     state: richState(8),
-    jevDecision: { outcome: "escalate", action: "ask", reason: "re_perceive_limit_confirm" },
+    jevDecision: {
+      outcome: "escalate",
+      action: "ask",
+      reason: "re_perceive_limit_confirm",
+    },
   });
   assert.equal(out.mode, "jev");
 });
 
 test("two consecutive execution failures trigger assist via noteExecution, and verified null does not count as failure", () => {
-  const r = createPlannerAssistRouter({ mode: "adaptive", maxFailuresBeforeAssist: 2 });
+  const r = createPlannerAssistRouter({
+    mode: "adaptive",
+    maxFailuresBeforeAssist: 2,
+  });
   r.beforeJev({ goal: "g", state: richState(10) });
   r.noteExecution({ ok: true, verified: null, reason: "ocr_inconclusive" });
   assert.equal(r.getState().executionFailureStreak, 0);
   r.noteExecution({ ok: false, reason: "refused" });
   r.noteDecisionSource("jev");
-  let after = r.afterJev({ goal: "g", state: richState(10), jevDecision: { outcome: "act", action: "click_element", target: "e1", reason: "model_choice" } });
-  assert.equal(after.mode, "jev", "one failure below threshold of 2 stays on JEV");
+  let after = r.afterJev({
+    goal: "g",
+    state: richState(10),
+    jevDecision: {
+      outcome: "act",
+      action: "click_element",
+      target: "e1",
+      reason: "model_choice",
+    },
+  });
+  assert.equal(
+    after.mode,
+    "jev",
+    "one failure below threshold of 2 stays on JEV",
+  );
   r.noteExecution({ ok: false, reason: "ax_press_failed" });
-  after = r.afterJev({ goal: "g", state: richState(10), jevDecision: { outcome: "act", action: "click_element", target: "e1", reason: "model_choice" } });
-  assert.equal(after.mode, "generative", "second failure reaches assist threshold");
+  after = r.afterJev({
+    goal: "g",
+    state: richState(10),
+    jevDecision: {
+      outcome: "act",
+      action: "click_element",
+      target: "e1",
+      reason: "model_choice",
+    },
+  });
+  assert.equal(
+    after.mode,
+    "generative",
+    "second failure reaches assist threshold",
+  );
   assert.equal(after.reason, "jev_execution_failures_streak");
   r.noteDecisionSource("generative");
   assert.equal(r.getState().consecutiveAssistDecisions, 1);
@@ -168,27 +245,51 @@ test("goal change resets assist episode and failure state", () => {
 });
 
 test("assist streak budget on rich-AX returns control to JEV after cap while thin-AX stays assisted", () => {
-  const r = createPlannerAssistRouter({ mode: "adaptive", maxAssistStreakOnRichAx: 3 });
+  const r = createPlannerAssistRouter({
+    mode: "adaptive",
+    maxAssistStreakOnRichAx: 3,
+  });
   assert.equal(isThinAxState(richState(5)), false);
   r.beforeJev({ goal: "g", state: richState(5) });
   for (let i = 0; i < 3; i++) {
-    const out = r.afterJev({ goal: "g", state: richState(5), jevDecision: { outcome: "re-perceive", reason: "no_resolvable_target" } });
+    const out = r.afterJev({
+      goal: "g",
+      state: richState(5),
+      jevDecision: { outcome: "re-perceive", reason: "no_resolvable_target" },
+    });
     assert.equal(out.mode, "generative");
     r.noteDecisionSource("generative");
   }
-  const capped = r.afterJev({ goal: "g", state: richState(5), jevDecision: { outcome: "re-perceive", reason: "no_resolvable_target" } });
+  const capped = r.afterJev({
+    goal: "g",
+    state: richState(5),
+    jevDecision: { outcome: "re-perceive", reason: "no_resolvable_target" },
+  });
   assert.equal(capped.mode, "jev");
   assert.equal(capped.reason, "assist_streak_budget_reached");
 
-  const rThin = createPlannerAssistRouter({ mode: "adaptive", maxAssistStreakOnRichAx: 2 });
+  const rThin = createPlannerAssistRouter({
+    mode: "adaptive",
+    maxAssistStreakOnRichAx: 2,
+  });
   for (let i = 0; i < 5; i++) {
-    assert.equal(rThin.afterJev({ goal: "g", state: canvasState(), jevDecision: { outcome: "re-perceive", reason: "no_resolvable_target" } }).mode, "generative");
+    assert.equal(
+      rThin.afterJev({
+        goal: "g",
+        state: canvasState(),
+        jevDecision: { outcome: "re-perceive", reason: "no_resolvable_target" },
+      }).mode,
+      "generative",
+    );
     rThin.noteDecisionSource("generative");
   }
 });
 
 test("constructor rejects unknown mode and reset clears all state", () => {
-  assert.throws(() => createPlannerAssistRouter({ mode: "bogus" }), /invalid mode/);
+  assert.throws(
+    () => createPlannerAssistRouter({ mode: "bogus" }),
+    /invalid mode/,
+  );
   const r = createPlannerAssistRouter();
   r.beforeJev({ goal: "x", state: canvasState() });
   r.noteExecution({ ok: false });
