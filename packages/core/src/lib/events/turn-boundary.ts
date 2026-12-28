@@ -8,10 +8,9 @@
  * question about the run, not about the compaction: is the loop still
  * dispatching?
  *
- * One home for that question. Two sites read it today (the drain in the
- * context_compress batch scheduler and the hygiene act in enforcement), and a
- * copy drifts silently: a wrong answer shows up as a torn turn under load,
- * never as a failing check.
+ * One home for that question. Read by the enforcement hygiene loop-done gate
+ * (`register-turn-end-hygiene.ts`) before queuing deferred compaction work;
+ * the compaction scheduler itself dispatches only when `ctx.isIdle()` holds.
  *
  * The rule is an ALLOW-LIST over `message.stopReason`, not a deny-list, so an
  * unreadable or unrecognized boundary parks instead of firing:

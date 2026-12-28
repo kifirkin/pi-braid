@@ -237,7 +237,7 @@ await test("token re-arm: compacts at >=act with 3-turn spacing", async () => {
     assert.equal(compactionState(ctx).lastCompactionTurn, 6);
 
     // Compact mechanics preserved.
-    assert.deepEqual(compactCalls[1], { customInstructions: "Keep the most recent 10 messages." });
+    assert.deepEqual(compactCalls[1], { customInstructions: "Keep the most recent context and summarize older context accurately." });
   } finally {
     clearHandlers();
     rmSync(tmp, { recursive: true, force: true });

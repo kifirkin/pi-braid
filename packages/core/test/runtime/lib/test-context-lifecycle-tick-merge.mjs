@@ -385,8 +385,8 @@ test("near-duplicate advice at the warning arm names slide first and the LLM com
   const proposals = h.proposals();
   assert.equal(proposals.length, 1, `one duplicate-advice proposal expected: ${JSON.stringify(proposals)}`);
   const body = String(proposals[0].content);
-  assert.match(body, /3 near-duplicate messages\. Slide first: context_compress\(action="slide"\)/, `slide must be suggested first: ${body}`);
-  assert.match(body, /context_compress\(action="compact"\) is the LLM path/, "compact is named only as the LLM path");
+  assert.match(body, /3 near-duplicate messages\. .*context_compress\(action="compact"\)/, `summarizing compact must be suggested: ${body}`);
+  assert.match(body, /context_compress\(action="slide"\)/, "slide is named only as explicit raw cut option");
   assert.equal(proposals[0].details.policy_id, "duplicates-dedup");
 });
 

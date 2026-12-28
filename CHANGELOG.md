@@ -450,7 +450,7 @@ fresh object per read, so the value is re-applied rather than assumed to stick.
 
 A compaction that fired because usage rose was re-arming on the next tick even when the reclaim had already dropped
 usage, which produced the repeated compactions the owner felt as a loop. `c84e7ee` records, per fire,
-`firedPercent`, `firedKept` and `firedDropped`, and arms again only when usage has grown since the last fire or entries
+`firedPercent`, `firedKept` and `firedDropped` <!-- doc-ref-exempt: historical entry naming fields removed by current auto-arm fix -->, and arms again only when usage has grown since the last fire or entries
 were dropped; the explicit tool path stays ungated because a person asking is not a threshold.
 
 `bash-cwd` turned `cwd: null` into `<current dir>/null` because the handler tested `params.cwd !== undefined` and then

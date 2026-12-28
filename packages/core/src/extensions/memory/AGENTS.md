@@ -6,28 +6,28 @@ Context lifecycle, three-memory-stores, memory-agent-bridge, session-recall.
 
 ## Compaction fails safe instead of looping
 
-Every compaction failure class ends in a landed entry, or the session is declared
-unable to summarize itself and cuts deterministically. Three mechanisms carry that
-contract (`context-manager/handlers/`):
+Every compaction failure class ends in a landed non-lossy compaction entry (LLM
+summary, bounded partial-prefix summary, or non-lossy extractive summary fallback),
+never an unsummarized drop. Three mechanisms carry that contract
+(`context-manager/handlers/`):
 
-- **Ladder integrity** - the retry ladders (`compaction-retry.ts`) walk plain retries,
-  then a bounded chunked summarizer, then a no-LLM deterministic cut. The attempt a
-  retry spends survives its own dispatch: `RetryState.inFlight` holds it across the
-  `turn_end` that pi-core's manual `compact()` causes by aborting the in-flight turn
-  first. The exhausted rungs reset the ladder so the ceiling is a sequence boundary,
-  not a session sentence.
+- **Ladder integrity** - retry ladders walk plain retries, then bounded chunked or
+  partial-prefix summaries, then the non-lossy extractive fallback; native
+  `threshold`/`overflow` compactions land summaries instead of cancelling to
+  manual retry compactions. All manual `ctx.compact()` dispatches go through the
+  shared idle-safe scheduler so retry timers never abort a live turn.
 - **Guard release** - `compactionRetryActive` / `overflowRetryActive` are released by
   the cycle OUTCOME, whichever it is. Releasing them only on success left the first
   failed retry guarding the session forever, and every later dispatch then reset the
   ladder instead of climbing it.
 - **No-progress fail-safe** - `COMPACTION_NO_PROGRESS_LIMIT` consecutive cycles that
   land no entry while usage is at or above `USAGE_WHISPER_CRITICAL` arm one
-  deterministic cut (`shared.ts` fail-safe state, consumed at the top of
-  `session_before_compact`). A cut needs no provider, so it holds for every failure
-  class: an aborted cycle carries no error text at all, and a spent-allowance 402 has
-  nowhere to rotate because the compaction path selects no model - it uses the session
-  model (`ctx.model`) or pi-core's own. An operator slide keeps precedence and leaves
-  the cut armed; a dispatched retry owns the next cycle and consumes it there.
+  non-lossy deterministic fallback (`shared.ts` fail-safe state, consumed at the top of
+  `session_before_compact`). The fallback (`buildDeterministicCut` in
+  `compaction-boundary.ts`) needs no LLM provider, so it holds for every failure
+  class, but it is non-lossy rather than a bare 50-entry drop: it builds an
+  extractive summary covering every omitted live-context message and keeps a
+  token-budgeted recent tail.
   Fixture: `packages/core/test/runtime/memory/test-compaction-failsafe.mjs`.
 
 ## A landed compaction returns what it dropped
@@ -74,52 +74,42 @@ The `cancelTimersByTag` helper from `extensions/scheduling/timer/index.ts` is th
 ## Parallel-tool-call constraint
 
 `context_compress` returns its result immediately and defers the actual
-`ctx.compact()` to `agent_settled` (batch-settle scheduler in
-`context-manager/handlers/tools/context-compress/`), the one drain where the
-run cannot dispatch: pi-core emits it after the run-active flag is cleared, so
-`compact()`'s abort is a no-op. A `turn_end` is not a safe drain: the loop
-polls its steering queue AFTER the boundary handlers return, and a single
-queued steer dispatches a request that the deferred compaction would abort
-mid-stream. The single exception is the 0.90W hard backstop, which cuts a run
-that would otherwise reach overflow with the queue still armed. Active calls
-are tracked by `toolCallId`, registered at `tool_execution_start` and released
-by its own `tool_execution_end` or by a boundary event whose `toolResults`
-carry that id; `agent_settled` clears whatever is left. The earlier in-flight
-COUNT was decremented only by the exact end event it waited for, so one missed
-`tool_execution_end` left it positive and every later boundary returned before
-the armed compaction could drain; identity cannot drift that way, and an id
-with no result stays protective. This removes the old mid-batch abort race: a
-still-executing parallel sibling's tool result is delivered BEFORE the aborting
-compact fires and is no longer discarded (pinned by
-`test/runtime/memory/test-compress-batch-settle.mjs`,
-`test/runtime/memory/test-compress-drain-boundaries.mjs` and
-`test/runtime/memory/test-armed-compaction-steer-abort.mjs`). The
-degraded path (batch-settle bookkeeping unavailable) uses a bounded
-`DEGRADED_DEFERRAL_MS` (150ms) deferral - never a raw `setTimeout(0)`.
+`ctx.compact()` to the shared idle-safe scheduler in
+`context-manager/handlers/tools/context-compress/`. No `turn_end` handler drains
+the queue or calls `ctx.compact()`: the loop polls its steering queue AFTER
+boundary handlers return, so a compaction fired on `turn_end` (or a bare
+`setTimeout(0)` timer) can abort a steered request mid-stream. The scheduler
+drains on `agent_settled` and via one deduplicated macrotask that re-checks
+`ctx.isIdle() === true`, no active tool ids and no compaction in flight right
+before firing; when busy, items stay queued for the next settle without
+`setTimeout(0)` retry polling. Retry timers and fail-safe dispatches share the
+one per-session queue and in-flight latch so two actors never compact
+concurrently. Pending items and slide state are cleared on
+`session_before_tree`/`session_tree` branch jumps and on `session_shutdown`.
+Active tool calls are tracked by `toolCallId` identity (not an in-flight count
+that can drift when one `tool_execution_end` is missed) and block dispatch until
+released (pinned by `test/runtime/memory/test-compaction-safe-dispatch.mjs`,
+`test/runtime/memory/test-armed-compaction-steer-abort.mjs` and
+`test/runtime/memory/test-compress-batch-settle.mjs`). Oversized or partial spans
+summarize a bounded prefix per pass and leave unsummarized entries live from the
+new `firstKeptEntryId` onward (`compaction-partial.ts`).
 
-The agent-facing guidance in the tool description still warns against
-parallel batches ("Never in a parallel batch (it aborts the turn)"): the
-deferred `ctx.compact()` fires when the run settles (or at the 0.90W
-backstop), so compaction remains a boundary action, not a mid-batch one. The
-mechanism is loss-preserving; the batch discipline stands.
+Explicit `context_compress(action="compact")` always schedules summarizing
+compaction (skipping only contexts below 32K tokens) and explicit
+`context_compress(action="slide")` remains an opt-in raw cut without an LLM
+summary when an operator or agent explicitly chooses speed over summarization.
 
 ### The turn-boundary rule
 
-Which turn boundaries may abort a run is one rule in one home,
-`lib/events/turn-boundary.ts`, read by the enforcement hygiene act
-(`enforcement/handlers/register-turn-end-hygiene.ts`). It is an allow-list over
-`message.stopReason`: the reasons that end a turn's work (`stop`, `length`,
-`error`, `aborted`) fire, `toolUse` parks, and so does any boundary it cannot
-read or does not recognize (`pending`, `deferred`, a missing or misspelled
-reason, an empty object). The 0.90W hard backstop cuts a live loop anyway.
-
-The rule is narrower than the safety property it stands for: the loop still
-dispatches when a tool call rides a non-`toolUse` stop reason, and when a steer
-is queued at any boundary (pi polls steering after the `turn_end` emit). That
-is why the compaction queue does not read it: the queue waits for
-`agent_settled`, where no request can be in flight, and the rule governs only
-the hygiene act. Its truth table is pinned in
-`test/runtime/memory/test-compress-drain-boundaries.mjs`.
+`lib/events/turn-boundary.ts` is read by the enforcement hygiene loop-done gate
+(`enforcement/handlers/register-turn-end-hygiene.ts`) before queuing work onto
+the idle-safe scheduler. It is an allow-list over `message.stopReason` (`stop`,
+`length`, `error`, `aborted` pass; `toolUse` and unreadable values park).
+Passing it only lets hygiene queue work when native `compaction.enabled` is
+false; it never triggers `ctx.compact()` on `turn_end`, and with native
+`compaction.enabled=true` hygiene emits nudges only. The turn-boundary truth
+table is pinned in `test/runtime/memory/test-compress-drain-boundaries.mjs` and
+the idle-safe dispatch tests above.
 
 ## Whisper wake-up policy in this module
 

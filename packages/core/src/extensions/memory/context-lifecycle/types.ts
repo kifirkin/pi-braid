@@ -212,14 +212,13 @@ export function isSnapshotEntry(entry: SessionEntry): entry is SessionEntry & { 
 }
 
 /**
- * Near-duplicate advice: slide first (deterministic, no LLM); compact is the
- * expensive LLM path for when the range needs a written summary. Rendered only
- * when the warning arm is reached and no compaction is armed, pending or in
- * flight (`nearDuplicateAdviceAllowed` in policy-engine.ts); below the arm a
- * duplicate count is not a call to action.
+ * Near-duplicate advice: summarizing compact first (keeps a summary); slide is
+ * named only as an explicit opt-in raw cut without an LLM summary. Rendered
+ * only when the warning arm is reached and no compaction is armed, pending or
+ * in flight (`nearDuplicateAdviceAllowed` in policy-engine.ts).
  */
 export const NEAR_DUPLICATE_ADVICE_MESSAGE =
-  '{count} near-duplicate messages. Slide first: context_compress(action="slide") drops the oldest entries deterministically; context_compress(action="compact") is the LLM path if the range needs a summary.';
+  '{count} near-duplicate messages. Compact with context_compress(action="compact") to summarize them while keeping a summary; context_compress(action="slide") drops the oldest entries only when you explicitly want a raw cut without summary.';
 
 export function createDefaultPolicies(): ContextPolicy[] {
   return [
@@ -271,7 +270,7 @@ export function createDefaultPolicies(): ContextPolicy[] {
       action: {
         type: "propose",
         message:
-          'Context at {tokens} tokens ({percent}). Slide first (deterministic, no LLM): context_compress(action="slide"); to preserve a summary, context_navigate(action="tag"), context_navigate(action="checkout"), then context_compress(action="archive") or context_compress(action="compact").',
+          'Context at {tokens} tokens ({percent}). Compact with context_compress(action="compact") to summarize older context while keeping a summary; tag with context_navigate(action="tag") and archive with context_compress(action="archive") to preserve ranges. Use context_compress(action="slide") only for an explicit raw cut without summary.',
         priority: "medium",
       },
       suggested_action: "context_navigate",

@@ -18,22 +18,27 @@ cap alone. Unset, the provider catalog's true size stands.
 
 ## Usage bands
 
-| Band           | Fires at | Effect                                                            |
-| -------------- | -------- | ----------------------------------------------------------------- |
-| soft, advisory | 30%, 50% | inspect and start tracking; light pruning, archive                |
-| warning        | 65%      | slide first (deterministic); tag → checkout → archive to preserve |
-| critical       | 75%      | immediate hygiene, high priority                                  |
-| compact 80/90  | 80%, 90% | auto-compaction, medium then aggressive aggressiveness            |
+| Band           | Fires at | Effect                                                                              |
+| -------------- | -------- | ----------------------------------------------------------------------------------- |
+| soft, advisory | 30%, 50% | inspect and start tracking; light pruning, archive                                  |
+| warning        | 65%      | compact with summary (or archive ranges); tag first; slide only as explicit raw cut |
+| critical       | 75%      | immediate hygiene, high priority                                                    |
+| compact 80/90  | 80%, 90% | auto-compaction, medium then aggressive aggressiveness                              |
 
 Alongside the percent ladder, a token ladder arms at fixed shares of the resolved
 window: 0.18W soft, 0.30W advisory, 0.45W warning, act min(0.60W, 130k), 0.85W
 escalate, 0.90W backstop; a fired-threshold set clears below 50%. The act is the
 one arm with an absolute ceiling, so it stops rising with a window raise; percent
-arms fire late on large windows, which is why both ladders exist. `CONTEXT_COMPACT_REFUSE_PERCENT`
-(70%) is a hard ceiling for LLM-supervised compaction, not a trigger: above it
-`context_compress(action="compact")` refuses and redirects to deterministic slide
-mode, guarding against max-call-stack crashes and session corruption at high
-usage; hygiene acts re-arm at most once every three turns.
+arms fire late on large windows, which is why both ladders exist. Explicit `context_compress(action="compact")` always runs summarizing compaction:
+it never refuses or redirects to a raw slide at high percent and skips only tiny
+contexts below 32K tokens. Spans needing more than `CHUNK_COUNT_MAX` chunks
+summarize a bounded prefix per pass and keep the unsummarized remainder verbatim
+from the new `firstKeptEntryId` onward; when LLM summarization is unavailable a
+non-lossy extractive summary covers the omitted messages with a token-budgeted
+tail. Hygiene acts re-arm at most once every three turns and only queue via the
+idle-safe scheduler when native `compaction.enabled` is false; with native
+`compaction.enabled=true` hygiene emits nudges only and never calls `ctx.compact`
+on `turn_end`.
 
 The two ladders arm one enforcement nudge between them, ordered by position on
 the percent axis both units measure: 0.18W, 30%, 0.45W, 50%, 65%, 75%, 80%. The
@@ -46,11 +51,11 @@ Owner: [`src/lib/detection/context-tiers.ts`](../src/lib/detection/context-tiers
 Owner: [`src/lib/detection/context-thresholds.ts`](../src/lib/detection/context-thresholds.ts)
 (single home; consumers import, never restate).
 
-### Usage-driven slide compaction
+### Usage-driven automatic compaction
 
-| Setting                            | Default                                              | Effect                                                                                                                                                                                                                                                                                                                                                                                                      | Read cadence                                        |
-| ---------------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| `braid.context.contextAutoCompact` | `{ enabled: true, armPercent: 60, confirmTicks: 2 }` | When live usage stays at or above `armPercent` for `confirmTicks` consecutive heartbeat observations, queues one deterministic slide for the next turn boundary. The slide's keep window is the newest branch tail whose estimated tokens fit 25% of the resolved window (at least 10 entries; half the branch when the whole branch fits the budget). Set `enabled: false` to turn off this automatic arm. | Re-read at use time, on each heartbeat observation. |
+| Setting                            | Default                                              | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Read cadence                                        |
+| ---------------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `braid.context.contextAutoCompact` | `{ enabled: true, armPercent: 60, confirmTicks: 2 }` | When live usage stays at or above `armPercent` for `confirmTicks` consecutive heartbeat observations, queues one summarizing compaction (`kind: "compact"`) through the shared idle-safe batch-settle scheduler so it runs only when the session is idle (never mid-turn on `turn_end`). After a completed auto compaction it waits at least 120 s cooldown and requires usage to grow at least 10 percentage points above post-cut measured usage before re-arming. Set `enabled: false` to turn off this automatic arm; explicit `context_compress` calls still work. | Re-read at use time, on each heartbeat observation. |
 
 Owner: [`src/lib/config/braid-settings.ts`](../src/lib/config/braid-settings.ts); auto-arm runs in [`src/extensions/memory/context-manager/handlers/tools/context-compress.ts`](../src/extensions/memory/context-manager/handlers/tools/context-compress.ts).
 
@@ -97,12 +102,12 @@ a path block after the owner's turn count. The counters (`imagesDownscaled`,
 
 ## Archiving and compaction tools
 
-| Tool                | Use                                                                                                                                                                                                                                             |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `context_inspect`   | health/usage audit before acting (`quick`, `detailed`, `full`, `prune`)                                                                                                                                                                         |
-| `context_compress`  | `compact` (LLM summarization, expensive), `archive` (LLM range summary; startTag/endTag or range), `deep_clean` (tag + archive + compact), `slide` (deterministic window cut, no LLM, instant); reach for slide first when old mass is obsolete |
-| `context_navigate`  | `tag` before archiving, `log` history, `checkout` to a leaf                                                                                                                                                                                     |
-| `context_proposals` | list, approve, or reject auto-generated proposals                                                                                                                                                                                               |
+| Tool                | Use                                                                                                                                                                                                                                                                                                                             |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `context_inspect`   | health/usage audit before acting (`quick`, `detailed`, `full`, `prune`)                                                                                                                                                                                                                                                         |
+| `context_compress`  | `compact` (summarizing compaction; bounded chunks and non-lossy fallback), `archive` (range summary; startTag/endTag or range), `deep_clean` (tag + archive + compact), `slide` (explicit deterministic cut without LLM summary); prefer `compact` or `archive` when a summary matters and `slide` only for an explicit raw cut |
+| `context_navigate`  | `tag` before archiving, `log` history, `checkout` to a leaf                                                                                                                                                                                                                                                                     |
+| `context_proposals` | list, approve, or reject auto-generated proposals                                                                                                                                                                                                                                                                               |
 
 `context-lifecycle` automates the same tools: on `turn_end` it detects approaching
 limits, evaluates a proposal through its policy engine (token budget, cooldown,

@@ -112,10 +112,10 @@ export function contextUsageTierMessage(tier: ContextUsageTier): string {
     case "warning":
       return (
         `Context is above the warning arm; ${SETTLE_DEADLINE}. ` +
-        `Slide first (deterministic, instant): context_compress(action="slide"); ` +
-        `to preserve a summary, tag with context_navigate(action="tag") and ` +
-        `archive with context_compress(action="archive") or compact with ` +
-        `context_compress(action="compact") before starting the next task.`
+        `Compact with summary: context_compress(action="compact") summarizes older context; ` +
+        `tag with context_navigate(action="tag") and archive with ` +
+        `context_compress(action="archive") to preserve ranges before starting the next task. ` +
+        `Only use context_compress(action="slide") for an explicit raw cut without summary.`
       );
     case "advisory":
       return (

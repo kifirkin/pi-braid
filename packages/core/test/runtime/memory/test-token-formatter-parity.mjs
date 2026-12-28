@@ -159,8 +159,8 @@ await test("context_inspect renders the K-number; the whisper does not restate i
   );
   assert.match(
     whisper,
-    /Slide first[^.]*context_compress\(action="slide"\)/,
-    `the warning arm names the cheap deterministic slide first: ${whisper}`,
+    /context_compress\(action="compact"\)/,
+    `the warning arm names summarizing compaction: ${whisper}`,
   );
   assert.match(
     whisper,
@@ -214,7 +214,7 @@ await test("armed compaction surfaces as pending state in context_inspect", asyn
   const after = await inspect.execute("ci-4", { detail: "quick" }, undefined, undefined, ctx);
   const text = after.content[0].text;
   assert.ok(text.includes("Pending:"), `pending line present after arming:\n${text}`);
-  assert.match(text, /slide armed .+ — fires when the run settles \(or at the 0\.90W backstop\)/);
+  assert.match(text, /slide armed .+ — fires when the run settles and the session is idle/);
   const details = after.details;
   assert.ok(
     Array.isArray(details.pendingCompactions) && details.pendingCompactions.length === 1,
