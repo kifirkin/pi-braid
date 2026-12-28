@@ -111,6 +111,9 @@ let sessionSeq = 0;
  * arm set cmState.preCompactionUsagePercent directly (the value a real cycle
  * records - asserted by case (f)).
  */
+const { estimateEntryTokens } = await import(
+  join(ROOT, "dist/extensions/memory/context-manager/handlers/tools/context-compress/helpers.js")
+);
 function makeFakeCtx({ percent = 50, branchLength = 20 } = {}) {
   const sessionId = `sess-${++sessionSeq}`;
   const branch = [];
@@ -163,11 +166,13 @@ function makePrep(count = 7) {
   return { messagesToSummarize, turnPrefixMessages: [], isSplitTurn: false };
 }
 
-function fireBeforeCompact(pi, ctx, { customInstructions, prepCount = 7 } = {}) {
+function fireBeforeCompact(pi, ctx, { customInstructions, prepCount = 7, keepRecentTokens } = {}) {
+  const prep = makePrep(prepCount);
+  if (keepRecentTokens !== undefined) prep.keepRecentTokens = keepRecentTokens;
   return pi._emit(
     {
       type: "session_before_compact",
-      preparation: makePrep(prepCount),
+      preparation: prep,
       ...(customInstructions ? { customInstructions } : {}),
     },
     ctx,
@@ -187,11 +192,17 @@ function fireFailedCycle(pi, ctx, { reason = "threshold", aborted = false, error
   );
 }
 
-/** The cut arithmetic buildDeterministicCut uses (mirrors compaction.ts). */
-function expectedCut(branch) {
-  const keepCount = Math.min(50, Math.max(10, Math.floor(branch.length * 0.3)));
-  const cutIndex = Math.max(0, branch.length - keepCount);
-  return { keepCount, cutIndex, cutEntryId: branch[cutIndex].id };
+/** Token-budgeted cut index using the same per-entry estimator (min 10 floor). */
+function expectedCutIndex(branch, keepRecentTokens) {
+  let keep = 0;
+  let keptTokens = 0;
+  for (let i = branch.length - 1; i >= 0; i--) {
+    keep += 1;
+    keptTokens += estimateEntryTokens(branch[i]);
+    if (keptTokens >= keepRecentTokens) break;
+  }
+  const keepCount = Math.min(branch.length, Math.max(Math.min(10, branch.length), keep));
+  return Math.max(0, branch.length - keepCount);
 }
 
 console.log("=== compaction fail-safe ===\n");
@@ -289,7 +300,15 @@ await test("(c) no-progress cycles above the critical band land a deterministic 
   resetCompactionHealth();
   resetCompactionRetry();
   const pi = makeFakePi();
-  const ctx = makeFakeCtx({ percent: 50, branchLength: 20 });
+  const ctx = makeFakeCtx({ percent: 50, branchLength: 30 });
+  ctx.branch.length = 0;
+  for (let i = 0; i < 30; i++) {
+    ctx.branch.push({
+      id: `m${i}`,
+      type: "message",
+      message: { role: i % 2 ? "assistant" : "user", content: [{ type: "text", text: `entry ${i} ` + "y".repeat(396) }] },
+    });
+  }
   registerBeforeCompactHandler(pi);
   registerSessionCompactFailedHandler(pi);
 
@@ -313,8 +332,9 @@ await test("(c) no-progress cycles above the critical band land a deterministic 
   assert.equal(ctx.compactCalls.length, 1, "the armed cut dispatches one compaction");
 
   // The next ordinary cycle lands the armed cut with no summarizer call.
-  const { cutIndex, cutEntryId } = expectedCut(ctx.branch);
-  const result = await fireBeforeCompact(pi, ctx);
+  const cutIndex = expectedCutIndex(ctx.branch, 500);
+  const cutEntryId = ctx.branch[cutIndex].id;
+  const result = await fireBeforeCompact(pi, ctx, { keepRecentTokens: 500 });
   assert.ok(result?.compaction, "the armed cut must land as an extension compaction");
   assert.equal(
     result.compaction.firstKeptEntryId,

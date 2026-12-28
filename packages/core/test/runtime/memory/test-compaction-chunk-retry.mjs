@@ -501,8 +501,11 @@ test("(7) the range branch lands a deterministic result instead of falling throu
     summary: "ANCHOR-DETERMINISTIC-FALLBACK",
     firstKeptEntryId: "e-kept",
   };
+  // No model configured for the chunk call -> chunked path reports a non-cap
+  // error WITHOUT aborting the operator signal (an aborted signal is operator
+  // Esc and cancels cleanly). The range branch then lands its bounded extract.
+  ctx.model = undefined;
   const controller = new AbortController();
-  controller.abort();
   try {
     const result = await pi._emit(
       {

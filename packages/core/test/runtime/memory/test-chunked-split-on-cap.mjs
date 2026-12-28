@@ -452,10 +452,9 @@ await test("(e) a span the bounded shape cannot cover cancels the cycle instead 
   clearLogBuffer();
   resetRetryState();
   piCoreDefaultCalls = [];
-  // 1000 plain messages plan to 17 chunks of 60, one past the hard ceiling:
-  // the bounded shape cannot cover the span at all, which is the same class as
-  // an exhausted split budget - the controller must not hand it to pi-core's
-  // single unbounded summarizer.
+  // 1000 plain messages plan to 17 chunks of 60, one past CHUNK_COUNT_MAX:
+  // bounded partial progress summarizes the first 16 chunks and places
+  // firstKeptEntryId at the first unsummarized unit's entry so nothing unsummarized drops.
   const pi = makeFakePi();
   const ctx = makeFakeCtx({ branchLength: 1002 });
   registerBeforeCompactHandler(pi);
@@ -471,26 +470,24 @@ await test("(e) a span the bounded shape cannot cover cancels the cycle instead 
   };
 
   await withStub({ capUnits: undefined }, async (calls) => {
-    const { result } = await fireBeforeCompact(pi, ctx, makePrep(2, { firstKeptEntryId: "e-kept" }));
-    emulatePiCoreDefault(result, 1000);
+    const { result } = await fireBeforeCompact(pi, ctx, makePrep(2, { firstKeptEntryId: "e1000" }));
 
+    assert.ok(
+      result?.compaction && !result.cancel,
+      `an over-ceiling span must land bounded partial progress, not cancel: ${JSON.stringify(result)}`,
+    );
+    assert.equal(calls.length, 16, "at most CHUNK_COUNT_MAX (16) chunks summarized in this pass");
+    assert.equal(result.compaction.details?.partial, true, "details flags partial coverage");
     assert.equal(
-      result?.cancel,
-      true,
-      `an unplannable span must cancel the cycle, got: ${JSON.stringify(result)}`,
+      result.compaction.firstKeptEntryId,
+      "e960",
+      "firstKeptEntryId is the first unsummarized entry after 16 x 60 summarized messages",
     );
-    assert.deepEqual(
-      piCoreDefaultCalls,
-      [],
-      "pi-core's default summarizer must never be handed a span the bounded path cannot plan",
-    );
-    assert.equal(
-      getCmState(ctx).cancelSource,
-      "summary-cap",
-      "the over-ceiling refusal carries the summary-cap class",
-    );
-    assert.equal(calls.length, 0, "no chunk call is attempted for a span that cannot be planned");
-    assert.match(logs(), /not chunkable within the bounded call shape/, "the refusal names the span");
+    assert.equal(result.compaction.details?.omittedMessages, 960, "honest count of live messages newly omitted");
+    assert.equal(result.compaction.details?.keptMessages, 42, "remaining live messages kept verbatim");
+    assert.match(result.compaction.summary, /unsummarized messages stay verbatim/, "summary names live remainder");
+    assert.deepEqual(piCoreDefaultCalls, [], "pi-core's default summarizer never sees the span");
+    emulatePiCoreDefault(result, 960);
   });
   resetRetryState();
 });

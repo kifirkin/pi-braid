@@ -6,6 +6,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import { analyzeSession } from "../analysis.js";
+import { compactionFloor } from "./tool-batch-boundary.js";
 
 /**
  * Extract the messages in a declared archive span [startIndex..endIndex] from
@@ -42,6 +43,65 @@ export function countSummarizedMessages(originals: string | undefined): number |
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Prior live-context message entries on a root-to-leaf branch, mirroring
+ * pi-core's `buildContextEntries` rules (session-manager.js:201-230) and
+ * context_edit omissions: with a prior compaction at `entryIndex`, live context
+ * is the compaction summary plus message entries in `[anchorIndex, entryIndex)`
+ * (non-system) and `(entryIndex, end]`; without a compaction it is all non-system
+ * messages. Compaction nodes, system messages, and `context_edit` omitted targets
+ * are excluded, so counts and extracts never double-count already-folded history.
+ */
+export function collectPriorLiveMessageEntries(
+  branch: ReadonlyArray<{ id: string; type?: string; message?: any }>,
+): Array<{ entry: { id: string; type?: string; message?: any }; index: number }> {
+  if (!Array.isArray(branch)) return [];
+  const floor = compactionFloor(branch);
+  const startIndex = floor ? floor.anchorIndex : 0;
+  const compactionIndex = floor ? floor.entryIndex : -1;
+
+  const omitted = new Set<string>();
+  for (const entry of branch) {
+    if (entry?.type !== "context_edit" || !(entry as { targetId?: string }).targetId) continue;
+    const targetId = (entry as { targetId: string }).targetId;
+    if ((entry as { replacement?: unknown }).replacement === null) omitted.add(targetId);
+    else omitted.delete(targetId);
+  }
+
+  const out: Array<{ entry: { id: string; type?: string; message?: any }; index: number }> = [];
+  for (let i = startIndex; i < branch.length; i++) {
+    if (i === compactionIndex) continue;
+    const entry = branch[i];
+    if (entry?.type !== "message" || !entry.message) continue;
+    if (entry.message.role === "system") continue;
+    if (omitted.has(entry.id)) continue;
+    out.push({ entry, index: i });
+  }
+  return out;
+}
+
+/**
+ * Branch index of the first entry AFTER the last covered message of a
+ * summarized prefix, or -1 when the last covered message is not found by
+ * identity on `branch`. `messages` order matches chronological span order.
+ */
+export function branchIndexAfterCoveredMessages(
+  branch: ReadonlyArray<{ id?: string; type?: string; message?: unknown }>,
+  coveredMessages: readonly unknown[],
+): number {
+  if (!Array.isArray(branch) || coveredMessages.length === 0) return -1;
+  const indexByMessage = new Map<unknown, number>();
+  for (let i = 0; i < branch.length; i++) {
+    const e = branch[i];
+    if (e?.type === "message" && e.message) indexByMessage.set(e.message, i);
+  }
+  for (let m = coveredMessages.length - 1; m >= 0; m--) {
+    const idx = indexByMessage.get(coveredMessages[m]);
+    if (idx !== undefined) return idx + 1;
+  }
+  return -1;
 }
 
 /**

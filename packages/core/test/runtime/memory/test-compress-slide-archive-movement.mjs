@@ -602,7 +602,7 @@ await test("slide: reply says when the cut advances past the last compaction bou
   assert.equal(result.details?.cutIndex, 71);
 });
 
-await test("schema: each action names its cost class and slide is first for obsolete mass", async () => {
+await test("schema: each action names its cost class and slide states it drops without summary", async () => {
   const description = contextCompressSchema.properties.action.description;
   assert.match(description, /compact = [^.]*LLM summarization, expensive/);
   assert.match(
@@ -611,7 +611,11 @@ await test("schema: each action names its cost class and slide is first for obso
   );
   assert.match(description, /deep_clean = [^.]*tag \+ archive \+ compact/);
   assert.match(description, /slide = [^.]*deterministic[^.]*no LLM, instant/);
-  assert.match(description, /reach for slide first/, "names slide first when old mass is obsolete");
+  assert.match(
+    description,
+    /drops entries WITHOUT an LLM summary/,
+    "slide is described honestly as a raw cut without an LLM summary",
+  );
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

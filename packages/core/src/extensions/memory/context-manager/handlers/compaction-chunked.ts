@@ -1,47 +1,24 @@
-// Bounded chunked summarization.
-//
-// One summarization request that swallows an oversized span dies on the output
-// token cap: pi-ai clamps the request's max_tokens to window - estimate(prompt)
-// - 4096 (simple-options.js:6-12), and an oversized span with xhigh reasoning
-// billed inside the same budget is length-stopped before the summary
-// completes. This module owns the bounded alternative: split the span into
-// units (an assistant tool-call turn glued to its toolResults), pack the units
-// into chunks under a per-call input cap, and summarize successively with the
-// running summary, the previous compaction summary, and the user anchor
-// carried forward. Every request is bounded on the input side (chunk cap) and
-// the output side (its own fixed budget, reasoning off).
-//
-// A length-stop on a material fold runs the fold-shrink rung (one bounded
-// rewrite, then deterministic head-and-tail reduction below
-// CHUNK_FOLD_TARGET_TOKENS); a non-material fold splits the chunk's units or
-// accepts the partial merge, keeping the fold when the partial text is
-// shorter. A failed chunk retries with backoff, splits in half while over the
-// message floor, then falls back to a bounded deterministic extract; a
-// completed chunk summary is memoized per run. Only an exhausted call budget,
-// or a span too large to cover at all, is a summary-cap failure - never
-// handed to pi-core's unbounded single-call summarizer.
-//
-// Three sibling parts: compaction-chunked-plan.ts (sizing, chunk planning),
-// compaction-chunked-fold.ts (prompts, fold-shrink rung), and
-// compaction-chunked-recovery.ts (retries, run cache, deterministic extract,
-// split helpers, serializer, summary notes). This module owns the chain
-// (summarizeSpanInChunks), the forced-failure test seam, and re-exports every
-// public name of the parts.
+// Bounded chunked summarization: packs whole tool-batch units into chunks by
+// serialized size (<=CHUNK_COUNT_MAX chunks per pass; larger spans take a bounded
+// prefix and the caller keeps the unsummarized remainder live), merges with the
+// previous summary fold, recovers length-stops via fold-shrink or unit split,
+// and covers failed chunks with a bounded deterministic extract. Call budget:
+// CHUNK_SPLIT_CALL_BUDGET. Parts: compaction-chunked-plan.ts,
+// compaction-chunked-fold.ts, compaction-chunked-recovery.ts.
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Usage } from "@earendil-works/pi-ai";
-import { estimateMessagesTokens, resolveWindow } from "../../../../lib/detection/context-usage.js";
+import { resolveWindow } from "../../../../lib/detection/context-usage.js";
 import { log, getCmState } from "./shared.js";
 import { notifyCompactionProgress } from "./compaction-watchdog.js";
 import {
-  CHUNK_COUNT_MAX,
   CHUNK_FOLD_CHARS_PER_TOKEN,
   CHUNK_FOLD_TARGET_TOKENS,
   CHUNK_SPLIT_CALL_BUDGET,
   CHUNK_SUMMARY_MAX_TOKENS,
   findPreviousSummary,
   groupIntoUnits,
-  planChunks,
+  planChunkBudget,
 } from "./compaction-chunked-plan.js";
 import { buildChunkUserPrompt, shrinkRunningFold } from "./compaction-chunked-fold.js";
 import {
@@ -75,7 +52,10 @@ export {
   CHUNK_CALL_TIMEOUT_MS,
   CHUNK_SPLIT_CALL_BUDGET,
   groupIntoUnits,
+  planChunkBudget,
   planChunks,
+  serializeSpanForChunk,
+  estimateSerializedSpanTokens,
   findPreviousSummary,
 } from "./compaction-chunked-plan.js";
 export { __reduceFoldForTest } from "./compaction-chunked-fold.js";
@@ -99,8 +79,16 @@ export {
 export interface ChunkedSummaryResult {
   summary: string;
   chunkCount: number;
+  /** Total messages passed in `span`. */
   spanMessages: number;
+  /** Serialized estimated tokens of the covered span messages. */
   spanTokens: number;
+  /** Number of leading `span` messages this pass's summary covers. */
+  coveredMessages: number;
+  /** True when `span` needed more than CHUNK_COUNT_MAX chunks and only a prefix was summarized. */
+  partial: boolean;
+  /** Total chunks the whole `span` would have required. */
+  totalPlannedChunks: number;
   usage: Usage | undefined;
   /** Parts the model could not summarize that the bounded deterministic
    * extract covered instead of failing the cycle. */
@@ -129,20 +117,9 @@ export function __setChunkedSummaryFailureForTest(failure: "summary-cap" | null)
 }
 
 /**
- * Summarize a span in bounded chunks with reasoning off, split-on-cap: a
- * chunk whose generation is length-stopped splits into two unit-halves that
- * re-enter the worklist and retry (the whole-chain abort on one capped chunk
- * is gone), under the hard CHUNK_SPLIT_CALL_BUDGET. A chunk whose call fails
- * (error result, thrown error, or empty summary) is retried per chunk with
- * short backoff, then split in half while it is over the message floor, then
- * covered by a bounded deterministic extract; completed chunk summaries are
- * memoized for the run so an outer retry resumes where the chain stopped.
- * Returns the final merged summary, or { error, failureClass? }; a
- * summary-cap-class failureClass tells the caller to fail the cycle honestly
- * (never to hand the span to pi-core's unbounded single-call summarizer, which
- * is the one recovery that cannot work for the class that made the bounded path
- * necessary). Abort honesty: a watchdog cancel between chunks stops the
- * chain instead of feeding a dead cycle.
+ * Summarize `span` in bounded chunks with reasoning off and split-on-cap under
+ * CHUNK_SPLIT_CALL_BUDGET. Reports `coveredMessages` and `partial` when the span
+ * exceeded CHUNK_COUNT_MAX chunks and only a leading prefix was summarized.
  */
 export async function summarizeSpanInChunks(params: {
   ctx: ExtensionContext;
@@ -166,19 +143,10 @@ export async function summarizeSpanInChunks(params: {
   const model = ctx.model;
   if (!model) return { error: "no model available for the chunked summary" };
   const window = resolveWindow(ctx?.model?.contextWindow).contextWindow;
-  const chunks = planChunks(span, window);
-  if (!chunks) {
-    // Over the chunk ceiling: the bounded shape cannot cover this span. The
-    // class is the one an exhausted split budget carries, because the recovery
-    // is the same - fail the cycle honestly, never hand the span to pi-core's
-    // unbounded single-call summarizer, which cannot serve a span the bounded
-    // path could not fit.
-    return {
-      error: `span needs more than ${CHUNK_COUNT_MAX} chunks (est. ${estimateMessagesTokens(span)} tokens) - not chunkable within the bounded call shape`,
-      failureClass: "summary-cap",
-    };
-  }
+  const plan = planChunkBudget(span, window);
+  const chunks = plan.chunks;
   if (chunks.length === 0) return { error: "empty span" };
+  const coveredMessages = plan.coveredMessages;
 
   let apiKey: string | undefined;
   try {
@@ -207,7 +175,7 @@ export async function summarizeSpanInChunks(params: {
   }
 
   const spanMessages = span.length;
-  const spanTokens = estimateMessagesTokens(span);
+  const spanTokens = plan.coveredEstimatedTokens;
   // callLlm reports only input/output/totalTokens (no cache/cost fields), so
   // the accumulated usage zero-fills those and the report states the gap.
   const usage: Usage = {
@@ -477,8 +445,8 @@ export async function summarizeSpanInChunks(params: {
   runCache.entries.delete(runKey);
   log.info(
     `[context-manager] ${logPrefix} done: ${callsUsed} call(s) ` +
-      `(planned ${chunks.length}, split retries ${callsUsed - completed}), ` +
-      `span ${spanMessages} msgs / ~${spanTokens} tokens est -> summary ${(running ?? "").length} chars`,
+      `(planned ${chunks.length}${plan.partial ? ` of ${plan.totalChunks} (partial prefix)` : ""}, split retries ${callsUsed - completed}), ` +
+      `covered ${coveredMessages}/${spanMessages} msgs / ~${spanTokens} serialized tokens est -> summary ${(running ?? "").length} chars`,
   );
   const finalSummary = running ?? "";
   const notes = buildChunkedSummaryNotes({
@@ -487,11 +455,16 @@ export async function summarizeSpanInChunks(params: {
     elidedFoldParts,
     fallbackChunks,
   });
+  // Partial-pass remainder placement is stated by the result builder, which
+  // knows the concrete firstKeptEntryId left live verbatim.
   return {
     summary: notes.length > 0 ? `${finalSummary}\n\n[note: ${notes.join(" ")}]` : finalSummary,
     chunkCount: chunks.length,
     spanMessages,
     spanTokens,
+    coveredMessages,
+    partial: plan.partial,
+    totalPlannedChunks: plan.totalChunks,
     usage: usageSeen ? usage : undefined,
     ...(fallbackChunks.length > 0
       ? { deterministicFallbackParts: fallbackChunks.map((f) => f.part) }

@@ -3,7 +3,88 @@
 // the chunk packer under the input and message caps, and the previous-summary
 // lookup a new compaction entry must carry forward.
 
-import { estimateMessagesTokens } from "../../../../lib/detection/context-usage.js";
+/**
+ * Fixed token estimate per image block when sizing chunks. Serialized chunk
+ * text renders an image as `[image]` (never raw base64), and this allowance
+ * keeps the input budget honest for vision tokens alongside that text.
+ */
+export const CHUNK_IMAGE_TOKEN_ESTIMATE = 1_200;
+
+/** Max chars of one serialized message line before truncation (matches pi-core). */
+export const CHUNK_MESSAGE_MAX_CHARS = 2_000;
+
+/** Serialize one message exactly as it appears in an LLM chunk request line. */
+export function serializeMessageForChunk(message: unknown): string {
+  const m = message as {
+    role?: string;
+    content?: unknown;
+    toolName?: string;
+  };
+  const role = m?.role ?? "unknown";
+  let text = "";
+  if (typeof m?.content === "string") {
+    text = m.content;
+  } else if (Array.isArray(m?.content)) {
+    text = (
+      m.content as Array<{
+        type?: string;
+        text?: string;
+        name?: string;
+        arguments?: unknown;
+      }>
+    )
+      .map((c) => {
+        if (c?.type === "text" && typeof c.text === "string") return c.text;
+        if (c?.type === "toolCall")
+          return `[tool call: ${c.name ?? "?"} ${JSON.stringify(c.arguments ?? {}).slice(0, 400)}]`;
+        if (c?.type === "image") return "[image]";
+        return `[${c?.type ?? "block"}]`;
+      })
+      .join("\n");
+  }
+  if (role === "toolResult") {
+    text = `[tool result: ${m.toolName ?? "?"}] ${text}`;
+  }
+  if (text.length > CHUNK_MESSAGE_MAX_CHARS) {
+    text = `${text.slice(0, CHUNK_MESSAGE_MAX_CHARS)}…[truncated]`;
+  }
+  return `${role}: ${text}`;
+}
+
+/**
+ * Serialize a chunk's messages for the summarizer (the exact function used
+ * when building chunk prompts). Shared with the planner so size estimates and
+ * request text cannot drift apart.
+ */
+export function serializeSpanForChunk(messages: readonly unknown[]): string {
+  return messages.map(serializeMessageForChunk).join("\n");
+}
+
+function countImageBlocks(message: unknown): number {
+  const content = (message as { content?: unknown } | undefined)?.content;
+  if (!Array.isArray(content)) return 0;
+  let count = 0;
+  for (const block of content) {
+    if (block && typeof block === "object" && (block as { type?: string }).type === "image")
+      count++;
+  }
+  return count;
+}
+
+/** Serialized-size token estimate for one message (never raw base64/tool output). */
+export function estimateSerializedMessageTokens(message: unknown): number {
+  const lineTokens = Math.ceil(serializeMessageForChunk(message).length / 4);
+  return lineTokens + countImageBlocks(message) * CHUNK_IMAGE_TOKEN_ESTIMATE;
+}
+
+/** Estimated tokens of the serialized chunk request lines for `messages`. */
+export function estimateSerializedSpanTokens(messages: readonly unknown[]): number {
+  let tokens = 0;
+  for (let i = 0; i < messages.length; i++) {
+    tokens += estimateSerializedMessageTokens(messages[i]) + (i > 0 ? 1 : 0);
+  }
+  return tokens;
+}
 
 /**
  * A fold this large (as a share of the merge budget) is a plausible cause of a
@@ -134,51 +215,89 @@ export function groupIntoUnits(messages: readonly unknown[]): unknown[][] {
   return units;
 }
 
+export interface ChunkBudgetPlan {
+  /** At most CHUNK_COUNT_MAX chunks from the front of the span. */
+  chunks: SpanChunk[];
+  /** How many chunks the whole span would need before prefix truncation. */
+  totalChunks: number;
+  /** Number of leading span messages covered by `chunks`. */
+  coveredMessages: number;
+  /** Estimated serialized tokens of the covered prefix. */
+  coveredEstimatedTokens: number;
+  /** True when the span needs more than CHUNK_COUNT_MAX chunks (prefix taken). */
+  partial: boolean;
+}
+
 /**
- * Pack units into chunks under the per-call input cap and the per-chunk
- * message cap. Returns null when the span needs more chunks than
- * CHUNK_COUNT_MAX: the bounded shape cannot cover it, so the caller fails the
- * cycle with the summary-cap class rather than unbounding a call. A single unit
- * whose own estimate exceeds the cap becomes its own chunk: the serialized text
- * is typically smaller than the raw estimate (toolResults truncate at 2000
- * chars), so honesty beats silence.
+ * Pack whole tool-batch units by SERIALIZED request sizes under the per-call
+ * token cap and per-chunk message cap, then take at most CHUNK_COUNT_MAX
+ * chunks for this bounded pass. Never returns null for a large span: when a
+ * span exceeds CHUNK_COUNT_MAX chunks, `partial` is true and `chunks` covers
+ * the first `coveredMessages` messages, leaving the unsummarized remainder to
+ * stay verbatim in live context via the caller's `firstKeptEntryId`.
  */
-export function planChunks(
+export function planChunkBudget(
   messages: readonly unknown[],
   contextWindow: number,
-): SpanChunk[] | null {
-  if (!Array.isArray(messages) || messages.length === 0) return [];
+): ChunkBudgetPlan {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return {
+      chunks: [],
+      totalChunks: 0,
+      coveredMessages: 0,
+      coveredEstimatedTokens: 0,
+      partial: false,
+    };
+  }
   const cap = Math.max(
     CHUNK_MIN_INPUT_TOKENS,
     Math.floor(contextWindow * CHUNK_INPUT_TOKEN_FRACTION),
   );
   const units = groupIntoUnits(messages);
-  const unitTokens = units.map((u) => estimateMessagesTokens(u));
-  const chunks: SpanChunk[] = [];
+  const unitTokens = units.map((u) => estimateSerializedSpanTokens(u));
+  const allChunks: SpanChunk[] = [];
   let current: unknown[] = [];
   let currentTokens = 0;
   for (let i = 0; i < units.length; i++) {
-    const unit = units[i];
-    const tokens = unitTokens[i];
+    const unit = units[i]!;
+    const tokens = unitTokens[i]!;
     const tooManyMessages = current.length > 0 && current.length + unit.length > CHUNK_MAX_MESSAGES;
     const tooManyTokens = current.length > 0 && currentTokens + tokens > cap;
     if (tooManyMessages || tooManyTokens) {
-      chunks.push({ messages: current, estimatedTokens: currentTokens });
+      allChunks.push({ messages: current, estimatedTokens: currentTokens });
       current = [];
       currentTokens = 0;
     }
     current = current.concat(unit);
     currentTokens += tokens;
     if (currentTokens > cap) {
-      // Oversized unit alone in its chunk - keep it, log loudly.
-      chunks.push({ messages: current, estimatedTokens: currentTokens });
+      // Oversized single unit alone in its chunk: keep whole (never split a tool batch).
+      allChunks.push({ messages: current, estimatedTokens: currentTokens });
       current = [];
       currentTokens = 0;
     }
   }
-  if (current.length > 0) chunks.push({ messages: current, estimatedTokens: currentTokens });
-  if (chunks.length > CHUNK_COUNT_MAX) return null;
-  return chunks;
+  if (current.length > 0) allChunks.push({ messages: current, estimatedTokens: currentTokens });
+
+  const chunks = allChunks.slice(0, CHUNK_COUNT_MAX);
+  const coveredMessages = chunks.reduce((sum, c) => sum + c.messages.length, 0);
+  const coveredEstimatedTokens = chunks.reduce((sum, c) => sum + c.estimatedTokens, 0);
+  return {
+    chunks,
+    totalChunks: allChunks.length,
+    coveredMessages,
+    coveredEstimatedTokens,
+    partial: allChunks.length > CHUNK_COUNT_MAX,
+  };
+}
+
+/**
+ * Pack chunks for one bounded pass (at most CHUNK_COUNT_MAX, non-null for any
+ * non-empty input). Use `planChunkBudget` when the partial boundary or total
+ * chunk count is needed alongside the chunks.
+ */
+export function planChunks(messages: readonly unknown[], contextWindow: number): SpanChunk[] {
+  return planChunkBudget(messages, contextWindow).chunks;
 }
 
 /**

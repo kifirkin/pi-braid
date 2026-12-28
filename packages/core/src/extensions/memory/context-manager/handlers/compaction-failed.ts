@@ -313,9 +313,13 @@ export function registerSessionCompactFailedHandler(pi: ExtensionAPI): void {
         if (classifyCompactionFailure(event) === "summary-cap") {
           recordCompactionOutcome("failure", { errorMessage });
           recordAdvice("compaction", "failure", 0);
-          // Watchdog rule (see the cancel branch above): one deterministic
-          // slide per cooldown window at the critical band.
-          handleSummaryCapAbort(pi, _ctx, { errorMessage, spanMessages });
+          // Native threshold/overflow summary failure: ONE recovery actor
+          // (bounded chunked retry on the safe idle dispatcher). Do not also
+          // arm the watchdog's deterministic slide beside it. Manual retries
+          // keep the watchdog backstop (it stands down to an armed retry).
+          if (event.reason !== "threshold" && event.reason !== "overflow") {
+            handleSummaryCapAbort(pi, _ctx, { errorMessage, spanMessages });
+          }
           handleSummaryCapFailure(pi, event, _ctx, errorMessage);
           return;
         }

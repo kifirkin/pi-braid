@@ -530,24 +530,33 @@ test("monotonicBoundaryIndex is a max against the branch's last compaction", () 
 
 // 5: the other boundary suppliers
 
-test("the deterministic cut the fail-safe lands clamps and carries", async () => {
-  // 70 entries with the compaction at 60, its context starting at 55: the cut
-  // wants to keep the recent third (21 entries), which would land at index 49 -
-  // in front of where the compaction starts keeping context.
-  const branch = makeBranchWithCompaction({ total: 70, compactionIndex: 60, anchorIndex: 55 });
+test("the deterministic cut advances by token budget or skips a pinned boundary without superseding", async () => {
+  // Degenerate one-entry branch: no cut point resolves, nothing is written,
+  // live context is unchanged, and the one-shot failsafe is not left looping.
+  const branch = [{ id: "only", type: "message", message: { role: "user", content: [{ type: "text", text: "hi" }] } }];
   const pi = makeFakePi();
   const ctx = makeFakeCtx(branch);
   registerBeforeCompactHandler(pi);
   assert.ok(armCompactionFailsafeCut(ctx, "fixture: no cycle landed an entry"), "cut armed");
+  const pinned = await landCompaction(pi, ctx, branch, makePrep({ messagesToSummarize: [] }));
+  assert.equal(pinned.written, undefined, "no superseding compaction written when no cut resolves");
+  assert.equal(pinned.liveAfter, pinned.liveBefore, "live context unchanged by skip");
+  assert.equal(getCmState(ctx).compactionFailsafeCut, undefined, "consumed one-shot cut does not stay armed");
 
-  const landed = await landCompaction(pi, ctx, branch, makePrep({ messagesToSummarize: [] }));
-  assert.equal(landed.written?.firstKeptEntryId, "m55", "the cut lands where the compaction starts, not at 49");
-  assert.equal(landed.liveBefore, 14, "the branch projects 14 live messages before the cut");
-  assert.equal(landed.liveAfter, landed.liveBefore, "the cut keeps every live message");
-  assert.ok(
-    (landed.written?.summary ?? "").includes(PRIOR_SUMMARY),
-    "the deterministic cut's summary carries the superseded one",
-  );
+  // Advancing token-budgeted cut: keepRecentTokens tiny -> keeps MIN_KEEP 10
+  // entries -> cut at branch index 60, past the prior live anchor at 55.
+  const branch2 = makeBranchWithCompaction({ total: 70, compactionIndex: 60, anchorIndex: 55 });
+  const pi2 = makeFakePi();
+  const ctx2 = makeFakeCtx(branch2);
+  registerBeforeCompactHandler(pi2);
+  assert.ok(armCompactionFailsafeCut(ctx2, "fixture: no cycle landed an entry"), "cut armed");
+  const prep = { ...makePrep({ messagesToSummarize: [] }), keepRecentTokens: 1 };
+  const landed = await landCompaction(pi2, ctx2, branch2, prep);
+  assert.equal(landed.written?.firstKeptEntryId, "c60", "token budget cut lands at index 60 past the prior live boundary at 55");
+  assert.ok(landed.liveAfter < landed.liveBefore, "cut reduces live messages instead of resurrecting them");
+  assert.ok(landed.written.summary.includes(PRIOR_SUMMARY), "carries superseded summary once");
+  assert.match(landed.written.summary, /Deterministic cut: LLM summary unavailable/, "names cause");
+  assert.equal(landed.written.summary.split(PRIOR_SUMMARY).length - 1, 1, "prior summary appears once");
 });
 
 test("an operator slide behind the compaction clamps and carries", async () => {

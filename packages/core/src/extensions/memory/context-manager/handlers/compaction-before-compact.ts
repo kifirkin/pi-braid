@@ -16,6 +16,7 @@ import {
   resolveOperatorSlide,
 } from "./compaction-before-stages.js";
 import { resolveRangeArchiveCompaction, RANGE_HANDLED } from "./compaction-range.js";
+import { tryOversizedSpanChunkedCompaction } from "./compaction-partial.js";
 import {
   applyHighContextGuard,
   prefilterSummarizationSpan,
@@ -91,6 +92,11 @@ export function registerBeforeCompactHandler(pi: ExtensionAPI): void {
 
   pi.on(SESSION_BEFORE_COMPACT, async (event: any, ctx: ExtensionContext) => {
     try {
+      // Operator Esc/abort before or during compaction: pi-core checks signal
+      // again right after this hook, and we never force a cut against it.
+      if ((event as { signal?: AbortSignal }).signal?.aborted) {
+        return { cancel: true };
+      }
       const cycle = beginBeforeCompactCycle(pi, ctx, event);
       if (!cycle) return;
       const { sessionId, leafId, prep, isOperatorSlide } = cycle;
@@ -110,15 +116,23 @@ export function registerBeforeCompactHandler(pi: ExtensionAPI): void {
       if (rangeOutcome === RANGE_HANDLED) return;
       if (rangeOutcome) return rangeOutcome;
 
+      // Bounded chunked summarization paths run on the RAW prepared span
+      // before prefilter/semantic-compress replace message references.
+      const recoveryOutcome = await trySummaryCapRecovery(pi, ctx, event, prep);
+      if (recoveryOutcome) return recoveryOutcome;
+
+      // Spans exceeding the chunk ceiling summarize a bounded prefix (<=16
+      // chunks) and keep the unsummarized remainder verbatim from the new
+      // firstKeptEntryId — never failing a cycle on >16 chunks.
+      const oversizedOutcome = await tryOversizedSpanChunkedCompaction(pi, ctx, event, prep);
+      if (oversizedOutcome) return oversizedOutcome;
+
       const guardResult = applyHighContextGuard(ctx, prep, event);
       if (guardResult) return guardResult;
 
       prefilterSummarizationSpan(prep);
 
       await compressSummarizationSpan(ctx, prep);
-
-      const recoveryOutcome = await trySummaryCapRecovery(pi, ctx, event, prep);
-      if (recoveryOutcome) return recoveryOutcome;
 
       finalizeBeforeCompact(pi, ctx, event, prep);
     } catch (err) {

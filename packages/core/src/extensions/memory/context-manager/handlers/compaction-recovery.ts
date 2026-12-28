@@ -14,6 +14,10 @@ import {
   buildDeterministicCut,
 } from "./compaction-boundary.js";
 import { summarizeSpanInChunks } from "./compaction-chunked.js";
+import {
+  buildChunkedCompactionResult,
+  isNativeAutoCompactionReason,
+} from "./compaction-partial.js";
 import { armSummarizerThinkingOff } from "./compaction-state.js";
 
 // Compaction Instructions Builder
@@ -96,56 +100,69 @@ export async function trySummaryCapRecovery(
           signal: (event as { signal?: AbortSignal }).signal,
           logPrefix: `Summary-cap recovery (attempt ${recovery.attempt})`,
         });
+        const branch =
+          typeof ctx.sessionManager?.getBranch === "function"
+            ? (ctx.sessionManager.getBranch() ?? [])
+            : [];
         if (!("error" in chunked)) {
-          // The recovery inherits pi-core's prepared boundary, which can sit
-          // behind the branch's most recent compaction after a failed cycle
-          // - the same resurrecting write as a declared range that reaches
-          // too far back.
-          const recoveryBoundary = consumeBoundaryId(
-            typeof ctx.sessionManager?.getBranch === "function"
-              ? (ctx.sessionManager.getBranch() ?? [])
-              : [],
-            (prep as any).firstKeptEntryId,
-            "Summary-cap recovery boundary",
-          );
-          return {
-            compaction: {
-              summary: withCarriedSummary(chunked.summary, recoveryBoundary.carriedSummary),
-              firstKeptEntryId: recoveryBoundary.id ?? (prep as any).firstKeptEntryId,
-              tokensBefore: typeof prep.tokensBefore === "number" ? prep.tokensBefore : 0,
-              details: { readFiles: [], modifiedFiles: [] },
-              ...(chunked.usage ? { usage: chunked.usage } : {}),
-            },
-          };
-        }
-        if (chunked.failureClass === "summary-cap") {
-          log.error(
-            `[context-manager] Summary-cap recovery chunked summary failed (${chunked.error}) — ` +
-              `bounded failure, cancelling the cycle (no fall-through to pi-core's unbounded summarizer)`,
-          );
-          const cmState = getCmState(ctx);
-          cmState.cancelSource = "summary-cap";
-          cmState.summaryCapCancelError = chunked.error;
-          // This cycle IS the retry (the recovery only runs on one), so the
-          // ladder ends here: release the guard and take the deterministic
-          // cut instead of cancelling into a session that cannot compact.
-          cmState.compactionRetryActive = false;
-          const cut = buildDeterministicCut(ctx, prep as { tokensBefore?: number });
-          if (cut) {
-            log.error(
-              `[context-manager] Summary-cap recovery failed - persisting the deterministic ` +
-                `cut (no LLM summarization)`,
+          // Honor pi-core's prepared boundary clamped to the monotonic floor;
+          // when partial, move boundary to the first unsummarized entry instead.
+          let fallbackFirstKeptId: string | undefined;
+          let carriedSummary: string | undefined;
+          if (!chunked.partial) {
+            const recoveryBoundary = consumeBoundaryId(
+              branch,
+              (prep as any).firstKeptEntryId,
+              "Summary-cap recovery boundary",
             );
-            return cut;
+            fallbackFirstKeptId = recoveryBoundary.id;
+            carriedSummary = recoveryBoundary.carriedSummary;
           }
+          if (!chunked.partial) {
+            // Keep exact non-partial boundary path (monotonic clamp + one carry).
+            return {
+              compaction: {
+                summary: withCarriedSummary(chunked.summary, carriedSummary),
+                firstKeptEntryId: fallbackFirstKeptId ?? (prep as any).firstKeptEntryId,
+                tokensBefore: typeof prep.tokensBefore === "number" ? prep.tokensBefore : 0,
+                details: { readFiles: [], modifiedFiles: [] },
+                ...(chunked.usage ? { usage: chunked.usage } : {}),
+              },
+            };
+          }
+          return buildChunkedCompactionResult({
+            ctx,
+            branch,
+            prep,
+            chunked,
+            summarizedSpan: prep.messagesToSummarize as unknown[],
+            fallbackFirstKeptId,
+            explicitCarriedSummary: carriedSummary,
+            logPrefix: "Summary-cap recovery",
+          });
+        }
+        if ((event as { signal?: AbortSignal }).signal?.aborted) {
+          // Operator Esc / abort during compaction: respect it cleanly.
           return { cancel: true };
         }
         log.error(
           `[context-manager] Summary-cap recovery chunked summary failed (${chunked.error}) — ` +
-            `falling through to pi-core's default summarization`,
+            `landing non-lossy deterministic cut instead of another cancel/retry`,
         );
-        // Fall through to pi-core's own call — arm the thinking switch.
-        armSummarizerThinkingOff(pi, ctx);
+        const failCmState = getCmState(ctx);
+        failCmState.compactionRetryActive = false;
+        failCmState.cancelSource = undefined;
+        const cut = buildDeterministicCut(ctx, prep as { tokensBefore?: number }, {
+          reason: chunked.failureClass ?? "summary unavailable",
+          detail: chunked.error,
+        });
+        if (cut) return cut;
+        if (isNativeAutoCompactionReason(event.reason)) {
+          // Non-looping skip once when boundary cannot move forward.
+          failCmState.cancelSource = "extension";
+          return { cancel: true, reason: "nothing new to compact past prior boundary" };
+        }
+        return { cancel: true };
       }
     } catch (err) {
       log.error("[context-manager] summary-cap recovery error:", err);

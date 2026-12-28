@@ -288,19 +288,32 @@ await test("(c) a partial merge that advanced the fold is accepted", async () =>
 // ── (d) an over-cap single unit accepts its partial ────────────────────────
 await test("(d) an over-cap chunk with one unit accepts its partial", async () => {
   const window = 32768;
-  const giant = makeMsg(0, "G".repeat(200000));
+  // One tool unit (assistant toolCall + 24 fat toolResults) exceeds the 8192
+  // token cap even AFTER per-message 2000-char serialization truncation.
   const cap = Math.max(CHUNK_MIN_INPUT_TOKENS, Math.floor(window * CHUNK_INPUT_TOKEN_FRACTION));
-  const chunks = planChunks([giant], window);
-  assert.ok(chunks && chunks.length === 1, "the giant unit must plan as its own chunk");
+  const giant = [
+    {
+      role: "assistant",
+      content: [{ type: "toolCall", id: "tc-cap", name: "bash", arguments: { command: "run" } }],
+    },
+    ...Array.from({ length: 24 }, () => ({
+      role: "toolResult",
+      toolCallId: "tc-cap",
+      toolName: "bash",
+      content: [{ type: "text", text: "G".repeat(4000) }],
+    })),
+  ];
+  const chunks = planChunks(giant, window);
+  assert.ok(chunks && chunks.length === 1, "the giant single tool unit must stay whole in one chunk");
   assert.ok(
     chunks[0].estimatedTokens > cap,
-    `expected an over-cap chunk (est ${chunks[0].estimatedTokens} > cap ${cap})`,
+    `expected an over-cap unit chunk (serialized est ${chunks[0].estimatedTokens} > cap ${cap})`,
   );
   installFoldStub({ alwaysCap: true, partial: () => "PARTIAL-TEXT" });
   const ctx = makeCtx({ contextWindow: window });
   const result = await summarizeSpanInChunks({
     ctx,
-    span: [giant],
+    span: giant,
     logPrefix: "test-overcap",
   });
   __setCompleteSimpleForTest(null);
@@ -339,6 +352,7 @@ async function fireRangeCycle({ retryCycle }) {
     isSplitTurn: false,
     firstKeptEntryId: "e-kept",
     tokensBefore: 12345,
+    keepRecentTokens: 20,
   };
   const result = await pi._emit(
     { type: "session_before_compact", preparation: prep, customInstructions: "" },
@@ -351,10 +365,12 @@ async function fireRangeCycle({ retryCycle }) {
 await test("(e) a bounded failure on a retry cycle lands the deterministic cut", async () => {
   const { result, ctx, branch } = await fireRangeCycle({ retryCycle: true });
   assert.ok(result?.compaction, "expected an extension compaction result, not a cancel");
-  assert.match(result.compaction.summary, /Deterministic cut after a bounded summarizer failure/);
-  const keepCount = Math.min(50, Math.max(10, Math.floor(branch.length * 0.3)));
-  const cutIndex = Math.max(0, branch.length - keepCount);
-  assert.equal(result.compaction.firstKeptEntryId, branch[cutIndex].id);
+  assert.match(result.compaction.summary, /Deterministic cut/);
+  assert.match(result.compaction.summary, /LLM summary unavailable/);
+  assert.ok(result.compaction.summary.length < 500_000, "extractive summary is bounded");
+  const cutIdx = branch.findIndex((e) => e.id === result.compaction.firstKeptEntryId);
+  assert.ok(cutIdx > 0, `deterministic cut must drop entries (cutIndex ${cutIdx})`);
+  assert.ok(cutIdx < branch.length - 5, `deterministic cut keeps a recent tail (cutIndex ${cutIdx})`);
   assert.equal(getCmState(ctx).compactionRetryActive, false, "the retry guard must be released");
 });
 

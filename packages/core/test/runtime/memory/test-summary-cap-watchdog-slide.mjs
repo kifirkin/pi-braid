@@ -72,7 +72,7 @@ const {
   SUMMARY_CAP_SLIDE_USAGE_THRESHOLD,
 } = watchdogMod;
 const { registerSessionCompactFailedHandler } = compactionMod;
-const { getCmState, resetCompactionRetry } = sharedMod;
+const { getCmState, resetCompactionRetry, compactionRetryState } = sharedMod;
 const logs = () => getLogBuffer().map((l) => l.message ?? String(l)).join("\n");
 
 let sessionSeq = 0;
@@ -204,15 +204,15 @@ await test("(3) a summary-cap abort below the usage band does not slide", async 
   assert.match(logs(), /action=deterministic-slide-skipped reason=below-usage-threshold/);
 });
 
-// ── (4) the rule is wired into the real failure path ─────────────────────────
-await test("(4) a real summary-cap failure above the band arms the slide", async () => {
+// ── (4) native failure uses ONE bounded retry actor; manual keeps slide backstop ──
+await test("(4) a native threshold summary-cap failure uses one chunked retry actor (no parallel watchdog slide)", async () => {
   clearLogBuffer();
   resetCompactionRetry();
-  resetWhisperCaps(); // per-turn flood cap is process-global; isolate this fixture
+  resetWhisperCaps();
   const pi = makeFakePi();
   registerSessionCompactFailedHandler(pi);
   const ctx = makeCtx();
-  getCmState(ctx).preCompactionUsagePercent = 88; // the value a real cycle records
+  getCmState(ctx).preCompactionUsagePercent = 88;
   await pi._emit(
     {
       type: "session_compact_failed",
@@ -224,15 +224,42 @@ await test("(4) a real summary-cap failure above the band arms the slide", async
     },
     ctx,
   );
-  assert.ok(
+  assert.equal(
     getCmState(ctx).compactionFailsafeCut,
-    "the real failure path must arm the deterministic slide above the band",
+    undefined,
+    "native summary-cap failure does not arm a competing deterministic cut alongside retry",
   );
+  assert.ok(getCmState(ctx).pendingSummaryCapRecovery, "bounded chunked recovery is armed for the retry cycle");
+  assert.equal(compactionRetryState.attempt, 1, "ladder advances to attempt 1");
+  assert.ok(compactionRetryState.retryTimeout, "one bounded retry timer scheduled");
+  assert.equal(ctx.compactCalls.length, 0, "no immediate ctx.compact() dispatch from failure handler");
+  resetCompactionRetry();
+  getCmState(ctx).pendingSummaryCapRecovery = undefined;
+});
+
+await test("(4b) a manual summary-cap failure above the band still arms the watchdog slide backstop", async () => {
+  clearLogBuffer();
+  resetCompactionRetry();
+  resetWhisperCaps();
+  const pi = makeFakePi();
+  registerSessionCompactFailedHandler(pi);
+  const ctx = makeCtx();
+  getCmState(ctx).preCompactionUsagePercent = 88;
+  await pi._emit(
+    {
+      type: "session_compact_failed",
+      reason: "manual",
+      aborted: false,
+      willRetry: false,
+      errorMessage:
+        "Compaction failed: Summarization failed: generation hit the token cap and the summary is incomplete",
+    },
+    ctx,
+  );
+  assert.ok(getCmState(ctx).compactionFailsafeCut, "manual failure path still arms deterministic backstop above band");
   assert.ok(
-    pi.sendMessageCalls.some((c) =>
-      (c.params.content?.[0]?.text ?? "").includes("Summary-cap abort"),
-    ),
-    "the real failure path must emit the owner-visible whisper",
+    pi.sendMessageCalls.some((c) => (c.params.content?.[0]?.text ?? "").includes("Summary-cap abort")),
+    "watchdog whisper emitted on manual backstop",
   );
   resetCompactionRetry();
 });

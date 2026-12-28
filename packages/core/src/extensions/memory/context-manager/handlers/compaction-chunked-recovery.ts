@@ -14,6 +14,7 @@ import {
   CHUNK_SPLIT_CALL_BUDGET,
   CHUNK_SUMMARY_MAX_TOKENS,
   groupIntoUnits,
+  serializeSpanForChunk,
   type SpanChunk,
 } from "./compaction-chunked-plan.js";
 import { CHUNK_SYSTEM_PROMPT } from "./compaction-chunked-fold.js";
@@ -438,49 +439,6 @@ export function buildChunkedSummaryNotes(state: {
   return notes;
 }
 
-/**
- * Serialize one chunk's messages for the summarizer, with the same
- * truncation discipline pi-core applies to compaction input: toolResult
- * content is cut at 2000 chars, then the whole block is JSON-embedded in the
- * prompt so structural roles survive the text-only call.
- */
-export function serializeSpanForChunk(messages: readonly unknown[]): string {
-  const lines: string[] = [];
-  for (const message of messages) {
-    const m = message as {
-      role?: string;
-      content?: unknown;
-      toolName?: string;
-      toolCallId?: string;
-    };
-    const role = m?.role ?? "unknown";
-    let text = "";
-    if (typeof m?.content === "string") {
-      text = m.content;
-    } else if (Array.isArray(m?.content)) {
-      text = (
-        m.content as Array<{
-          type?: string;
-          text?: string;
-          name?: string;
-          arguments?: unknown;
-          output?: unknown;
-        }>
-      )
-        .map((c) => {
-          if (c?.type === "text" && typeof c.text === "string") return c.text;
-          if (c?.type === "toolCall")
-            return `[tool call: ${c.name ?? "?"} ${JSON.stringify(c.arguments ?? {}).slice(0, 400)}]`;
-          if (c?.type === "image") return "[image]";
-          return `[${c?.type ?? "block"}]`;
-        })
-        .join("\n");
-    }
-    if (role === "toolResult") {
-      text = `[tool result: ${m.toolName ?? "?"}] ${text}`;
-    }
-    if (text.length > 2000) text = `${text.slice(0, 2000)}…[truncated]`;
-    lines.push(`${role}: ${text}`);
-  }
-  return lines.join("\n");
-}
+// The chunk serializer lives in compaction-chunked-plan.ts so planner size
+// estimates and LLM request text share one implementation without drift.
+export { serializeSpanForChunk } from "./compaction-chunked-plan.js";

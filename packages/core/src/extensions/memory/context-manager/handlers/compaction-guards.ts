@@ -15,8 +15,10 @@ import {
   clampedBoundary,
   withCarriedSummary,
   captureDroppedSpanBefore,
+  buildExtractiveSpanSummary,
 } from "./compaction-boundary.js";
-import { collectRangeMessages } from "./compaction-span.js";
+import { findPreviousSummary } from "./compaction-chunked-plan.js";
+import { collectPriorLiveMessageEntries, collectRangeMessages } from "./compaction-span.js";
 import { snapBoundaryOutsideToolBatch } from "./tool-batch-boundary.js";
 
 interface Preparation {
@@ -144,19 +146,25 @@ export function applyHighContextGuard(ctx: ExtensionContext, prep: any, event: a
             captureDroppedSpanBefore(ctx, cutEntryId);
             log.warn(
               `[context-manager] High-context guard: dropped-span estimate ${spanEstimate} ` +
-                `+ 4096 safety >= window ${window} - deterministic cut without LLM ` +
-                `summarization (keep ${keptCount}/${branch.length}, dropped ${cutIndex} ` +
-                `entries before ${cutEntryId}).`,
+                `+ 4096 safety >= window ${window} - deterministic cut with extractive summary ` +
+                `(cut index ${cutIndex}/${branch.length}, first kept ${cutEntryId}).`,
             );
+            const liveBeforeCut = collectPriorLiveMessageEntries(branch)
+              .filter((item) => item.index < cutIndex)
+              .map((item) => ({ message: item.entry.message }));
+            const liveKept = collectPriorLiveMessageEntries(branch).filter(
+              (item) => item.index >= cutIndex,
+            ).length;
             return {
               compaction: {
                 summary: withCarriedSummary(
-                  `High-context deterministic cut: dropped the ${cutIndex} entries before the cut ` +
-                    `without LLM summarization (the summary span would not fit the configured ` +
-                    `context window: estimated ${spanEstimate} tokens plus 4096 safety >= ${window}). ` +
-                    `The last ${keptCount} entries remain live; dropped content stays in the ` +
-                    `append-only session file and the originals archive.`,
-                  guardCut.carriedSummary,
+                  buildExtractiveSpanSummary({
+                    omittedMessages: liveBeforeCut,
+                    omittedEntriesCount: cutIndex,
+                    keptMessagesCount: liveKept,
+                    causeLabel: `high-context guard: span estimate ${spanEstimate} + 4096 >= window ${window}`,
+                  }),
+                  findPreviousSummary(branch) ?? guardCut.carriedSummary,
                 ),
                 firstKeptEntryId: cutEntryId,
                 tokensBefore: typeof prep.tokensBefore === "number" ? prep.tokensBefore : 0,

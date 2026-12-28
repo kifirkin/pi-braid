@@ -307,6 +307,7 @@ await test("(4a) a bounded failure on the retry cycle lands the deterministic cu
         isSplitTurn: false,
         firstKeptEntryId: "e-kept",
         tokensBefore: 12345,
+        keepRecentTokens: 20,
       },
       customInstructions: "",
     },

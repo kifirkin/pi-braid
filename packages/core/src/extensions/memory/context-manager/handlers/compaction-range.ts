@@ -16,6 +16,10 @@ import {
   summarizeSpanInChunks,
 } from "./compaction-chunked.js";
 import { armSummarizerThinkingOff } from "./compaction-state.js";
+import {
+  buildChunkedCompactionResult,
+  isNativeAutoCompactionReason,
+} from "./compaction-partial.js";
 
 /** Sentinel: the range branch handled the cycle and the handler returns nothing. */
 export const RANGE_HANDLED = Symbol("compaction-range-handled");
@@ -110,17 +114,40 @@ export async function resolveRangeArchiveCompaction(
       // Landed: the stash is consumed (the success handler also clears it,
       // this just avoids a window where a stale stash outlives the cycle).
       getCmState(ctx).pendingRangeArchive = undefined;
-      return {
-        compaction: {
-          summary: withCarriedSummary(chunked.summary, carriedSummary),
-          firstKeptEntryId: (prep as any).firstKeptEntryId,
-          tokensBefore: typeof prep.tokensBefore === "number" ? prep.tokensBefore : 0,
-          details: { readFiles: [], modifiedFiles: [] },
-          ...(chunked.usage ? { usage: chunked.usage } : {}),
-        },
-      };
+      return buildChunkedCompactionResult({
+        ctx,
+        branch,
+        prep,
+        chunked,
+        summarizedSpan: spanMessages,
+        fallbackFirstKeptId: (prep as any).firstKeptEntryId,
+        explicitCarriedSummary: carriedSummary,
+        logPrefix: "Range archive",
+      });
     }
-    // Summary-cap class: a bounded failure must stay bounded. Handing the
+    if ((event as { signal?: AbortSignal }).signal?.aborted) {
+      // Operator Esc / abort during compaction: cancel cleanly.
+      return { cancel: true };
+    }
+    // Native threshold/overflow compactions NEVER cancel into Braid retry
+    // timers on an LLM summary failure: land a non-lossy extractive cut instead
+    // so pi-core's native non-aborting flow continues.
+    if (isNativeAutoCompactionReason(event.reason)) {
+      log.error(
+        `[context-manager] Native range chunked summary failed (${chunked.error}) — landing non-lossy deterministic cut (no cancel)`,
+      );
+      const cmState = getCmState(ctx);
+      cmState.pendingRangeArchive = undefined;
+      cmState.rangeMode = null;
+      const cut = buildDeterministicCut(ctx, prep, {
+        reason: chunked.failureClass ?? "chunked summary failure",
+        detail: chunked.error,
+      });
+      if (cut) return cut;
+      cmState.cancelSource = "extension";
+      return { cancel: true, reason: "nothing new to compact past prior boundary" };
+    }
+    // Summary-cap class on manual path: a bounded failure must stay bounded. Handing the
     // span to pi-core's default summarizer is the one recovery that cannot
     // work for the class that made the bounded path necessary — an
     // observed failure (a 750-message span) shows the shape: chunk
