@@ -24,6 +24,7 @@ import {
 } from "./compaction-span.js";
 import { resolveWindow } from "../../../../lib/detection/context-usage.js";
 import { planChunkBudget } from "./compaction-chunked-plan.js";
+import { collectCompactionFileDetails } from "./compaction-file-manifest.js";
 
 type BranchEntry = { id: string; type?: string; message?: any; summary?: unknown };
 
@@ -153,6 +154,14 @@ export function buildChunkedCompactionResult(opts: {
       `${Math.max(0, summarizedSpan.length - chunked.coveredMessages)} unsummarized messages stay verbatim in live context from ${firstKeptEntryId}]`
     : "";
   const summaryText = withCarriedSummary(`${chunked.summary}${remainderLine}`, priorSummary);
+  const fileDetails = collectCompactionFileDetails(
+    branch,
+    summarizedSpan.slice(0, chunked.coveredMessages),
+    {
+      fileOps: prep?.fileOps,
+      extraMessages: prep?.turnPrefixMessages,
+    },
+  );
 
   try {
     captureDroppedSpanBefore(ctx, firstKeptEntryId);
@@ -166,8 +175,8 @@ export function buildChunkedCompactionResult(opts: {
       firstKeptEntryId,
       tokensBefore: typeof prep?.tokensBefore === "number" ? prep.tokensBefore : 0,
       details: {
-        readFiles: [],
-        modifiedFiles: [],
+        readFiles: fileDetails.readFiles,
+        modifiedFiles: fileDetails.modifiedFiles,
         partial: !!chunked.partial,
         ...(chunked.partial ? { summarizedThroughId: impact?.summarizedThroughId } : {}),
         omittedMessages: impact?.omittedMessages,
@@ -275,6 +284,14 @@ export async function tryOversizedSpanChunkedCompaction(
     `\n\n[pass coverage: summarized ${chunked.coveredMessages} of ${spanMessages.length} live-context span messages; ` +
     `${Math.max(0, spanMessages.length - chunked.coveredMessages)} unsummarized messages stay verbatim in context from ${firstKeptEntryId}]`;
   const summary = withCarriedSummary(`${chunked.summary}${remainderNote}`, priorSummary);
+  const fileDetails = collectCompactionFileDetails(
+    branch,
+    spanMessages.slice(0, chunked.coveredMessages),
+    {
+      fileOps: prep?.fileOps,
+      extraMessages: prep?.turnPrefixMessages,
+    },
+  );
   captureDroppedSpanBefore(ctx, firstKeptEntryId);
 
   return {
@@ -283,8 +300,8 @@ export async function tryOversizedSpanChunkedCompaction(
       firstKeptEntryId,
       tokensBefore: typeof prep.tokensBefore === "number" ? prep.tokensBefore : 0,
       details: {
-        readFiles: [],
-        modifiedFiles: [],
+        readFiles: fileDetails.readFiles,
+        modifiedFiles: fileDetails.modifiedFiles,
         partial: true,
         summarizedThroughId: impact?.summarizedThroughId,
         omittedMessages: impact?.omittedMessages,

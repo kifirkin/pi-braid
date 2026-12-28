@@ -92,7 +92,14 @@ released (pinned by `test/runtime/memory/test-compaction-safe-dispatch.mjs`,
 `test/runtime/memory/test-armed-compaction-steer-abort.mjs` and
 `test/runtime/memory/test-compress-batch-settle.mjs`). Oversized or partial spans
 summarize a bounded prefix per pass and leave unsummarized entries live from the
-new `firstKeptEntryId` onward (`compaction-partial.ts`).
+new `firstKeptEntryId` onward (`compaction-partial.ts`). Extension compaction
+results populate `details.readFiles`/`details.modifiedFiles` through
+`compaction-file-manifest.ts` (pi-core's `read`/`edit`/`write` semantics plus
+carried prior details), so the curator's instruction-file re-injection and
+partial cuts keep the session's read record. Chunk summaries route through the
+configured `utilityModel` role when set and fall back fresh to the session
+model when every chunk fails on it; with the role unset the session model is
+used.
 
 Explicit `context_compress(action="compact")` always schedules summarizing
 compaction (skipping only contexts below 32K tokens) and explicit
