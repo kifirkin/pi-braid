@@ -299,6 +299,30 @@ function packageDirMatches(dir: string, expectedVersion?: string, expectedName?:
 }
 
 /**
+ * Command for the global npm root lookup. Plain command words run under
+ * cmd.exe on Windows and sh on POSIX, so no shell redirection is needed:
+ * stderr is ignored through the exec options and a non-zero exit throws
+ * into the caller's catch.
+ */
+export const GLOBAL_NPM_ROOT_COMMAND = "npm root -g";
+
+/** Exec options for the global npm root lookup. Exported so tests can pin
+ *  the option shape without spawning npm. */
+export function globalNpmRootExecOptions(): {
+  encoding: "utf8";
+  timeout: number;
+  stdio: ["ignore", "pipe", "ignore"];
+  windowsHide: boolean;
+} {
+  return {
+    encoding: "utf8",
+    timeout: 5000,
+    stdio: ["ignore", "pipe", "ignore"],
+    windowsHide: true,
+  };
+}
+
+/**
  * Resolve the global npm root via `npm root -g`. Returns null if
  * the command fails or produces no output. This is the fallback root
  * only -- pi's managed install tree is searched first (see
@@ -316,10 +340,7 @@ const getGlobalNpmRoot = ((): (() => string | null) => {
   return () => {
     if (cached !== undefined) return cached;
     try {
-      const out = execSync("npm root -g 2>/dev/null || true", {
-        encoding: "utf8",
-        timeout: 5000,
-      }).trim();
+      const out = execSync(GLOBAL_NPM_ROOT_COMMAND, globalNpmRootExecOptions()).trim();
       cached = out || null;
     } catch {
       cached = null;

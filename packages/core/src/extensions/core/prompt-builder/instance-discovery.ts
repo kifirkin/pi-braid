@@ -9,7 +9,7 @@
 
 import { execSync, spawnSync } from "node:child_process";
 import { readFileSync, existsSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VERSION as PI_CORE_VERSION } from "@earendil-works/pi-coding-agent";
 
@@ -20,6 +20,52 @@ export interface PiVersionInfo {
   root: string;
   /** Path to the resolved `pi` binary. */
   binary: string;
+}
+
+/**
+ * Split a PATH-style variable into non-empty entries. Windows separates
+ * entries with `;` so drive-letter colons stay intact; POSIX uses `:`.
+ */
+export function splitPathEntries(
+  pathValue: string | undefined | null,
+  delim: string = delimiter,
+): string[] {
+  return (pathValue ?? "").split(delim).filter(Boolean);
+}
+
+/** Candidate executable names for the `pi` binary on a platform. */
+export function piBinaryCandidateNames(platform: string = process.platform): string[] {
+  return platform === "win32" ? ["pi.exe", "pi.cmd", "pi.bat", "pi"] : ["pi"];
+}
+
+/** True when a candidate sits in a project-local node_modules/.bin directory.
+ *  Windows backslashes are normalized before the segment check. */
+export function isProjectLocalBinPath(candidate: string): boolean {
+  return candidate.replace(/\\/g, "/").includes("/node_modules/.bin/");
+}
+
+/** Command and exec options for the PATH fallback that locates `pi`.
+ *  `where pi` is a real cmd.exe builtin program on Windows; `which pi`
+ *  runs on POSIX. Stderr is ignored so a missing binary never prints, and
+ *  a non-zero exit throws into the caller's catch. */
+export function piLookupExecSpec(platform: string = process.platform): {
+  command: string;
+  options: {
+    encoding: "utf8";
+    timeout: number;
+    stdio: ["ignore", "pipe", "ignore"];
+    windowsHide: boolean;
+  };
+} {
+  return {
+    command: platform === "win32" ? "where pi" : "which pi",
+    options: {
+      encoding: "utf8",
+      timeout: 5000,
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    },
+  };
 }
 
 /**
@@ -61,23 +107,29 @@ function locateRunningPi(): PiVersionInfo {
   //    and skip any entry containing `/node_modules/.bin/` -- those
   //    are project-local installs and almost always stale relative
   //    to the user's mise/npm-global install.
-  const PATH_DIRS = (process.env.PATH ?? "").split(":");
+  const PATH_DIRS = splitPathEntries(process.env.PATH);
   let binary = "";
   for (const dir of PATH_DIRS) {
-    const candidate = join(dir, "pi");
-    if (!existsSync(candidate)) continue;
-    if (candidate.includes("/node_modules/.bin/")) continue;
-    binary = candidate;
-    break;
+    for (const name of piBinaryCandidateNames()) {
+      const candidate = join(dir, name);
+      if (!existsSync(candidate)) continue;
+      if (isProjectLocalBinPath(candidate)) continue;
+      binary = candidate;
+      break;
+    }
+    if (binary) break;
   }
-  // Fallback to `which pi` if PATH walking didn't find anything
-  // (e.g. PATH is unset or unusual shell).
+  // Fallback to `where pi` on Windows, `which pi` on POSIX, if PATH walking
+  // didn't find anything (e.g. PATH is unset or unusual shell).
   if (!binary) {
     try {
-      binary = execSync("which pi 2>/dev/null || true", {
-        encoding: "utf8",
-        timeout: 5000,
-      }).trim();
+      const spec = piLookupExecSpec();
+      const out = execSync(spec.command, spec.options);
+      binary =
+        out
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .find(Boolean) ?? "";
     } catch {
       binary = "";
     }

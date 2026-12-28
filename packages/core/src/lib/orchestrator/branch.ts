@@ -10,7 +10,7 @@
  * back gracefully — returning empty/no-op results without crashing.
  */
 
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import * as path from "node:path";
 
@@ -93,7 +93,11 @@ export function createWorkerBranch(
 export function deleteWorkerBranch(branch: string, cwd?: string): void {
   if (!isGitAvailable(cwd)) return;
   try {
-    execSync(`git branch -D ${branch} 2>/dev/null || true`, { cwd, stdio: "pipe" });
+    execFileSync("git", ["branch", "-D", branch], {
+      cwd,
+      stdio: "pipe",
+      windowsHide: true,
+    });
   } catch {
     // Non-fatal
   }
