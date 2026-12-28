@@ -24,6 +24,7 @@ import {
 import { snapBoundaryOutsideToolBatch } from "./tool-batch-boundary.js";
 import { computeCompactionFingerprint } from "./compaction-span.js";
 import { analyzeSession } from "../analysis.js";
+import { collectCompactionFileDetails } from "./compaction-file-manifest.js";
 
 export interface BeforeCompactPreamble {
   sessionId: string;
@@ -329,7 +330,15 @@ export function resolveOperatorSlide(
           ),
           firstKeptEntryId: cutEntryId,
           tokensBefore: typeof prep.tokensBefore === "number" ? prep.tokensBefore : 0,
-          details: { readFiles: [], modifiedFiles: [] },
+          details: collectCompactionFileDetails(
+            slideBranch,
+            cutIndex >= 0
+              ? slideBranch
+                  .slice(0, cutIndex)
+                  .map((entry) => (entry as { message?: unknown })?.message ?? entry)
+              : [],
+            { fileOps: prep?.fileOps, extraMessages: prep?.turnPrefixMessages },
+          ),
         },
       };
     } else {

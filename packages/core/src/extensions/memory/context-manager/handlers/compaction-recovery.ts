@@ -19,6 +19,7 @@ import {
   isNativeAutoCompactionReason,
 } from "./compaction-partial.js";
 import { armSummarizerThinkingOff } from "./compaction-state.js";
+import { collectCompactionFileDetails } from "./compaction-file-manifest.js";
 
 // Compaction Instructions Builder
 // Generates smarter instructions for the summarization model.
@@ -125,7 +126,11 @@ export async function trySummaryCapRecovery(
                 summary: withCarriedSummary(chunked.summary, carriedSummary),
                 firstKeptEntryId: fallbackFirstKeptId ?? (prep as any).firstKeptEntryId,
                 tokensBefore: typeof prep.tokensBefore === "number" ? prep.tokensBefore : 0,
-                details: { readFiles: [], modifiedFiles: [] },
+                details: collectCompactionFileDetails(
+                  branch,
+                  prep.messagesToSummarize as unknown[],
+                  { fileOps: prep.fileOps, extraMessages: prep.turnPrefixMessages },
+                ),
                 ...(chunked.usage ? { usage: chunked.usage } : {}),
               },
             };

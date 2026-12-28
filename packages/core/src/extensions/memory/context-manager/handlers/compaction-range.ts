@@ -16,6 +16,7 @@ import {
   summarizeSpanInChunks,
 } from "./compaction-chunked.js";
 import { armSummarizerThinkingOff } from "./compaction-state.js";
+import { collectCompactionFileDetails } from "./compaction-file-manifest.js";
 import {
   buildChunkedCompactionResult,
   isNativeAutoCompactionReason,
@@ -215,7 +216,10 @@ export async function resolveRangeArchiveCompaction(
           ),
           firstKeptEntryId: (prep as any).firstKeptEntryId,
           tokensBefore: typeof prep.tokensBefore === "number" ? prep.tokensBefore : 0,
-          details: { readFiles: [], modifiedFiles: [] },
+          details: collectCompactionFileDetails(branch, spanMessages, {
+            fileOps: prep?.fileOps,
+            extraMessages: prep?.turnPrefixMessages,
+          }),
         },
       };
     }
