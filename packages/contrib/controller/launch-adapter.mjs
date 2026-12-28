@@ -7,6 +7,7 @@ import { homedir as osHomedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
 import { validateLaunchBinaryParams } from "./launch-intent.mjs";
+import { CLEAN_SHELL_PATH } from "./tools.mjs";
 
 const DEFAULT_MAX_OUTPUT_BYTES = 8192;
 const DEFAULT_STARTUP_WINDOW_MS = 1200;
@@ -97,7 +98,7 @@ export function createLaunchBinaryAdapter({
       return { ok: false, error: "binary_not_found", binary };
     }
 
-    const env = { PATH: searchPath, HOME: defaultHome };
+    const env = { PATH: CLEAN_SHELL_PATH, HOME: defaultHome };
     let child;
     try {
       child = spawnImpl(realBinaryPath, args, {
@@ -125,6 +126,7 @@ export function createLaunchBinaryAdapter({
         clearTimeout(timer);
         child.removeListener?.("error", onError);
         child.removeListener?.("exit", onExit);
+        child.on("error", onLaterError);
         resolvePromise(result);
       };
       const onDataErr = (chunk) => {
@@ -145,7 +147,6 @@ export function createLaunchBinaryAdapter({
         });
         child.stderr?.removeListener?.("data", onDataErr);
         child.stdout?.removeListener?.("data", onStdoutDrain);
-        child.on("error", onLaterError);
         child.stdout?.resume?.();
         child.stderr?.resume?.();
         child.stdout?.unref?.();
