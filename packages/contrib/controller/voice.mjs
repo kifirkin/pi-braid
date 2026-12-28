@@ -27,6 +27,7 @@ import {
   createCaptureAdapter,
   createInputAdapter,
   createLiveSender,
+  createThinTextVerifier,
   perceiveLive,
 } from "./adapters.mjs";
 import { createAuditLog } from "./audit.mjs";
@@ -1140,6 +1141,10 @@ export function createLiveSession({
     confirmationTtlMs: config.executor?.confirmationTtlMs,
     auditTypedText: config.executor?.auditTypedText,
     ...(runShellConfig ? { runShell: runShellConfig } : {}),
+    verifyThinText: createThinTextVerifier({
+      ocrRunner: persistentRunner ?? undefined,
+      ...(typeof runOcr === "function" ? { runOcr } : {}),
+    }),
   });
   const startedAt = now();
   const effectiveRunId =

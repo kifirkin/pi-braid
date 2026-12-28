@@ -47,6 +47,7 @@ import {
   createCaptureAdapter,
   createInputAdapter,
   createLiveSender,
+  createThinTextVerifier,
   perceiveLive,
 } from "./adapters.mjs";
 import { createExecutor, plan as planExecutor } from "./executor.mjs";
@@ -2123,6 +2124,10 @@ async function runLiveLoop(options, config, deps) {
     confirmationTtlMs: config.executor.confirmationTtlMs,
     auditTypedText: config.executor.auditTypedText,
     runShell: config.tools?.runShell,
+    verifyThinText: createThinTextVerifier({
+      ocrRunner: persistentRunner ?? undefined,
+      ...(typeof deps.runOcr === "function" ? { runOcr: deps.runOcr } : {}),
+    }),
   });
   const runId = runIdFor(deps.runId ?? `live-${Date.now()}`);
   const audit = createAuditLog({
