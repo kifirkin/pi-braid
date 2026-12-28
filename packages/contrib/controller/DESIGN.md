@@ -556,6 +556,175 @@ default; the live entry points build it through `resolveLiveStringHelper` in
 `live-safety.mjs`, which returns an explicit injected helper unchanged, returns null
 when `enabled` is false, and catches construction failures so the typed loop still runs.
 
+## Planner and launch
+
+`live-planner.mjs` composes the JEV controller with a sighted generative VLM
+planner (`qwen3-vl-235b-a22b` by default, chat completions transport in
+`planner-transport.mjs`). The transport sends `reasoning_effort` only when
+`planner.reasoningEffort` is set, or auto-sets `"none"` for `qwen-3-8*` models
+unless overridden; a 400 that complains about `reasoning_effort` retries the same
+model request once without it. `createLivePlannerDecide({ jevDecide, config, ... })
+returns a loop `decide(input)` and is wired into both live entry points
+(`cli.mjs run --live`and`voice.mjs createLiveSession`); `config.planner.mode`
+`"jev"` bypasses the wrapper entirely and returns the plain JEV decide.
+
+Planner modes:
+
+| mode         | behaviour                                                                                                                  |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `adaptive`   | default; JEV runs first on AX-rich screens and the VLM assists only on thin AX or JEV failure                              |
+| `jev`        | pure JEV; `live-planner` is not wrapped, no VLM transport is created                                                       |
+| `generative` | every step is planned by the VLM; JEV is still called as the fallback when the VLM transport or schema fails on that frame |
+
+The planner action vocabulary is the 13 `PLANNER_ACTION_TYPES` in
+`planner-schema.mjs`: `type_text`, `key`, `click_element`, `click_point`,
+`open_app`, `launch_binary`, `run_shell`, `scroll`, `focus_window`, `wait`,
+`sequence`, `ask`, `done`. `validatePlannerAction(raw, { elements, captureBounds,
+maxSequenceSteps, maxSequenceDurationMs })` validates one JSON proposal and never
+throws: unknown keys fail `unknown_action`, `click_element` requires a known element
+id (`element_id_required`, `planner_unknown_element`), `click_point` takes 0..1000
+coords clamped inside `captureBounds` inset by 2 px (`invalid_point`,
+`invalid_bounds`), `text` is 1..500 chars, `key` names a base key or single
+`[a-z0-9]` plus `modifiers` (`cmd`, `shift`, `ctrl`, `alt`, aliases `command`,
+`meta`, `option`, `opt`, `control`), with `hold_ms` 5..3000 clamped (120 ms default
+for arrows, 30 ms otherwise), `scroll` clamps `dx`/`dy` to -10..10 and refuses
+`scroll_zero`, `wait` clamps `ms` to 100..3000, `done` requires `evidence` 3..300
+chars and `answer` 1..400 chars (`evidence_required`, `invalid_answer`), `ask`
+requires a 3..400-char question. `sequence` allows 1..`maxSequenceSteps` inner steps
+of `kind: "key"`, `"type_text"` or `"wait"` only (`sequence_forbidden_step`), each
+step costing `holdMs + 20` ms or `20 + ms` and the total bounded by
+`maxSequenceDurationMs` (`sequence_too_long`). `open_app` names are 1..80 chars,
+`focus_window` titles 1..120 chars, `run_shell` commands at most 1000 chars.
+`launch_binary` in the planner schema requires a `binary` 1..512 chars with no
+control characters, `args` at most 32 strings of at most 1000 chars, and an optional
+control-char-free `cwd`.
+
+Adaptive assist routing (`planner-router.mjs`, `createPlannerAssistRouter`):
+
+- Thin AX: `countNonChromeElements(state) < adaptiveMinNonChromeElements` (default
+  `< 4`, chrome roles are `window`, `group`, `splitgroup`, `menubar`, `toolbar`)
+  skips the JEV call and goes straight to the VLM (`thin_ax_no_jev_targets`), so a
+  canvas or game framebuffer is never clicked blind on the 16x10 grid.
+- `afterJev` triggers: `fallbackFrom === "click_element"` (`jev_grid_point_fallback`),
+  the immediate assist reasons (`no_resolvable_target`, `text_missing`,
+  `command_missing`, `point_missing`, `key_missing`, `window_missing`,
+  `open_app_name_missing`, `low_action_confidence`, `re_perceive_limit`,
+  `transport_error`, `transport_empty_result`, `missing_answers`, `missing_action`,
+  `unknown_action_choice`), any `re-perceive` except `stale_frame`/`stale_state`
+  (`jev_re_perceive_<reason>`), and an execution failure streak (recent actions
+  with `refused`/`failed`/`error` status, or tracked `noteExecution` failures such
+  as `typed_text_mismatch`; `verified: null` OCR-inconclusive does not count) at or
+  above `maxFailuresBeforeAssist` (`jev_execution_failures_streak`).
+- Never rerouted around: any `outcome === "confirm"` safety confirmation, the
+  `NEVER_ASSIST_REASONS` set (`goal_reached`, `model_ask`, `stale_frame`,
+  `stale_state`, `safety_floor_dangerous_target`, `safety_floor_forbidden_label`,
+  `safety_floor_forbidden_text`, `safety_signal_missing`, `safety_uncertain_confirm`,
+  `unsafe_requires_confirmation`, `action_disagreement`) and deliberate `ask`
+  decisions that are not failure-reason asks.
+- On rich AX, once `consecutiveAssistDecisions >= maxAssistStreakOnRichAx` the
+  router returns to JEV (`assist_streak_budget_reached`); returning to rich AX also
+  ends an active assist on the next `beforeJev` (`rich_ax_return_to_jev`).
+- A VLM transport or schema failure falls back to JEV on the same frame
+  (`planner_assist_fallback_to_jev` event) instead of stranding the run.
+
+Generative decisions pass the same deterministic safety floor as `controller.mjs`
+through `applyProposalSafety` (dangerous target, forbidden label, forbidden
+`type_text` text) and map to loop decisions through `proposalToDecision` with
+`provider: "agent-zero"` and the model that answered.
+
+`done` verification (`planner-verify-done.mjs`, `live-planner.mjs`): a planner
+`done` claim is not trusted. `createDoneVerifier({ complete })` sends the goal, the
+claimed answer/evidence and one fresh screenshot to the verifier with
+`DONE_VERIFIER_SYSTEM_PROMPT`, which rejects publisher logos, studio splash
+screens, title cards with no interactive options, black screens and loading screens,
+and asks for `{"reached": boolean, "reason": string}`. The verifier fails closed
+(`reached: false, verified: false, transportError: true`) on invalid input, a
+transport exception, a non-ok result or unparseable JSON. Only
+`reached === true && verified === true` maps to `outcome: "stop", reason:
+"goal_reached"` (carrying the claimed answer). A rejected claim returns `outcome:
+"re-perceive", reason: "planner_done_unverified"` and stores `lastRecoveryHint`
+("Your done claim was NOT verified on screen (...)") that the next prompt carries;
+it never triggers a blind key press. After `MAX_DONE_REJECTIONS_BEFORE_OWNER` (4)
+rejections for the same goal, the planner escalates `outcome: "escalate", action:
+"ask", reason: "planner_done_unverified"` to the owner. The rejection counter and
+recovery hint reset when the goal changes.
+
+`launch_binary` is validated, confirmed and floored in four places:
+
+1. `launch-intent.mjs` `validateLaunchBinaryParams(raw)` requires `binary` 1..512
+   chars, `args` an array of at most 32 strings each at most 1000 chars, numeric
+   combined binary+args length at most 4096 chars, optional `cwd` at most 1024
+   chars, none carrying control characters. `formatLaunchPreview(binary, args)`
+   shell-quotes each token for the confirmation question and label.
+2. `loop.mjs` never runs it silently: an `act` decision with valid params is
+   converted to `outcome: "confirm"` with `action: "ask"`, reason
+   `launch_confirmation_required` and the preview question `Run binary: <preview>? Allow?`
+   when a confirmation channel is armed. Without an armed channel the step is
+   refused with `launch_confirmation_unavailable` and an audit record.
+3. `confirm-channel.mjs` `sanitizeProposed` keeps a flat `args` array of at most
+   64 strings each at most 512 chars in the on-disk proposal so a remote approver
+   sees the exact argument vector; nested objects are still stripped.
+4. `checkLaunchBinarySafety({ binary, args, safety })`, exported from
+   `launch-intent.mjs` and used by both the executor and live sender, runs even
+   after an owner Allow: basename in the shell list (`sh`, `bash`, `zsh`, `dash`,
+   `ksh`, `fish`, `csh`, `tcsh`) refuses `launch_shell_refused`; `sudo`, `su`,
+   `doas`, `dd`, `diskutil`, `mkfs`, `mkfs.ext4`, `shutdown`, `reboot`, `halt`,
+   `launchctl` and any `mkfs.*` prefix refuse `launch_forbidden_binary`; the
+   configured forbidden text and label patterns are matched against the joined
+   `[binary, ...args]` string (`safety_floor_forbidden_text`).
+
+`launch-adapter.mjs` `createLaunchBinaryAdapter` executes an allowed launch as a
+detached `spawn(resolvedPath, args, { cwd, detached: true, stdio: ["ignore",
+"pipe", "pipe"], shell: false, env: { PATH: cleanPath, HOME } })`: it resolves the
+executable (path with `/` relative to cwd/home, else each absolute `PATH` entry)
+and requires it to be an executable file, validates `cwd` is a directory, races a
+1200 ms startup window for early `error`/non-zero `exit`, and after the window
+returns `{ ok: true, pid, running: true, binary, argsCount }` while unref'ing and
+draining stdout/stderr with a bounded tail (8192 bytes default).
+
+`wait` and `sequence` run in `loop.mjs` via `sequence-runner.mjs` `runSequence`
+(not through the executor intent table): waits sleep in slices of at most 50 ms
+with an abort check after each slice, non-wait sub-steps are executed one by one
+through `executor.execute` so the safety floor, ledger and audit still apply, and
+an abort ends the run with status `stopped_by_owner` (reason `sequence_aborted` when
+the sequence itself reports aborted).
+
+## Input typing, non-pressable clicks and thin-text verification
+
+`adapters/input.swift` types text in two tiers. `layoutKeyMapping()` reads the
+current input source through `TISGetInputSourceProperty` + `kTISPropertyUnicodeKeyLayoutData`
+and translates virtual key codes 0..127 with `UCKeyTranslate` (both unshifted and
+shifted) into a `character -> (keyCode, needsShift)` map. Characters present in
+that map are typed with a physical keycode and the shift flag (so layout-specific
+symbols work); characters not in the layout (for example Cyrillic typed while the
+US layout is active) fall back to Unicode keyboard events. `--self-test-type-map`
+translates every mapped entry back through `UCKeyTranslate` and prints
+`{ mappedCount, mismatches }`.
+
+A `click_element` whose AX element is explicitly `pressable: false` falls back to a
+bbox-center `click_point` through `resolveNonPressableClickPoint(intent, element)`
+(`via: "element_center_point"`). The fallback requires `pressable === false`, a
+finite 4-number bbox with `0 < width/height <= 10000`, and no stale marker
+(`stale`, `state: "stale"`); it runs after the outcome, stale and safety gates, and
+`ax_stale_element` failures never coordinate-fallback.
+
+Typed-text verification on thin-AX surfaces: `adapters.mjs`
+`createThinTextVerifier({ capture, ocrRunner, runOcr, maxEdge = 1280, timeoutMs =
+2000, languages, fast })` captures the target window (pid-scoped when given) into a
+temp dir and runs persistent OCR, returning `{ ok: true, text }` or `{ ok: false, reason }`
+with temp cleanup on every path. `executor.mjs` calls it as `verifyThinText` with a
+2500 ms default timeout (`thinTextVerifyTimeoutMs`) and classifies through
+`thin-text-verify.mjs` `typedTextMatchLevel(observed, expected)`: `"match"` when
+the normalized observed text contains the expected text (or its first and last 25
+chars for expected text over 60 chars), `"inconclusive"` when the observed text is
+empty or under 12 normalized chars or lacks clear screen text (a shell prompt
+marker or at least three 2+ letter words), else `"mismatch"`. The result is the
+3-state `verified: true` `ocr_text_match`, `verified: false` `typed_text_mismatch`
+(optionally with a bounded observed snippet when `auditTypedText` is true), or
+`verified: null` `ocr_inconclusive` (also on OCR error/timeout). `createLiveSession`
+in `voice.mjs` and `run --live` in `cli.mjs` both wire the verifier into
+`createExecutor`.
+
 ## Configuration
 
 One JSON file configures the module: `<braid home>/controller/config.json`, defaulting
@@ -563,28 +732,30 @@ to `~/.pi/agent/braid/controller/config.json`; `BRAID_HOME` relocates the whole 
 and `JEV_CONTROLLER_CONFIG` overrides the file path. `config.example.json` at the
 module root mirrors the defaults.
 
-| key                            | defaults                                                                                                                                                                                                                                                                                                                                                                                                                                    | notes                                                                                                                                                                                                                                        |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`                     | `null`                                                                                                                                                                                                                                                                                                                                                                                                                                      | pin one provider id or leave `null` for the ordered chain                                                                                                                                                                                    |
-| `textQuestion`                 | `false`                                                                                                                                                                                                                                                                                                                                                                                                                                     | opt-in free-text `text` question on the decision request; off by default because the gateway shape is unverified                                                                                                                             |
-| `thresholds`                   | `stopAt 0.80`, `rePerceiveAt 0.40`, `confirmBelow 0.35`, `escalateSafeBelow 0.55`, `minActionProb 0.25`, `disagreementLimit 3`, `rePerceiveLimit 5`                                                                                                                                                                                                                                                                                         | same five gates, disagreement rule and unchanged-screen re-perceive limit as above                                                                                                                                                           |
-| `safety.forbiddenLabelWords`   | `send`, `delete`, `trash`, `pay`, `purchase`, `install`, `uninstall`, `password`, `permission`, `Удалить`, `Отправить`, `Оплатить`, `Установить`, `Стереть`                                                                                                                                                                                                                                                                                 | whole-word, case-insensitive, Latin and Cyrillic                                                                                                                                                                                             |
-| `safety.forbiddenTextPatterns` | `rm\s+-rf`, `sudo\s`, `password\s*[:=]`                                                                                                                                                                                                                                                                                                                                                                                                     | regular expression sources, case-insensitive                                                                                                                                                                                                 |
-| `caps`                         | `maxElements 120`, `maxLabelChars 200`, `maxValueChars 200`                                                                                                                                                                                                                                                                                                                                                                                 | perception state caps                                                                                                                                                                                                                        |
-| `providers`                    | `[agent-zero, venice]`                                                                                                                                                                                                                                                                                                                                                                                                                      | ordered list of `{ id, baseUrl, model, keyEnv, keyEnvs, timeoutMs }`; `keyEnv` is `keyEnvs[0]`                                                                                                                                               |
-| `timeouts`                     | `interactiveMs 12000`, `shadowMs 20000`                                                                                                                                                                                                                                                                                                                                                                                                     | interactive live decision default vs shadow/probe measurement; explicit call and provider `timeoutMs` take precedence per provider                                                                                                           |
-| `ocr`                          | `languages ["ru-RU", "en-US"]`, `mode "accurate"`, `persistent false`                                                                                                                                                                                                                                                                                                                                                                       | mode is `accurate` or `fast`; `persistent` reuses one resident helper across calls (`--persistent` on `perceive --batch/--live`, `run --live`)                                                                                               |
-| `harness.stageDefaults`        | `stateBuildMs 8`, `decisionMs 80`, `actionMs 6`                                                                                                                                                                                                                                                                                                                                                                                             | replay defaults when a trace meta lacks them                                                                                                                                                                                                 |
-| `assets`                       | `minShortSide 320`, `maxBytes 2097152`                                                                                                                                                                                                                                                                                                                                                                                                      | image asset guards                                                                                                                                                                                                                           |
-| `executor`                     | `enabled true`, `confirmationTtlMs 120000`, `auditDir "controller/runs"`, `auditTypedText false`, `refusalCodes [...]`, `dryRunSender true`                                                                                                                                                                                                                                                                                                 | auditDir resolves under the braid home when relative; dryRunSender is the only sender class shipped                                                                                                                                          |
-| `loop`                         | `maxSteps 40`, `maxConsecutiveRefusals 4`, `stepIntervalMs 150`                                                                                                                                                                                                                                                                                                                                                                             | step budget and consecutive refusal budget for the controller loop                                                                                                                                                                           |
-| `confirm`                      | `stateDir "controller"`                                                                                                                                                                                                                                                                                                                                                                                                                     | confirmation mailbox directory, resolves under the braid home when relative                                                                                                                                                                  |
-| `live`                         | `enabled false`, `captureMaxEdge 640`, `jpegQuality 60`, `axMaxDepth 8`, `axMaxNodes 200`, `ocrFallbackBelow 5`, `userTakeover true`, `userTakeoverPx 15`, `escStop true`                                                                                                                                                                                                                                                                   | macOS live adapters: off by default, preflight-only status checks, never prompts; 640x400 is the proven default capture size; `userTakeover` and `userTakeoverPx` control cursor-takeover pausing, `escStop` controls the double-Esc monitor |
-| `stringHelper`                 | `enabled true`, `baseUrl https://llm.agent-zero.ai/v1`, `model deepseek-v4-1-flash-1214`, `fallbackModels [mistral-5-flash]`, `keyEnvs [AGENT_ZERO_API_KEY_P0]`, `maxTokens 240`, `timeoutMs 12000`, `temperature 0`                                                                                                                                                                                                                        | text-only string generation for `type_text`, `run_shell`, `ask` and done summaries; see the string helper subsection above                                                                                                                   |
-| `voice`                        | `clientPath null`, `idleDisconnectMs 45000`, `speakerMinDurationSec 0.8`, `mode "pipeline"`, `asr.engine "parakeet"`, `tts.referenceId "8ff3d6856bb34a839a0aba13485b3721"`, `tts.model "s3-pro"`, `tts.dailyBudgetUsd 0.25`, `tts.latency "balanced"`, `tts.speed 1.0`, `realtime.enabled false`, `realtime.requireKeySpendLimit true`, `realtime.maxSessionMinutes 20`, `realtime.dailyMaxSpendUsd 2.0`, `realtime.idleDisconnectMs 45000` | voice child selection and budgets; `mode` is `pipeline`, `local` or `realtime`; see the voice modes subsection below                                                                                                                         |
-| `capsule`                      | `enabled false`, `pollMs 800`, `position "top-center"`, `theme "system"`, `maxWidth 460`, `bubbleTtlMs 6000`                                                                                                                                                                                                                                                                                                                                | native floating capsule bridge in the daemon; off by default so headless runs never compile or spawn the Swift window                                                                                                                        |
-| `daemon`                       | `enabled false`, `host "127.0.0.1"`, `port 8792`, `tokenFile null`                                                                                                                                                                                                                                                                                                                                                                          | loopback daemon host, port and optional token file; see the daemon section below                                                                                                                                                             |
-| `events`                       | `ring 2000`, `maxBytes 4194304`, `clientQueue 256`, `heartbeatMs 15000`                                                                                                                                                                                                                                                                                                                                                                     | event bus ring size, byte cap, per-client queue cap and SSE heartbeat interval                                                                                                                                                               |
+| key                            | defaults                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | notes                                                                                                                                                                                                                                        |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provider`                     | `null`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | pin one provider id or leave `null` for the ordered chain                                                                                                                                                                                    |
+| `textQuestion`                 | `false`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | opt-in free-text `text` question on the decision request; off by default because the gateway shape is unverified                                                                                                                             |
+| `holdQuestion`                 | `false`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | opt-in `hold_ms` choice question for `key` hold duration (`none`, `tap`, `short`, `medium`, `long`); off by default alongside `textQuestion`                                                                                                 |
+| `thresholds`                   | `stopAt 0.80`, `rePerceiveAt 0.40`, `confirmBelow 0.35`, `escalateSafeBelow 0.55`, `minActionProb 0.25`, `disagreementLimit 3`, `rePerceiveLimit 5`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | same five gates, disagreement rule and unchanged-screen re-perceive limit as above                                                                                                                                                           |
+| `safety.forbiddenLabelWords`   | `send`, `delete`, `trash`, `pay`, `purchase`, `install`, `uninstall`, `password`, `permission`, `Удалить`, `Отправить`, `Оплатить`, `Установить`, `Стереть`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | whole-word, case-insensitive, Latin and Cyrillic                                                                                                                                                                                             |
+| `safety.forbiddenTextPatterns` | `rm\s+-rf`, `sudo\s`, `password\s*[:=]`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | regular expression sources, case-insensitive                                                                                                                                                                                                 |
+| `caps`                         | `maxElements 120`, `maxLabelChars 200`, `maxValueChars 200`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | perception state caps                                                                                                                                                                                                                        |
+| `providers`                    | `[agent-zero, venice]`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | ordered list of `{ id, baseUrl, model, keyEnv, keyEnvs, timeoutMs }`; `keyEnv` is `keyEnvs[0]`                                                                                                                                               |
+| `timeouts`                     | `interactiveMs 12000`, `shadowMs 20000`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | interactive live decision default vs shadow/probe measurement; explicit call and provider `timeoutMs` take precedence per provider                                                                                                           |
+| `ocr`                          | `languages ["ru-RU", "en-US"]`, `mode "accurate"`, `persistent false`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | mode is `accurate` or `fast`; `persistent` reuses one resident helper across calls (`--persistent` on `perceive --batch/--live`, `run --live`)                                                                                               |
+| `harness.stageDefaults`        | `stateBuildMs 8`, `decisionMs 80`, `actionMs 6`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | replay defaults when a trace meta lacks them                                                                                                                                                                                                 |
+| `assets`                       | `minShortSide 320`, `maxBytes 2097152`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | image asset guards                                                                                                                                                                                                                           |
+| `executor`                     | `enabled true`, `confirmationTtlMs 120000`, `auditDir "controller/runs"`, `auditTypedText false`, `refusalCodes [...]`, `dryRunSender true`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | auditDir resolves under the braid home when relative; dryRunSender is the only sender class shipped                                                                                                                                          |
+| `loop`                         | `maxSteps 40`, `maxConsecutiveRefusals 4`, `stepIntervalMs 150`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | step budget and consecutive refusal budget for the controller loop                                                                                                                                                                           |
+| `confirm`                      | `stateDir "controller"`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | confirmation mailbox directory, resolves under the braid home when relative                                                                                                                                                                  |
+| `live`                         | `enabled false`, `captureMaxEdge 640`, `jpegQuality 60`, `axMaxDepth 8`, `axMaxNodes 200`, `ocrFallbackBelow 5`, `userTakeover true`, `userTakeoverPx 15`, `escStop true`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | macOS live adapters: off by default, preflight-only status checks, never prompts; 640x400 is the proven default capture size; `userTakeover` and `userTakeoverPx` control cursor-takeover pausing, `escStop` controls the double-Esc monitor |
+| `stringHelper`                 | `enabled true`, `baseUrl https://llm.agent-zero.ai/v1`, `model deepseek-v4-1-flash-1214`, `fallbackModels [mistral-5-flash]`, `keyEnvs [AGENT_ZERO_API_KEY_P0]`, `maxTokens 240`, `timeoutMs 12000`, `temperature 0`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | text-only string generation for `type_text`, `run_shell`, `ask` and done summaries; see the string helper subsection above                                                                                                                   |
+| `voice`                        | `clientPath null`, `idleDisconnectMs 45000`, `speakerMinDurationSec 0.8`, `mode "pipeline"`, `acks "minimal"`, `startChime true`, `bargeIn false`, `bargeInOwnerOnly true`, `aec true`, `brain` (`baseUrl https://llm.agent-zero.ai/v1`, `model qwen-3-8-flash`, `fallbackModels []`, `keyEnvs [AGENT_ZERO_API_KEY_P0]`, `maxTokens 300`, `timeoutMs 8000`, `reasoningEffort "none"`), `speechHttp` (`model "realtime-1-mini"`, `baseUrl https://api.fish.audio/v1`, `dailyBudgetUsd 0.5`, `maxTurnsPerMinute 20`, `maxInputAudioSec 15`, `maxHistoryAudioSec 120`, `idleTimeoutMs 20000`, `maxRequestMs 60000`, `fallbackToPipeline true`, `contextHints []`), `asr.engine "parakeet"`, `tts.referenceId "8ff3d6856bb34a839a0aba13485b3721"`, `tts.model "s3-pro"`, `tts.fallbackModel null`, `tts.dailyBudgetUsd 0.25`, `tts.latency "low"`, `tts.speed 1.0`, `realtime.enabled false`, `realtime.requireKeySpendLimit false`, `realtime.maxSessionMinutes 20`, `realtime.dailyMaxSpendUsd 2.0`, `realtime.idleDisconnectMs 45000` | voice child selection, chat brain and budgets; `mode` is `pipeline`, `local`, `realtime` or `speech-http`; ranges are enforced by `validateVoiceSection` (see the voice modes subsections below)                                             |
+| `planner`                      | `mode "adaptive"`, `baseUrl https://llm.agent-zero.ai/v1`, `model qwen3-vl-235b-a22b`, `fallbackModels [qwen-3-8-flash]`, `keyEnvs [AGENT_ZERO_API_KEY_P0]`, `maxTokens 1536` (256..8192), `timeoutMs 25000` (5000..120000), `reasoningEffort null` (`null`, `none`, `minimal`, `low`, `medium`, `high`), `captureMaxEdge 1280` (640..1920), `jpegQuality 75` (40..95), `maxPromptElements 60` (20..150), `maxRecentActions 5` (0..10), `maxSequenceSteps 12` (1..32), `maxSequenceDurationMs 4000` (200..10000), `adaptiveMinNonChromeElements 4` (1..30), `maxAssistStreakOnRichAx 6` (1..20), `maxFailuresBeforeAssist 2` (1..5)                                                                                                                                                                                                                                                                                                                                                                                                  | VLM planner model and adaptive-assist budgets; `mode` is `adaptive`, `jev` or `generative`; see the planner section                                                                                                                          |
+| `capsule`                      | `enabled false`, `pollMs 800`, `position "top-center"`, `theme "system"`, `maxWidth 460`, `bubbleTtlMs 6000`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | native floating capsule bridge in the daemon; off by default so headless runs never compile or spawn the Swift window                                                                                                                        |
+| `daemon`                       | `enabled false`, `host "127.0.0.1"`, `port 8792`, `tokenFile null`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | loopback daemon host, port and optional token file; see the daemon section below                                                                                                                                                             |
+| `events`                       | `ring 2000`, `maxBytes 4194304`, `clientQueue 256`, `heartbeatMs 15000`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | event bus ring size, byte cap, per-client queue cap and SSE heartbeat interval                                                                                                                                                               |
 
 `loadConfig()` returns `{ config, warnings, path, exists }`. Unknown keys warn and are
 ignored; a wrong type or out-of-range value throws with the full key path (for example
@@ -699,18 +870,20 @@ Every normalized decision becomes an action intent with a deterministic id over
 `(goal, frameSeq, action, target, text)`, the bound `frameSeq` and `stateHash`, its
 kind and params:
 
-| kind            | params                                 | intent id seed fields |
-| --------------- | -------------------------------------- | --------------------- |
-| `click_element` | `{ target, label?, bbox?, axTarget? }` | action, target        |
-| `click_point`   | `{ x, y }`                             | action                |
-| `type_text`     | `{ text, target?, label? }`            | action, target, text  |
-| `key`           | `{ chord }`                            | action                |
-| `scroll`        | `{ dx, dy }`                           | action                |
-| `open_app`      | `{ name }` (never an element id)       | action                |
-| `focus_window`  | `{ title }`                            | action, target, text  |
-| `read_screen`   | `{}`                                   | action                |
-| `ask`           | `{ question }`                         | action, text          |
-| `stop`          | `{}`                                   | action                |
+| kind            | params                                                  | intent id seed fields |
+| --------------- | ------------------------------------------------------- | --------------------- |
+| `click_element` | `{ target, label?, bbox?, axTarget? }`                  | action, target        |
+| `click_point`   | `{ x, y }`                                              | action                |
+| `type_text`     | `{ text, target?, label? }`                             | action, target, text  |
+| `key`           | `{ chord }`                                             | action                |
+| `scroll`        | `{ dx, dy }`                                            | action                |
+| `open_app`      | `{ name }` (never an element id)                        | action                |
+| `focus_window`  | `{ title }`                                             | action, target, text  |
+| `read_screen`   | `{}`                                                    | action                |
+| `ask`           | `{ question }`                                          | action, text          |
+| `stop`          | `{}`                                                    | action                |
+| `run_shell`     | `{ command }` (always requires confirmation)            | action, text          |
+| `launch_binary` | `{ binary, args, cwd? }` (always requires confirmation) | action, binary/args   |
 
 `open_app` name precedence is `raw.name`, then `raw.text`, then `raw.target` only
 when the target is not an element id (`^e\d+$`); an element-id target, name or
@@ -739,6 +912,7 @@ reason, intentId }` and never throws):
    confirmation, in both the executor and the live sender safety check);
 7. forbidden text on `type_text` (`safety_floor_forbidden_text`) and forbidden key
    chord or app name (`safety_floor_forbidden_name`);
+   `launch_binary` also runs `checkLaunchBinarySafety` (shells, forbidden binaries and forbidden text/label patterns refuse before any sender call, even when confirmed); `run_shell` and `launch_binary` require confirmation even on an `act` outcome.
 8. sender presence (`no_sender_configured`), then the sender call.
 
 Confirmation lifecycle: `confirm(id)` stores a one-shot confirmation for `id` (the
@@ -766,7 +940,9 @@ nextScreenshotSha })`) is deterministic and returns `{ verified, reason }`:
 | `open_app`                      | next `app` equals the requested name, case-insensitive (`app_matches`)                                                                                 |
 | `focus_window`                  | next `window_title` contains the requested title (`window_title_matches`)                                                                              |
 | `ask`, `stop`, `read_screen`    | no OS effect, verified true immediately (`no_os_effect`)                                                                                               |
+| `run_shell`                     | shell result ok (`shell_result`), or state/screenshot change                                                                                           |
 | anything else                   | `{ verified: false, reason: "unverifiable_effect" }`                                                                                                   |
+| `launch_binary`                 | launch result ok (`launch_result`), else `launch_failed`                                                                                               |
 
 A screenshot sha change with unchanged text state verifies `key`, `scroll`,
 `click_point` and `click_element` as `visual_change`: a canvas or game window
@@ -1262,6 +1438,23 @@ row (no separate `braid` row).
 `voice.mjs` selects the child in priority order: explicit `voiceClientPath`
 argument, then `config.voice.clientPath`, then the mode default.
 `defaultVoiceClientPath` returns `packages/contrib/voice/local-voice-client.mjs`
+for `voice.mode` `pipeline` (the default) and `local`,
+`packages/contrib/voice/speech-http-voice.mjs` for `speech-http`, and
+`packages/contrib/voice/fish-realtime-voice.mjs` for `realtime`; `FISH_VOICE_CLIENT`
+overrides the mode default. The child always receives `FISH_VOICE_DIR` (default
+`<braid home>/voice`, or `--voice-dir`) and the key resolved from `FISH_API_KEY` or
+`$HOME/.zshenv` with the voice client's own `export FISH_API_KEY=...` pattern. The
+key value is never printed, logged or written to the status feed. `requiresFishKey`
+is true only when the resolved client basename is `fish-realtime-voice.mjs`: the
+local pipeline child and the `speech-http` child start without a Fish key (speech
+turns then fall back to the shadow-transcript pipeline when it is available). The
+child factory and the controller session runner are injectable, so tests drive a
+fake voice child and fake controller boundaries without audio, a network or a
+desktop.
+
+`voice.mjs` selects the child in priority order: explicit `voiceClientPath`
+argument, then `config.voice.clientPath`, then the mode default.
+`defaultVoiceClientPath` returns `packages/contrib/voice/local-voice-client.mjs`
 for `voice.mode` `pipeline` (the default) and `local`, and
 `packages/contrib/voice/fish-realtime-voice.mjs` for `voice.mode` `realtime`;
 `FISH_VOICE_CLIENT` overrides the mode default. The child always receives
@@ -1277,36 +1470,57 @@ desktop.
 ### Voice modes, budgets and the realtime spending gate
 
 `voice.mode: "pipeline"` (default) runs `local-voice-client.mjs` with Parakeet
-ASR and Fish HTTP TTS (`s3-pro` per reply, supertonic 3 then Piper fallback),
-bounded by `voice.tts.dailyBudgetUsd` (default 0.25 USD/day in the child's
-`voice-tts-spend.json` ledger). `voice.mode: "local"` runs the same child with
+ASR and Fish HTTP TTS (`s3-pro` per reply, optional `voice.tts.fallbackModel`
+primary fallback, then local Supertonic 3, then Piper), bounded by
+`voice.tts.dailyBudgetUsd` (default 0.25 USD/day in the child's
+`voice-tts-spend.json` ledger). `voice.tts.fallbackModel` is `null` by default;
+when set to a distinct model (validated to differ from `voice.tts.model`) it sits
+between the primary Fish model and local Supertonic in the TTS chain, capped at a
+separate in-memory daily budget of 1 USD with `ledgerPath: null`; a `-free` suffix
+model forces speed 1.0, prices at 0 USD per MB and is fair-use only, so the paid
+primary model stays the default. `voice.mode: "local"` runs the same child with
 `LOCAL_VOICE_MODE=local` and local TTS. The driver passes `LOCAL_VOICE_MODE`,
 `LOCAL_VOICE_TTS_PROVIDER`, `LOCAL_VOICE_ASR_ENGINE`, `LOCAL_VOICE_FISH_TTS_REF`,
 `LOCAL_VOICE_FISH_TTS_MODEL`, `LOCAL_VOICE_FISH_TTS_LATENCY`,
-`LOCAL_VOICE_FISH_TTS_SPEED` and `LOCAL_VOICE_TTS_DAILY_BUDGET_USD` from
-`config.voice` (explicit environment values win). `voice.mode: "realtime"`
-selects the Fish Realtime WebSocket child and requires
-`voice.realtime.enabled: true`; it also carries `FISH_VOICE_MAX_SESSION_SEC`
-(`maxSessionMinutes`, default 1200 seconds), `FISH_VOICE_DAILY_MAX_SPEND_USD`
-(`dailyMaxSpendUsd`, default 2 USD) and `FISH_VOICE_IDLE_DISCONNECT_MS`
-(`idleDisconnectMs`, default 45000 ms) into the child and its credit guard.
-`voice.tts.dailyBudgetUsd` caps HTTP per-reply TTS bytes; `voice.realtime.dailyMaxSpendUsd`
-caps open WebSocket wallet spend. They are separate budgets.
+`LOCAL_VOICE_FISH_TTS_SPEED`, `LOCAL_VOICE_TTS_DAILY_BUDGET_USD`,
+`LOCAL_VOICE_TTS_FALLBACK_MODEL`, `LOCAL_VOICE_BARGE_IN`,
+`LOCAL_VOICE_BARGE_IN_OWNER_ONLY` and `LOCAL_VOICE_AEC` from `config.voice`
+(explicit environment values win). `voice.mode: "realtime"` selects the Fish
+Realtime WebSocket child and requires `voice.realtime.enabled: true`; it also
+carries `FISH_VOICE_MAX_SESSION_SEC` (`maxSessionMinutes`, default 1200 seconds),
+`FISH_VOICE_DAILY_MAX_SPEND_USD` (`dailyMaxSpendUsd`, default 2 USD) and
+`FISH_VOICE_IDLE_DISCONNECT_MS` (`idleDisconnectMs`, default 45000 ms) into the
+child and its credit guard. `voice.tts.dailyBudgetUsd` caps HTTP per-reply TTS
+bytes; `voice.realtime.dailyMaxSpendUsd` caps open WebSocket wallet spend. They are
+separate budgets. `voice.mode: "speech-http"` is described in its own subsection
+below.
 
 `realtime-spend-gate.mjs` owns `checkRealtimeSpendingGate` and
 `realtimeGateApplies`. Before the Fish Realtime child spawns, the gate requires
-`voice.mode === "realtime"` and `voice.realtime.enabled === true`, then (unless
-`voice.realtime.requireKeySpendLimit === false`) queries
-`https://api.fish.audio/apikey/self` with the Fish key and allows the session
-only when `spend_limit_usd` is a positive number, `spend_limit_exceeded` is not
-true and `spend_remaining_usd` is positive. Refusals are `realtime_not_opted_in`,
-`missing_fish_api_key`, `spend_cap_check_unavailable`,
-`spend_cap_check_failed`, `spend_cap_unset` and `spend_cap_exceeded`; the driver
-throws code `realtime_spend_gate_refused` with `gateReason` before any child
-process exists, the daemon answers `voiceStart` with HTTP 403 (and emits
-`voice.state` reason `realtime_spend_gate_refused`), and `runVoiceDriver`
-returns a refused result with the gate reason and message. The API key and
-account identifiers are never echoed in a response or log.
+`voice.mode === "realtime"` and `voice.realtime.enabled === true`, then, only when
+`voice.realtime.requireKeySpendLimit === true`, queries
+`https://api.fish.audio/apikey/self` with the Fish key and allows the session only
+when `spend_limit_usd` is a positive number, `spend_limit_exceeded` is not true and
+`spend_remaining_usd` is positive. Refusals are `realtime_not_opted_in`,
+`missing_fish_api_key`, `spend_cap_check_unavailable`, `spend_cap_check_failed`,
+`spend_cap_unset` and `spend_cap_exceeded`; the driver throws code
+`realtime_spend_gate_refused` with `gateReason` before any child process exists,
+the daemon answers `voiceStart` with HTTP 403 (and emits `voice.state` reason
+`realtime_spend_gate_refused`), and `runVoiceDriver` returns a refused result with
+the gate reason and message. The API key and account identifiers are never echoed
+in a response or log.
+
+`voice.realtime.requireKeySpendLimit` defaults to `false` (the owner sets no
+provider key limits). In that case spending is bounded by a local connected-time
+ledger at `<stateDir>/realtime-spend-ledger.json` (integer micro-USD per UTC day):
+`REALTIME_USD_MICROS_PER_HOUR = 1_200_000` (about $1.20 per session hour including
+silence), charged as `ceil(seconds * 1000 / 3)` micro-USD for whole ceiling seconds
+per session, charged from the child's `listening` message with `connection: "open"`
+until close/idle. When the ledger reports no remaining budget for the day the
+driver refuses before start with `realtime_daily_budget_exceeded`; an active session
+is cut off at `min(remainingBudgetSeconds, maxSessionMinutes * 60)` wall-clock
+seconds (`voice_realtime_budget_cutoff`, shutdown reason
+`realtime_daily_budget_cutoff`).
 
 The child always receives `FISH_VOICE_CONTROLLER_MODE=1`: the child is the
 transport only, never a second persona brain. The child env keeps the credit
@@ -1324,6 +1538,96 @@ with `{type:"answer", id, text}` and speaks asynchronous events (confirmation
 questions, expiry, natural session finishes, errors) with `{type:"say", text}`.
 The driver's own events are appended to `<voice dir>/voice-driver.log` (ids and
 char counts, never keys or long spoken text).
+
+### Chat brain config (`voice.brain`)
+
+`resolveChatAnswer()` and `resolveChatDecider()` build the shared `chat-brain.mjs`
+brain (and the decider when steering/routing needs it) from `config.voice.brain`
+unless a caller injects its own. Fields and defaults: `baseUrl
+"https://llm.agent-zero.ai/v1"`, `model "qwen-3-8-flash"`, `fallbackModels []`,
+`keyEnvs ["AGENT_ZERO_API_KEY_P0"]`, `maxTokens 300` (validated integer 32..4096),
+`timeoutMs 8000` (validated integer 1000..60000) and `reasoningEffort "none"`
+(`null` or one of `none`, `minimal`, `low`, `medium`, `high`). When
+`reasoningEffort` is set, the config-supplied fetch wrapper adds `reasoning_effort`
+to the chat request JSON only when the body does not already set it. The model
+default was changed from the prior `qwen3-vl-235b-a22b` default after a live
+benchmark: `qwen-3-8-flash` measured ~2.17 s median chat latency versus 5.39 s for
+the prior default, which appeared as a latency outlier.
+
+### Earcons, acks, barge-in, AEC and spoken cleanup
+
+- `voice.acks` is `"minimal"` (default) or `"echo"`. `minimal` starts a goal with a
+  `voice_goal_minimal_ack` log (and the start chime when enabled); `echo` also
+  speaks the starting ack text.
+- `voice.startChime` (default `true`) plays a local nonverbal start earcon: the
+  voice child synthesizes a 24 kHz mono s16le WAV in memory (two-note ascending
+  sine chord, 165 ms; `start-chime.mjs`) and plays it with `/usr/bin/afplay` from a
+  0600 temp file. No TTS bytes are spent; `false` silences it (no request, no
+  sound).
+- `voice.bargeIn` (default `false`) cuts the parent TTS playback at the onset of a
+  new turn: the speech child's turn start logs `barge_in_cut` and sends
+  `{ type: "barge_in", at }`, the parent aborts the active speech turn, flushes
+  child playback (`stop_playback`), and invalidates brain turns. `voice.bargeInOwnerOnly`
+  (default `true`) limits the cut to owner speech. The spoken word `стоп` still
+  routes through `routeUtterance` regardless of barge-in.
+- `voice.aec` (default `true`) passes `--aec` to the mic capture helper, which
+  calls `setVoiceProcessingEnabled(true)` and reports `aec=on|off` on stderr and in
+  its `listening` message. Each child run retries once without AEC after an early
+  mic failure (`mic_aec_retry_without`), never looping on stall restarts.
+- Spoken replies are cleaned by `speechFriendly(text, maxChars = 240)` before TTS
+  (markdown markers stripped, URLs shortened to domain, paths to basename,
+  whitespace collapsed, capped with a sentence-ending period), while
+  `voice-status.json` `lastReply` keeps the full text for the Desk.
+
+### Speech-HTTP voice mode (`voice.mode: "speech-http"`)
+
+`voice.speechHttp` config defaults: `model "realtime-1-mini"`, `baseUrl
+"https://api.fish.audio/v1"`, `dailyBudgetUsd 0.5` (0.05..50),
+`maxTurnsPerMinute 20` (integer 1..60), `maxInputAudioSec 15` (2..30),
+`maxHistoryAudioSec 120` (0..240), `idleTimeoutMs 20000` (integer 16000..120000,
+kept above Fish's 15 s keep-alives so streams do not false-abort), `maxRequestMs
+60000` (integer 20000..180000, validated to be `>= idleTimeoutMs`),
+`fallbackToPipeline true`, and `contextHints []` (at most 30 strings, each 1..40
+chars without `<`, `>`, or control characters).
+
+Architecture: the child `packages/contrib/voice/speech-http-voice.mjs` captures the
+mic through the shared turn-gate VAD, packs each committed turn as a 16 kHz WAV
+and sends `{ type: "ask_audio", id, wavBase64 }` to the parent, while a parallel
+local Parakeet `shadow_transcript` runs on the same audio (never blocking audio)
+so the Desk `lastAsk` stays truthful; the shadow handler ignores stale turn ids
+(it updates `lastAsk` only when `id` matches the latest turn, and otherwise only
+attaches to the active turn). The parent `speech-turn-client.mjs` calls Fish
+`realtime-1-mini` Chat Completions SSE with the WAV and streams 24 kHz reply PCM
+chunks back as `play_pcm` frames to the child's single shared `pcmplay` player,
+ending with `play_end`. `barge_in` aborts the active `runTurn` and flushes
+playback. A `desktop_task` result starts a normal controller goal session through
+`startFromAsk` (updating `lastAsk` and chat history from the shadow transcript when
+present); `control` results (`stop`, `confirm_yes`, `confirm_no`) use deterministic
+handlers and `confirm_yes`/`confirm_no` act only when an unexpired pending
+confirmation exists (otherwise the parent replies "There is no pending
+confirmation."). Short system/control replies speak through the child's local
+`createLocalVoiceTts` (`answer`/`say` IPC) on the same player. A `fallback` result
+(daily budget, per-minute rate limit, network/idle timeout, stream error, missing
+Fish key) routes the `shadow_transcript` text through the normal text pipeline
+(`handleAsk`) when `fallbackToPipeline` is true.
+
+Spend ledger: the parent keeps a local integer micro-USD ledger at
+`<stateDir>/voice-speech-spend.json` (`createSpeechSpendLedger`) enforcing the
+configured daily budget and turn-rate window. `computeRealtimeCcCost(usage)` prices
+one turn from token counts at $1.00 per 1M uncached text input, $0.15 per 1M cached
+input, $8.00 per 1M uncached audio input, $3.00 per 1M text output and $20.00 per
+1M audio output, rounded to integer `usdMicros`; aborted turns estimate their cost
+from prompt tokens (default 1500) and delivered audio bytes (`estimateAbortedCost`).
+`speech-http` starts without a Fish key check: `requiresFishKey` is true only for
+the WebSocket `fish-realtime-voice.mjs` child, so without a Fish key speech turns go
+straight to `fallback` and the Parakeet shadow text pipeline when it is available.
+
+Duplex `live-3` is not shipped: a live probe showed Fish `live-3` cannot speak
+Russian. A session with `language: "ru"` closes the WebSocket with code `4400`
+before session start (`$0` spend), and Russian text forced under `en` ends
+`failed`/`empty_text` with `heard_chars: 0` (Parakeet heard only English). The
+options that actually serve RU/EN speakers today are tuned `pipeline` (primary
+default), `speech-http`, and the local-budget-guarded `realtime` WebSocket.
 
 ### Chat brain (`chat-brain.mjs`)
 
