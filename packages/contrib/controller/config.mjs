@@ -116,7 +116,7 @@ export const DEFAULT_VOICE = {
   },
   realtime: {
     enabled: false,
-    requireKeySpendLimit: true,
+    requireKeySpendLimit: false,
     maxSessionMinutes: 20,
     dailyMaxSpendUsd: 2.0,
     idleDisconnectMs: 45000,
@@ -642,10 +642,7 @@ function validateVoiceSection(user, path, base, warnings) {
       }
     } else if (key === "acks") {
       if (value !== "minimal" && value !== "echo") {
-        fail(
-          at,
-          `must be "minimal" or "echo" (got ${JSON.stringify(value)})`,
-        );
+        fail(at, `must be "minimal" or "echo" (got ${JSON.stringify(value)})`);
       }
     } else if (
       key === "startChime" ||

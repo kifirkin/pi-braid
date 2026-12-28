@@ -65,6 +65,7 @@ import {
   routeUtterance,
   runVoiceDriver,
   sessionSettledSpeech,
+  speechFriendly,
   STATUS_TEXT_MAX,
   VOICE_DRIVER_LOG,
   VOICE_STATUS_FILE,
@@ -363,6 +364,10 @@ async function startDriver(t, overrides = {}) {
     childFactory: () => child,
     sessionRunner,
     chatDecider: deterministicDecider,
+    config: {
+      ...defaultConfig(),
+      voice: { ...defaultConfig().voice, acks: "echo" },
+    },
     log: (kind, data) => logs.push({ kind, data }),
     logFile: join(dir, "driver.log"),
     installSignals: false,
@@ -1254,7 +1259,8 @@ test("driver: pause, resume, status and help over EN and RU asks", async (t) => 
   const h = await startDriver(t);
   h.child.emitAsk({ id: "h1", request: "что умеешь?" });
   await waitFor(() => h.child.answerFor("h1") !== null, "help reply");
-  assert.equal(h.child.answerFor("h1"), HELP_TEXT);
+  assert.equal(h.child.answerFor("h1"), speechFriendly(HELP_TEXT));
+  assert.equal(h.driver.status().lastReply.text, clipText(HELP_TEXT));
   assert.match(h.child.answerFor("h1"), /stop, pause, continue, status/);
 
   h.child.emitAsk({ id: "p0", request: "pause" });
@@ -1752,6 +1758,10 @@ test("driver guidance reaches a real loop decision and lands in the run audit", 
     childFactory: () => child,
     sessionRunner,
     chatDecider: deterministicDecider,
+    config: {
+      ...defaultConfig(),
+      voice: { ...defaultConfig().voice, acks: "echo" },
+    },
     log: () => {},
     logFile: join(dir, "driver.log"),
     childStopTimeoutMs: 80,
@@ -2247,6 +2257,11 @@ test("runVoice live path drives the injected child and session runner to shutdow
         AGENT_ZERO_API_KEY_P0: "test-llm-key",
       }),
       zshenvText: "",
+      configPath: (() => {
+        const p = join(dir, "voice-echo-config.json");
+        writeFileSync(p, JSON.stringify({ voice: { acks: "echo" } }));
+        return p;
+      })(),
       log: () => {},
       logFile: join(dir, "driver.log"),
       childFactory: () => child,
@@ -2380,6 +2395,10 @@ test("tamper controls: dropping the steer call or the mailbox write reddens the 
       childFactory: () => child,
       sessionRunner: runner,
       chatDecider: deterministicDecider,
+      config: {
+        ...defaultConfig(),
+        voice: { ...defaultConfig().voice, acks: "echo" },
+      },
       log: () => {},
       logFile: join(dir, "driver.log"),
       childStopTimeoutMs: 50,
@@ -2433,6 +2452,10 @@ test("tamper controls: dropping the steer call or the mailbox write reddens the 
       childFactory: () => child,
       sessionRunner: runner,
       chatDecider: deterministicDecider,
+      config: {
+        ...defaultConfig(),
+        voice: { ...defaultConfig().voice, acks: "echo" },
+      },
       log: () => {},
       logFile: join(dir, "driver.log"),
       childStopTimeoutMs: 50,

@@ -23,6 +23,7 @@ import {
   readPending,
   writePending,
 } from "../confirm-channel.mjs";
+import { defaultConfig } from "../config.mjs";
 import {
   classifyVoiceRequest,
   clipText,
@@ -267,6 +268,10 @@ async function startDriver(
     sessionRunner: runner,
     chatAnswer,
     chatDecider: deterministicDecider,
+    config: {
+      ...defaultConfig(),
+      voice: { ...defaultConfig().voice, acks: "echo" },
+    },
     log: (kind, data) => logs.push({ kind, data }),
     logFile: join(dir, "driver.log"),
     installSignals: false,

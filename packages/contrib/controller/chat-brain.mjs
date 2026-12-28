@@ -61,6 +61,18 @@ function clip(value, max) {
   return text.length > max ? text.slice(0, max) : text;
 }
 
+function fetchWithSignal(fetchImpl, signal) {
+  if (!signal || typeof fetchImpl !== "function") return fetchImpl;
+  return (url, init = {}) => {
+    const base = init.signal ?? null;
+    const combined =
+      base && typeof AbortSignal.any === "function"
+        ? AbortSignal.any([base, signal])
+        : (base ?? signal);
+    return fetchImpl(url, { ...init, signal: combined });
+  };
+}
+
 function boundedHistory(history) {
   if (!Array.isArray(history)) return [];
   const out = [];
@@ -340,11 +352,13 @@ export function createChatBrain({
     pendingConfirm = false,
     screenContext = null,
     systemPrompt: promptOverride = null,
+    signal = null,
   } = {}) {
     const rawText = typeof text === "string" ? text : String(text ?? "");
     const trimmed = rawText.trim().slice(0, CHAT_TEXT_MAX_CHARS);
     const lang = languageOf(trimmed);
     if (!trimmed) return failure(lang, "empty_text");
+    if (signal?.aborted) return failure(lang, "aborted");
     try {
       const resolved = resolveApiKey({ names: resolvedKeyEnvs, env });
       if (!resolved.key) return failure(lang, "missing_key");
@@ -379,11 +393,13 @@ export function createChatBrain({
         baseUrl: resolvedBaseUrl,
         key: resolved.key,
         timeoutMs: resolvedTimeoutMs,
-        fetchImpl,
+        fetchImpl: fetchWithSignal(fetchImpl, signal),
+        ...(signal ? { signal } : {}),
       };
       const maxRetries = Math.max(0, Math.trunc(Number(retries) || 0));
       const delayMs = Math.max(0, Math.trunc(Number(retryDelayMs) || 0));
       for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        if (signal?.aborted) return failure(lang, "aborted");
         let result;
         let thrown = null;
         try {
@@ -391,6 +407,7 @@ export function createChatBrain({
         } catch (err) {
           thrown = err;
         }
+        if (signal?.aborted) return failure(lang, "aborted");
         if (thrown !== null) {
           const reason = classifyCallError(thrown);
           // Upstream gateways route across backends that return sporadic fast
@@ -659,7 +676,7 @@ export function createChatDecider({
     };
   }
 
-  async function send(messages, args, key) {
+  async function send(messages, args, key, signal = null) {
     if (rawCallChat) {
       const request = {
         model: resolvedModel,
@@ -671,13 +688,19 @@ export function createChatDecider({
         baseUrl: resolvedBaseUrl,
         key,
         timeoutMs: resolvedTimeoutMs,
-        fetchImpl,
+        fetchImpl: fetchWithSignal(fetchImpl, signal),
+        ...(signal ? { signal } : {}),
       };
       return await Promise.resolve(rawCallChat(request, options));
     }
     if (rawChatBrain) {
       return await Promise.resolve(
-        rawChatBrain({ ...args, messages, systemPrompt: instruction }),
+        rawChatBrain({
+          ...args,
+          messages,
+          systemPrompt: instruction,
+          ...(signal ? { signal } : {}),
+        }),
       );
     }
     const request = {
@@ -691,7 +714,7 @@ export function createChatDecider({
         baseUrl: resolvedBaseUrl,
         key,
         timeoutMs: resolvedTimeoutMs,
-        fetchImpl,
+        fetchImpl: fetchWithSignal(fetchImpl, signal),
       }),
     );
   }
@@ -702,6 +725,7 @@ export function createChatDecider({
     goalStatus = null,
     pendingConfirm = false,
     screenContext = null,
+    signal = null,
   } = {}) {
     const context = buildContext({
       text,
@@ -725,12 +749,14 @@ export function createChatDecider({
     let messages = context.messages;
     let lastRaw = "";
     for (let attempt = 0; attempt <= maxRepairs; attempt += 1) {
+      if (signal?.aborted) return decisionFailure("aborted");
       let result;
       try {
-        result = await send(messages, context.args, key);
+        result = await send(messages, context.args, key, signal);
       } catch (err) {
         return decisionFailure(classifyCallError(err));
       }
+      if (signal?.aborted) return decisionFailure("aborted");
       const direct = normalizeDecision(result);
       if (direct) return direct;
       if (

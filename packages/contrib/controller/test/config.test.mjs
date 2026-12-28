@@ -75,7 +75,7 @@ test("defaults carry the thresholds, caps, provider order and Cyrillic safety wo
     },
     realtime: {
       enabled: false,
-      requireKeySpendLimit: true,
+      requireKeySpendLimit: false,
       maxSessionMinutes: 20,
       dailyMaxSpendUsd: 2.0,
       idleDisconnectMs: 45000,
@@ -627,7 +627,7 @@ test("tools.runShell and voice blocks validate types, ranges and unknown keys", 
     },
     realtime: {
       enabled: false,
-      requireKeySpendLimit: true,
+      requireKeySpendLimit: false,
       maxSessionMinutes: 20,
       dailyMaxSpendUsd: 2.0,
       idleDisconnectMs: 45000,
@@ -1143,7 +1143,12 @@ test("createJevController receives holdQuestion and textQuestion into question s
   });
   await offController({
     goal: "default",
-    state: { app: "TextEdit", window_title: "Untitled", focused: null, elements: [] },
+    state: {
+      app: "TextEdit",
+      window_title: "Untitled",
+      focused: null,
+      elements: [],
+    },
     frameSeq: 0,
   });
   const offQ = offCalls[0].body?.questions ?? offCalls[0].questions;

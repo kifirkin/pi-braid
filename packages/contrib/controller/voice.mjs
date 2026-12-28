@@ -58,6 +58,7 @@ import {
 import { createPersistentOcrRunner } from "./perception/ocr-helper.mjs";
 import {
   checkRealtimeSpendingGate,
+  createRealtimeLocalBudget,
   realtimeGateApplies,
 } from "./realtime-spend-gate.mjs";
 
@@ -508,6 +509,10 @@ const DESKTOP_ACTION_RE =
 const CHAT_STEM_RE =
   /^(?:расскажи(?:те)?|скажи(?:те)?|привет(?:ствую)?|здравствуй(?:те)?|доброе\s+утро|добрый\s+(?:день|вечер)|почему|зачем|кто\s+такой|кто\s+такая|что\s+ты\s+(?:думаешь|умеешь)|как\s+(?:дела|ты|жизнь)|спасибо|благодарю|молодец|tell\s+me|hello|hi\b|hey\b|how\s+are\s+you|how\s+is\s+it\s+going|how\s+is\s+braid|who\s+is|why\b|thanks|thank\s+you|good\s+morning|good\s+evening)(?![\p{L}\p{N}])/iu;
 
+// Interrogative stems without an explicit desktop imperative verb above.
+const PURE_QUESTION_START_RE =
+  /^(?:что|сколько|какой|какая|какое|какие|почему|зачем|когда|где|откуда|куда|кто|как|what|why|how|when|where|who|whom|which|whose)(?![\p{L}\p{N}])/iu;
+
 /** A short follow-up directive that may steer an active session rather than
  *  replace it; anything longer or clearly a new objective starts a new goal. */
 export const STEERING_MAX_CHARS = 60;
@@ -577,7 +582,11 @@ export function classifyVoiceRequest(
       language: lang,
     };
   }
-  if (/[?？]/.test(trimmed) || CHAT_STEM_RE.test(trimmed)) {
+  if (
+    /[?？]/.test(trimmed) ||
+    CHAT_STEM_RE.test(trimmed) ||
+    PURE_QUESTION_START_RE.test(trimmed)
+  ) {
     return { intent: "chat", text: body, language: lang };
   }
   return {
@@ -589,6 +598,55 @@ export function classifyVoiceRequest(
     text: body,
     language: lang,
   };
+}
+
+function urlToDomain(raw) {
+  const trimmed = raw.replace(/[)\],.;:!?]+$/g, "");
+  try {
+    const url = new URL(
+      /^https?:\/\//iu.test(trimmed) ? trimmed : `https://${trimmed}`,
+    );
+    return url.hostname.replace(/^www\./iu, "");
+  } catch {
+    const match = /^(?:https?:\/\/)?(?:www\.)?([^/\s?#]+)/iu.exec(trimmed);
+    return match ? match[1] : trimmed;
+  }
+}
+
+function pathBasename(token) {
+  const clean = token.replace(/[),.;:!?]+$/g, "");
+  const parts = clean.split("/").filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : clean;
+}
+
+/** Spoken-only cleanup: strip markdown, shorten URLs/paths and cap length.
+ *  Desk lastReply and logs keep the full reply; only TTS gets this string. */
+export function speechFriendly(text, maxChars = 240) {
+  const cap =
+    Number.isFinite(Number(maxChars)) && Number(maxChars) > 1
+      ? Math.floor(Number(maxChars))
+      : 240;
+  let value = String(text ?? "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/https?:\/\/[^\s]+/giu, (u) => urlToDomain(u))
+    .replace(/(?:~\/|\/(?:[\w.@+-]+\/)*)[\w.@+-]+/g, pathBasename)
+    .replace(/\b(?:[\w.@+-]+\/)+([\w.-]+\.[A-Za-z0-9]{1,8})\b/g, "$1")
+    .replace(/^\s{0,3}#{1,6}\s+/gmu, "")
+    .replace(/[*`#]/g, "")
+    .replace(/;+/g, ",")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!value) return "";
+  if (value.length > cap) {
+    let cut = value.slice(0, cap);
+    const space = cut.lastIndexOf(" ");
+    if (space >= Math.floor(cap * 0.4)) cut = cut.slice(0, space);
+    cut = cut.replace(/[\s,;:-]+$/g, "");
+    if (!cut) cut = value.slice(0, cap).trim();
+    if (cut.length >= cap) cut = cut.slice(0, cap - 1);
+    value = /[.!?]$/u.test(cut) ? cut : `${cut}.`;
+  }
+  return value;
 }
 
 function startingAck(goal) {
@@ -1464,7 +1522,9 @@ export async function createVoiceDriver({
     enforceRealtimeGate === true || enforceRealtimeGate === false
       ? enforceRealtimeGate
       : childFactory === defaultSpawnVoiceChild;
-  if (realtimeGateApplies(clientPath) && gateEnforced) {
+  const realtimeClient = realtimeGateApplies(clientPath);
+  const realtimeLedgerPath = join(stateDir, "realtime-spend-ledger.json");
+  if (realtimeClient && gateEnforced) {
     const gate = await checkRealtimeSpendingGate({
       config: cfg,
       fishKey: resolvedKey.key,
@@ -1472,6 +1532,7 @@ export async function createVoiceDriver({
         typeof realtimeFetchImpl === "function"
           ? realtimeFetchImpl
           : globalThis.fetch,
+      ledgerPath: realtimeLedgerPath,
     });
     if (!gate.ok) {
       const err = new Error(gate.message);
@@ -1513,6 +1574,19 @@ export async function createVoiceDriver({
   const voiceMode = cfg?.voice?.mode ?? "pipeline";
   const realtimeConfig = cfg?.voice?.realtime ?? {};
   const realtimeOn = isRealtimeChild && voiceMode === "realtime";
+  const acksMode = cfg?.voice?.acks === "echo" ? "echo" : "minimal";
+  const startChimeEnabled = cfg?.voice?.startChime !== false;
+  const localRealtimeBudget = realtimeOn
+    ? createRealtimeLocalBudget({
+        dailyMaxSpendUsd: Number(realtimeConfig.dailyMaxSpendUsd ?? 2),
+        maxSessionMinutes: Number(realtimeConfig.maxSessionMinutes ?? 20),
+        ledgerPath: realtimeLedgerPath,
+        onCutoff: ({ reason }) => {
+          emitLog("voice_realtime_budget_cutoff", { reason });
+          void shutdown("realtime_daily_budget_cutoff");
+        },
+      })
+    : null;
   const envOverride = (name, fallback) =>
     env[name] !== undefined && String(env[name]).trim() !== ""
       ? String(env[name])
@@ -1594,6 +1668,22 @@ export async function createVoiceDriver({
       "LOCAL_VOICE_TTS_DAILY_BUDGET_USD",
       String(tts.dailyBudgetUsd ?? 0.25),
     );
+    childEnv.LOCAL_VOICE_BARGE_IN = envOverride(
+      "LOCAL_VOICE_BARGE_IN",
+      cfg?.voice?.bargeIn === true ? "1" : "0",
+    );
+    childEnv.LOCAL_VOICE_BARGE_IN_OWNER_ONLY = envOverride(
+      "LOCAL_VOICE_BARGE_IN_OWNER_ONLY",
+      cfg?.voice?.bargeInOwnerOnly !== false ? "1" : "0",
+    );
+    childEnv.LOCAL_VOICE_AEC = envOverride(
+      "LOCAL_VOICE_AEC",
+      cfg?.voice?.aec !== false ? "1" : "0",
+    );
+    childEnv.LOCAL_VOICE_TTS_FALLBACK_MODEL = envOverride(
+      "LOCAL_VOICE_TTS_FALLBACK_MODEL",
+      tts.fallbackModel ?? "",
+    );
   }
   if (!childEnv.FISH_API_KEY && resolvedKey.key) {
     childEnv.FISH_API_KEY = resolvedKey.key;
@@ -1646,6 +1736,8 @@ export async function createVoiceDriver({
   let shutdownPromise = null;
   let fatalSeen = false;
   let stopEpoch = 0;
+  let currentBrainAbort = null;
+  let utteranceEpoch = 0;
   let lifecycle = Promise.resolve();
   let announcedConfirmId = null;
   let expiredConfirmId = null;
@@ -1695,6 +1787,38 @@ export async function createVoiceDriver({
     if (norm) lastSpoken = { norm, at: now() };
   }
 
+  function beginBrainTurn() {
+    if (currentBrainAbort) {
+      try {
+        currentBrainAbort.abort();
+      } catch {
+        // aborting an already-settled controller is harmless
+      }
+    }
+    utteranceEpoch += 1;
+    currentBrainAbort = new AbortController();
+    return { epoch: utteranceEpoch, signal: currentBrainAbort.signal };
+  }
+
+  function invalidateBrainTurns() {
+    utteranceEpoch += 1;
+    if (currentBrainAbort) {
+      try {
+        currentBrainAbort.abort();
+      } catch {
+        // aborting an already-settled controller is harmless
+      }
+      currentBrainAbort = null;
+    }
+  }
+
+  function isBrainTurnCurrent(turn) {
+    if (!turn) return true;
+    return (
+      turn.epoch === utteranceEpoch && !turn.signal.aborted && !shuttingDown
+    );
+  }
+
   function reply(id, text) {
     const value = String(text ?? "");
     status.lastReply = {
@@ -1709,7 +1833,8 @@ export async function createVoiceDriver({
       });
       return;
     }
-    sendChild({ type: "answer", id, text: value });
+    const spoken = speechFriendly(value) || value;
+    sendChild({ type: "answer", id, text: spoken });
     rememberSpoken(value);
     emitLog("voice_reply", {
       id: typeof id === "string" ? id : null,
@@ -1724,8 +1849,16 @@ export async function createVoiceDriver({
       emitLog("voice_say_deduped", { kind: "say" });
       return true;
     }
-    const sent = sendChild({ type: "say", text: value });
-    if (sent) rememberSpoken(value);
+    const spoken = speechFriendly(value) || value;
+    const sent = sendChild({ type: "say", text: spoken });
+    if (sent) {
+      status.lastReply = {
+        text: clipText(value),
+        at: new Date(now()).toISOString(),
+      };
+      writeStatus();
+      rememberSpoken(value);
+    }
     emitLog("voice_say", { chars: value.length, sent });
     return sent;
   }
@@ -1733,6 +1866,7 @@ export async function createVoiceDriver({
   function finish(result) {
     if (doneResolved) return;
     doneResolved = true;
+    localRealtimeBudget?.dispose?.();
     if (tickTimer) {
       clearInterval(tickTimer);
       tickTimer = null;
@@ -1919,7 +2053,7 @@ export async function createVoiceDriver({
     return defaultChatDecider;
   }
 
-  async function decideVoiceRoute(request) {
+  async function decideVoiceRoute(request, turn = null) {
     const decider = resolveChatDecider();
     if (typeof decider !== "function") return null;
     const input = {
@@ -1928,6 +2062,7 @@ export async function createVoiceDriver({
       goalStatus: chatGoalStatus(),
       pendingConfirm: Boolean(unexpiredPending()),
       screenContext: null,
+      ...(turn?.signal ? { signal: turn.signal } : {}),
     };
     const timeoutMs =
       Number.isFinite(Number(chatDeciderTimeoutMs)) &&
@@ -1935,15 +2070,26 @@ export async function createVoiceDriver({
         ? Number(chatDeciderTimeoutMs)
         : VOICE_CHAT_DECIDER_TIMEOUT_MS;
     let timer = null;
+    let onAbort = null;
     try {
       const timedOut = new Promise((resolveTimeout) => {
         timer = setTimeout(() => resolveTimeout({ timeout: true }), timeoutMs);
         timer.unref?.();
       });
-      const decision = await Promise.race([
-        Promise.resolve().then(() => decider(input)),
-        timedOut,
-      ]);
+      const signal = turn?.signal ?? null;
+      const aborted = signal
+        ? new Promise((resolveAbort) => {
+            onAbort = () => resolveAbort({ aborted: true });
+            if (signal.aborted) onAbort();
+            else signal.addEventListener("abort", onAbort, { once: true });
+          })
+        : null;
+      const racers = [Promise.resolve().then(() => decider(input)), timedOut];
+      if (aborted) racers.push(aborted);
+      const decision = await Promise.race(racers);
+      if (!isBrainTurnCurrent(turn) || decision?.aborted === true) {
+        return null;
+      }
       if (
         !decision ||
         typeof decision !== "object" ||
@@ -1956,14 +2102,19 @@ export async function createVoiceDriver({
       }
       return decision;
     } catch (err) {
-      emitLog("voice_chat_decider_error", {
-        error: clipText(String(err?.message ?? err)),
-      });
+      if (isBrainTurnCurrent(turn)) {
+        emitLog("voice_chat_decider_error", {
+          error: clipText(String(err?.message ?? err)),
+        });
+      }
       return null;
     } finally {
       if (timer) {
         clearTimeout(timer);
         timer = null;
+      }
+      if (onAbort && turn?.signal && !turn.signal.aborted) {
+        turn.signal.removeEventListener("abort", onAbort);
       }
     }
   }
@@ -2052,7 +2203,8 @@ export async function createVoiceDriver({
     }
   }
 
-  async function handleChatAsk(id, route) {
+  async function handleChatAsk(id, route, turn = null) {
+    if (!isBrainTurnCurrent(turn)) return;
     const question =
       typeof route.text === "string" && route.text.trim()
         ? route.text.trim()
@@ -2063,6 +2215,7 @@ export async function createVoiceDriver({
         ? sanitizeChatAnswer(route.answer.trim(), lang)
         : "";
     if (precomputed) {
+      if (!isBrainTurnCurrent(turn)) return;
       const startedAt = Date.now();
       const reason = route.chatKind === "time" ? "local_time" : "decider";
       reply(id, precomputed);
@@ -2085,13 +2238,22 @@ export async function createVoiceDriver({
         text: question,
         history: chatHistory.slice(-CHAT_HISTORY_TURNS),
         goalStatus: chatGoalStatus(),
+        ...(turn?.signal ? { signal: turn.signal } : {}),
       });
     } catch (err) {
+      if (!isBrainTurnCurrent(turn)) {
+        emitLog("voice_chat_stale_ignored", { id });
+        return;
+      }
       result = {
         ok: false,
         reason: "driver_error",
         text: CHAT_FAILURE_TEXT[lang] ?? CHAT_FAILURE_TEXT.en,
       };
+    }
+    if (!isBrainTurnCurrent(turn)) {
+      emitLog("voice_chat_stale_ignored", { id });
+      return;
     }
     if (
       !result ||
@@ -2285,6 +2447,8 @@ export async function createVoiceDriver({
       steps: Array.isArray(result?.steps) ? result.steps.length : null,
     });
     if (session.abortedByDriver || shuttingDown) return;
+    if (session.settleSummaryHandled) return;
+    session.settleSummaryHandled = true;
     const lang =
       session.voiceLang ??
       (languageOf(lastUtteranceText) === "ru" ||
@@ -2404,6 +2568,7 @@ export async function createVoiceDriver({
 
   async function stopCommand(id) {
     stopEpoch += 1;
+    invalidateBrainTurns();
     const session = active;
     if (!session) {
       status.pendingConfirmId = null;
@@ -2447,10 +2612,25 @@ export async function createVoiceDriver({
     reply(id, ok ? "Confirmed." : "Declined.");
   }
 
-  async function startFromAsk(id, goal, kind = null, game = null) {
+  async function startFromAsk(id, goal, kind = null, game = null, turn = null) {
+    if (!isBrainTurnCurrent(turn)) {
+      emitLog("voice_goal_stale_ignored", { id });
+      return { ok: false, reason: "superseded" };
+    }
     const started = await requestSessionStart({ goal, kind, game });
     if (started.ok) {
-      reply(id, startingAck(goal));
+      if (acksMode === "echo") {
+        reply(id, startingAck(goal));
+      } else {
+        writeStatus();
+        if (startChimeEnabled) {
+          sendChild({ type: "cue", cue: "start" });
+        }
+        emitLog("voice_goal_minimal_ack", {
+          id,
+          chime: startChimeEnabled,
+        });
+      }
       return started;
     }
     if (started.reason === "superseded") {
@@ -2461,7 +2641,7 @@ export async function createVoiceDriver({
     return started;
   }
 
-  async function dispatchGoalAsk(id, route) {
+  async function dispatchGoalAsk(id, route, turn = null) {
     const pending = unexpiredPending();
     if (pending) {
       reply(id, pendingReminderText(pending, route.language));
@@ -2490,7 +2670,15 @@ export async function createVoiceDriver({
           status.pendingConfirmId = null;
           writeStatus();
         } else {
-          reply(id, steeringAck(directiveText));
+          if (acksMode === "echo") {
+            reply(id, steeringAck(directiveText));
+          } else {
+            writeStatus();
+            emitLog("voice_steer_minimal_ack", {
+              id,
+              chars: directiveText.length,
+            });
+          }
           return;
         }
       }
@@ -2500,10 +2688,10 @@ export async function createVoiceDriver({
     const classified = route.kind
       ? { kind: route.kind, game: route.game ?? null }
       : classifyGoal(goal);
-    await startFromAsk(id, goal, classified.kind, classified.game);
+    await startFromAsk(id, goal, classified.kind, classified.game, turn);
   }
 
-  async function dispatchAsk(id, request, route) {
+  async function dispatchAsk(id, request, route, turn = null) {
     switch (route.intent) {
       case "none":
         reply(id, "I did not catch that.");
@@ -2551,14 +2739,14 @@ export async function createVoiceDriver({
         reply(id, HELP_TEXT);
         return;
       case "chat":
-        await handleChatAsk(id, route);
+        await handleChatAsk(id, route, turn);
         return;
       case "new_goal":
-        await startFromAsk(id, route.goal, route.kind, route.game);
+        await startFromAsk(id, route.goal, route.kind, route.game, turn);
         return;
       case "goal":
       case "free":
-        await dispatchGoalAsk(id, route);
+        await dispatchGoalAsk(id, route, turn);
         return;
       default:
         reply(id, "I did not catch that.");
@@ -2600,14 +2788,25 @@ export async function createVoiceDriver({
       "help",
       "none",
     ]);
+    const usesBrain =
+      !fastPathIntents.has(base.intent) && base.chatKind !== "time";
+    const turn = usesBrain ? beginBrainTurn() : null;
     let route = base;
     if (!fastPathIntents.has(base.intent) && base.chatKind !== "time") {
-      const decision = await decideVoiceRoute(request);
+      const decision = await decideVoiceRoute(request, turn);
+      if (!isBrainTurnCurrent(turn)) {
+        emitLog("voice_route_stale_ignored", { id });
+        return;
+      }
       route = routeFromDecision(request, decision);
     }
     try {
-      await dispatchAsk(id, request, route);
+      await dispatchAsk(id, request, route, turn);
     } catch (err) {
+      if (!isBrainTurnCurrent(turn)) {
+        emitLog("voice_ask_stale_error_ignored", { id });
+        return;
+      }
       const message = `Voice controller error: ${String(err?.message ?? err)}`;
       emitLog("voice_ask_error", { id, error: clipText(message) });
       reply(id, message);
@@ -2629,8 +2828,36 @@ export async function createVoiceDriver({
       void handleAsk(msg);
       return;
     }
+    if (msg.type === "barge_in") {
+      invalidateBrainTurns();
+      emitLog("voice_barge_in", {
+        at:
+          typeof msg.at === "number" && Number.isFinite(msg.at)
+            ? msg.at
+            : now(),
+      });
+      return;
+    }
     if (msg.type === "listening") {
       lastChildListeningAt = Date.now();
+      if (localRealtimeBudget) {
+        if (msg.connection === "open" && !localRealtimeBudget.isActive()) {
+          const started = localRealtimeBudget.beginSession();
+          if (!started.ok) {
+            emitLog("voice_realtime_budget_refused", {
+              reason: started.reason,
+            });
+            void shutdown(started.reason ?? "realtime_daily_budget_exceeded");
+          }
+        } else if (
+          localRealtimeBudget.isActive() &&
+          (msg.connection === "idle" ||
+            msg.connection === "closed" ||
+            msg.connection === "connecting")
+        ) {
+          localRealtimeBudget.endSession(`connection_${msg.connection}`);
+        }
+      }
       const nextListening = msg.listening === true && !shuttingDown;
       const nextReason = msg.reason ? clipText(String(msg.reason), 80) : null;
       const nextConnection = msg.connection
@@ -2655,6 +2882,9 @@ export async function createVoiceDriver({
     }
     if (msg.type === "guard") {
       const phase = msg.phase === "resumed" ? "resumed" : "blocked";
+      if (phase === "blocked") {
+        localRealtimeBudget?.endSession("guard_blocked");
+      }
       const reason = msg.reason ? clipText(String(msg.reason), 80) : null;
       const message = clipText(String(msg.message ?? ""), STATUS_TEXT_MAX);
       emitLog("voice_guard", { phase, reason, message });
@@ -2715,6 +2945,7 @@ export async function createVoiceDriver({
   }
 
   function onChildExit(code, signal) {
+    localRealtimeBudget?.endSession("child_exit");
     emitLog("voice_child_exit", {
       code: code ?? null,
       signal: signal ?? null,
@@ -2762,6 +2993,8 @@ export async function createVoiceDriver({
     if (shutdownPromise) return shutdownPromise;
     shutdownPromise = (async () => {
       shuttingDown = true;
+      invalidateBrainTurns();
+      localRealtimeBudget?.endSession("driver_shutdown");
       emitLog("voice_shutdown", { reason });
       stopEpoch += 1;
       const session = active;

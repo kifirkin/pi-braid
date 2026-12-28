@@ -238,7 +238,7 @@ test("pipeline local child receives LOCAL_VOICE defaults and no Fish key still s
     "8ff3d6856bb34a839a0aba13485b3721",
   );
   assert.equal(seenEnv.LOCAL_VOICE_FISH_TTS_MODEL, "s3-pro");
-  assert.equal(seenEnv.LOCAL_VOICE_FISH_TTS_LATENCY, "balanced");
+  assert.equal(seenEnv.LOCAL_VOICE_FISH_TTS_LATENCY, "low");
   assert.equal(seenEnv.LOCAL_VOICE_FISH_TTS_SPEED, "1");
   assert.equal(seenEnv.LOCAL_VOICE_TTS_DAILY_BUDGET_USD, "0.25");
   await driver.shutdown("test_done");

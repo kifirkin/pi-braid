@@ -146,7 +146,7 @@
     },
     "realtime": {
       "enabled": false,
-      "requireKeySpendLimit": true,
+      "requireKeySpendLimit": false,
       "maxSessionMinutes": 20,
       "dailyMaxSpendUsd": 2,
       "idleDisconnectMs": 45000

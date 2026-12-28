@@ -197,6 +197,10 @@ async function startDriver(t, overrides = {}) {
     pollMs: 5,
     childFactory: () => child,
     sessionRunner,
+    config: {
+      ...defaultConfig(),
+      voice: { ...defaultConfig().voice, acks: "echo" },
+    },
     log: (kind, data) => logs.push({ kind, data }),
     logFile: join(dir, "driver.log"),
     installSignals: false,
@@ -255,6 +259,7 @@ test("LLM routing: Whisper gibberish chat decision speaks one answer and starts 
     "history",
     "pendingConfirm",
     "screenContext",
+    "signal",
     "text",
   ]);
   assert.equal(inputs[0].screenContext, null);
