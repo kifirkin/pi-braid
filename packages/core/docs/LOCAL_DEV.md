@@ -45,8 +45,10 @@ From the repo root:
 ```bash
 npm install            # installs all workspaces (peer-resolves the pi packages)
 npm run typecheck      # all four code packages
-npm run build          # compile core to dist/
-npm test               # build + runtime test suites (core)
+npm run build          # incremental compile core and telegram to dist/
+npm run build:clean    # wipe dist + tsbuildinfo, then build (what ci:check does)
+npm test               # built runtime test suite (core)
+npm run test:fast      # inner loop: incremental build + affected core fixtures
 node packages/core/scripts/run-tests.mjs --jobs 1 --timings  # the same files serially, with durations
 npm run lint           # ESLint over all four code packages
 npm run format         # prettier --write .
@@ -65,10 +67,10 @@ re-runs every command and fails on a disagreement. A count no command re-derives
 is not enrolled: a measurement (a duration, a load average) belongs to the run
 that produced it, and a figure in a released changelog belongs to that release.
 
-The core runtime suite runs its files in a bounded pool: the machine's own
-parallelism, at most eight. The width is a flag, so the same files can be run
-one at a time when a failure needs the serial order, and their durations can
-be printed or written for a comparison between two widths:
+The core runtime suite runs its files in a bounded pool: one and a half times
+the machine's own parallelism, capped at sixteen. The width is a flag, so the
+same files can be run one at a time when a failure needs the serial order, and
+their durations can be printed or written for a comparison between two widths:
 
 ```bash
 node packages/core/scripts/run-tests.mjs --jobs 1   # one file at a time
@@ -88,7 +90,27 @@ Per-workspace variants use the workspace flag, e.g.
 `npm run build -w packages/core`, `npm test -w packages/providers`.
 
 The combined gate is `npm run ci:check` (docs, drift, deps, format,
-typecheck, tests).
+typecheck, tests). It takes one clean build up front and exports
+`PI_BUILD_DONE=1`, so the workspace test runners reuse that dist instead of
+building again. The independent static checks (lint, format, typecheck and the
+`check:*` scripts) run through `scripts/run-ci-gates.mjs` in a bounded pool,
+while `check:docs`, `check:ci-chain` and `check:provenance` stay their own
+chain segments. The provider, telegram and contrib suites run beside one
+another after the core suite, and each package suite keeps its own pool.
+
+## Inner loop
+
+`npm run test:fast` is the developer loop: it emits core incrementally (the
+tsbuildinfo lives beside dist, so `dist` and tsbuildinfo disappear together and
+the full chain's clean build is the only place that wipes them), typechecks the
+other changed workspaces, and runs the core runtime fixtures reached from
+`git diff` plus untracked files through the static import graph, along with a
+small config/settings sanity set. Pass explicit files to skip the mapping:
+
+```bash
+npm run test:fast
+npm run test:fast -- test/runtime/core/test-role-setting-settings.mjs
+```
 
 ### Fixtures and process groups
 
@@ -191,9 +213,12 @@ which no hook can catch, is what the reclaim rule is for.
 
 `npm test -w packages/core` reaches the same lock through the runner: the
 workspace's test script is `node scripts/run-tests.mjs --build`, and `--build`
-runs `npm run build` after the lock is taken, because the build begins with
-`rm -rf dist` and a second suite's clean would delete the dist a live suite's
-fixtures import. To see what is holding it:
+runs `npm run build` after the lock is taken so a build cannot replace dist
+while a live suite's fixtures import it. The build is incremental and keeps its
+tsbuildinfo inside dist, so removing dist also forces a full emit; `ci:check`
+runs its clean build before the lock's suite leg and exports
+`PI_BUILD_DONE=1`, which tells the runner the build has already run. To see
+what is holding it:
 
 ```bash
 # who holds it: pid, host, start, command line, cwd, revision

@@ -25,7 +25,7 @@ import {
   readdirSync,
   rmSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -48,24 +48,32 @@ function findTscBin(from) {
 }
 
 // ── 1. Build the test target ────────────────────────────────────────────────
+// The full chain builds every workspace once before any suite runs and exports
+// PI_BUILD_DONE=1, so the same dist is not emitted a second time here.
 const dist = join(pkgRoot, "dist");
-rmSync(dist, { recursive: true, force: true });
-mkdirSync(dist, { recursive: true });
+if (process.env.PI_BUILD_DONE === "1" && existsSync(join(dist, "index.js"))) {
+  console.log(
+    "telegram: build skipped - PI_BUILD_DONE=1 says the chain built dist/",
+  );
+} else {
+  rmSync(dist, { recursive: true, force: true });
+  mkdirSync(dist, { recursive: true });
 
-const tsc = spawnSync(
-  "node",
-  [findTscBin(pkgRoot), "-p", "tsconfig.build.json"],
-  {
-    cwd: pkgRoot,
-    encoding: "utf-8",
-    env: childEnv("tsc"),
-  },
-);
-if (tsc.status !== 0) {
-  process.stderr.write(tsc.stdout);
-  process.stderr.write(tsc.stderr);
-  console.error("tsc emit to dist/ failed — cannot run tests.");
-  process.exit(1);
+  const tsc = spawnSync(
+    "node",
+    [findTscBin(pkgRoot), "-p", "tsconfig.build.json"],
+    {
+      cwd: pkgRoot,
+      encoding: "utf-8",
+      env: childEnv("tsc"),
+    },
+  );
+  if (tsc.status !== 0) {
+    process.stderr.write(tsc.stdout);
+    process.stderr.write(tsc.stderr);
+    console.error("tsc emit to dist/ failed — cannot run tests.");
+    process.exit(1);
+  }
 }
 
 // ── 2. Run every test file ──────────────────────────────────────────────────
@@ -236,8 +244,27 @@ let passed = 0;
 let failed = 0;
 const failures = [];
 
-for (const file of testFiles) {
-  const result = await runFile(file);
+// Files run in a bounded pool and report in fixture order, the same shape the
+// core runner uses: each file is its own process group and TMPDIR, so overlap
+// is safe, and the reader sees the same file order twice.
+const JOBS = Math.max(1, Math.min(4, availableParallelism()));
+const results = new Array(testFiles.length);
+let cursor = 0;
+async function slot() {
+  for (;;) {
+    const index = cursor;
+    cursor += 1;
+    if (index >= testFiles.length) return;
+    results[index] = await runFile(testFiles[index]);
+  }
+}
+await Promise.all(
+  Array.from({ length: Math.min(JOBS, testFiles.length) }, () => slot()),
+);
+
+for (let index = 0; index < testFiles.length; index++) {
+  const file = testFiles[index];
+  const result = results[index];
   const label = `[${file}]`;
   process.stdout.write(result.stdout ?? "");
   process.stderr.write(result.stderr ?? "");

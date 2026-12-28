@@ -4,7 +4,7 @@
  * disclosure, gate-evidence shape and blocked-reason naming.
  */
 
-export function registerFreshnessEvidenceCases(ctx) {
+export async function registerFreshnessEvidenceCases(ctx) {
   const { check, run, makeSession, block, failLines, withGates, settled, fixtureFirst, fixtureHead, fixtureSide, fixtureRepo, fixtureCensus, fx } = ctx;
   let r;
 
@@ -14,21 +14,21 @@ export function registerFreshnessEvidenceCases(ctx) {
   // file can state rather than a number read from somewhere else.
 
   const driftSession = makeSession("drift.jsonl", block({ source_revision: fixtureFirst }));
-  const relaxed = run(driftSession, ["--repo", fixtureRepo]);
+  const relaxed = await run(driftSession, ["--repo", fixtureRepo]);
   check(
     "(i1) drift stays report-only by default, and the moved count is named in the transcript",
     relaxed.code === 0 && /moved:\s+\d+ file\(s\) since/.test(relaxed.stdout) && /PASS {2}source-revision-freshness/.test(relaxed.stdout),
     `exit=${relaxed.code}`,
   );
 
-  const strictDrift = run(driftSession, ["--repo", fixtureRepo, "--strict-staleness"]);
+  const strictDrift = await run(driftSession, ["--repo", fixtureRepo, "--strict-staleness"]);
   check(
     "(i2) --strict-staleness turns the same drift into a failure that names the moved scope",
     strictDrift.code === 1 && /FAIL {2}source-revision-freshness/.test(strictDrift.stdout) && /FAIL \(--strict\): the artifact's scope moved/.test(strictDrift.stdout),
     `exit=${strictDrift.code}`,
   );
 
-  const atHead = run(makeSession("at-head.jsonl", block({ source_revision: fixtureHead })), ["--repo", fixtureRepo, "--strict-staleness"]);
+  const atHead = await run(makeSession("at-head.jsonl", block({ source_revision: fixtureHead })), ["--repo", fixtureRepo, "--strict-staleness"]);
   check(
     "(i3) a revision that IS HEAD passes even under --strict-staleness (the control)",
     atHead.code === 0 && /PASS {2}source-revision-freshness/.test(atHead.stdout),
@@ -39,14 +39,14 @@ export function registerFreshnessEvidenceCases(ctx) {
   // not in HEAD until it is merged. This case is what the first real close exposed:
   // with it missing, the gate failed a correct block.
   const unmergedSession = makeSession("unmerged.jsonl", block({ source_revision: fixtureSide }));
-  const unmergedRelaxed = run(unmergedSession, ["--repo", fixtureRepo]);
+  const unmergedRelaxed = await run(unmergedSession, ["--repo", fixtureRepo]);
   check(
     "(i4) an unmerged side-branch commit passes in report-only mode and the fact is stated",
     unmergedRelaxed.code === 0 && /PASS {2}source-revision-freshness/.test(unmergedRelaxed.stdout) && /unmerged or foreign revision/.test(unmergedRelaxed.stdout),
     `exit=${unmergedRelaxed.code}`,
   );
 
-  const unmergedStrict = run(unmergedSession, ["--repo", fixtureRepo, "--strict-staleness"]);
+  const unmergedStrict = await run(unmergedSession, ["--repo", fixtureRepo, "--strict-staleness"]);
   check(
     "(i5) the same unmerged commit FAILS under --strict-staleness (consuming it as landed evidence)",
     unmergedStrict.code === 1 && /FAIL {2}source-revision-freshness/.test(unmergedStrict.stdout),
@@ -65,7 +65,7 @@ export function registerFreshnessEvidenceCases(ctx) {
   const redBuildCounter = (stdout) =>
     stdout.split("\n").find((l) => l.startsWith("gate-evidence-red-build:"));
 
-  r = run(
+  r = await run(
     makeSession(
       "red-unpaired.jsonl",
       withGates([{ cmd: "revert src/extensions/foo.ts, then node test-foo.mjs", exit: 1 }]),
@@ -80,7 +80,7 @@ export function registerFreshnessEvidenceCases(ctx) {
     `exit=${r.code} warn=${redBuildWarn(r.stdout)[0]?.slice(0, 70) ?? "absent"} counter=${redBuildCounter(r.stdout) ?? "absent"}`,
   );
 
-  r = run(
+  r = await run(
     makeSession(
       "red-paired.jsonl",
       withGates([
@@ -97,7 +97,7 @@ export function registerFreshnessEvidenceCases(ctx) {
     `exit=${r.code} warn=${redBuildWarn(r.stdout)[0]?.slice(0, 70) ?? "absent"} counter=${redBuildCounter(r.stdout) ?? "absent"}`,
   );
 
-  r = run(makeSession("no-red.jsonl", withGates([{ cmd: "npm run ci:check", exit: 0 }])));
+  r = await run(makeSession("no-red.jsonl", withGates([{ cmd: "npm run ci:check", exit: 0 }])));
   check(
     "(j3) a block with no red row is not asked the question and prints no counter",
     r.code === 0 && redBuildWarn(r.stdout).length === 0 && redBuildCounter(r.stdout) === undefined,
@@ -117,7 +117,7 @@ export function registerFreshnessEvidenceCases(ctx) {
     // The census of the STAMPED revision, which is what the merge path compares
     // against; the working tree can legitimately differ from it.
     const tracked = fixtureCensus;
-    r = run(
+    r = await run(
       makeSession(
         "census-wrong.jsonl",
         block({ source_revision: fixtureHead, gate_evidence: [{ cmd: "node packages/core/scripts/check-placement.mjs --strict", exit: 0, stamp: `scanned ${tracked - 1} files at ${fixtureHead}` }] }),
@@ -129,7 +129,7 @@ export function registerFreshnessEvidenceCases(ctx) {
       r.code === 0 && /WARN gate-evidence census: .*stamps \d+ but .* tracks \d+ entries/.test(r.stdout),
       `exit=${r.code} warn=${(r.stdout.match(/WARN gate-evidence census[^\n]*/) ?? ["absent"])[0].slice(0, 80)}`,
     );
-    r = run(
+    r = await run(
       makeSession(
         "census-right.jsonl",
         block({ source_revision: fixtureHead, gate_evidence: [{ cmd: "node packages/core/scripts/check-placement.mjs --strict", exit: 0, stamp: `scanned ${tracked} entries at ${fixtureHead}` }] }),
@@ -163,7 +163,7 @@ export function registerFreshnessEvidenceCases(ctx) {
         },
       ],
     });
-    r = run(makeSession("l-disclosed.jsonl", disclosed));
+    r = await run(makeSession("l-disclosed.jsonl", disclosed));
     check(
       "(l1) a figure with the command that produced it is silent",
       r.code === 0 && !/instrument-undisclosed/.test(r.stdout) && /instrument-disclosure: 1\/1 claim\(s\) carry a figure, 0 without a command/.test(r.stdout),
@@ -182,7 +182,7 @@ export function registerFreshnessEvidenceCases(ctx) {
     });
     // The tier boundary: an incomplete result may state what it does not know.
     const prosePartial = { ...prose, status: "partial" };
-    r = run(makeSession("l-prose-completed.jsonl", prose));
+    r = await run(makeSession("l-prose-completed.jsonl", prose));
     check(
       "(l2) a completed block whose figure names no command is REFUSED",
       r.code === 1 &&
@@ -191,7 +191,7 @@ export function registerFreshnessEvidenceCases(ctx) {
         /a completed block attests a finished result/.test(r.stdout),
       `exit=${r.code} fail-lines=${failLines(r.stdout)}`,
     );
-    r = run(makeSession("l-prose-partial.jsonl", prosePartial));
+    r = await run(makeSession("l-prose-partial.jsonl", prosePartial));
     check(
       "(l2a) the same claim under status=partial warns and still passes (the tier boundary)",
       r.code === 0 &&
@@ -200,7 +200,7 @@ export function registerFreshnessEvidenceCases(ctx) {
       `exit=${r.code} warn=${/WARN instrument-undisclosed/.test(r.stdout) ? "present" : "absent"}`,
     );
 
-    r = run(makeSession("l-prose.jsonl", prosePartial), ["--fail-on-instrument"]);
+    r = await run(makeSession("l-prose.jsonl", prosePartial), ["--fail-on-instrument"]);
     check(
       "(l3) --fail-on-instrument lifts the warning tier for an incomplete block too",
       r.code === 1 && failLines(r.stdout) === 1 && /FAIL\s+instrument-disclosure: 1 claim\(s\) state a figure with no command/.test(r.stdout),
@@ -223,7 +223,7 @@ export function registerFreshnessEvidenceCases(ctx) {
         },
       ],
     });
-    r = run(makeSession("l-field.jsonl", fieldCmd));
+    r = await run(makeSession("l-field.jsonl", fieldCmd));
     check(
       "(l4) a command field counts as disclosure",
       r.code === 0 && !/instrument-undisclosed/.test(r.stdout),
@@ -239,7 +239,7 @@ export function registerFreshnessEvidenceCases(ctx) {
 
   {
     const prose = block({ source_revision: settled, gate_evidence: ["check ran, all green", "placement clean (seat)"] });
-    r = run(makeSession("m-prose.jsonl", prose));
+    r = await run(makeSession("m-prose.jsonl", prose));
     check(
       "(m1) prose gate rows fail the shape check",
       r.code === 1 && /FAIL\s+gate-evidence-shape\s+\(0\/2 row/.test(r.stdout),
@@ -247,7 +247,7 @@ export function registerFreshnessEvidenceCases(ctx) {
     );
 
     const noExit = block({ source_revision: settled, gate_evidence: [{ cmd: "true" }] });
-    r = run(makeSession("m-noexit.jsonl", noExit));
+    r = await run(makeSession("m-noexit.jsonl", noExit));
     check(
       "(m2) an object without an exit code fails the same way",
       r.code === 1 && /FAIL\s+gate-evidence-shape/.test(r.stdout),
@@ -255,7 +255,7 @@ export function registerFreshnessEvidenceCases(ctx) {
     );
 
     const shaped = block({ source_revision: settled, gate_evidence: [{ cmd: "true", exit: 0 }] });
-    r = run(makeSession("m-shaped.jsonl", shaped));
+    r = await run(makeSession("m-shaped.jsonl", shaped));
     check(
       "(m3) a {cmd, exit} row passes",
       r.code === 0 && !/FAIL\s+gate-evidence-shape/.test(r.stdout),
@@ -276,7 +276,7 @@ export function registerFreshnessEvidenceCases(ctx) {
       source_revision: settled,
       blocked_reason: "waits on the fixture",
     });
-    r = run(makeSession("n-blocked-reason.jsonl", withReason));
+    r = await run(makeSession("n-blocked-reason.jsonl", withReason));
     check(
       "(n1) a blocked block carrying blocked_reason passes",
       r.code === 0 && /PASS\s+blocked-reason/.test(r.stdout),
@@ -284,7 +284,7 @@ export function registerFreshnessEvidenceCases(ctx) {
     );
 
     const legacy = block({ status: "blocked", source_revision: settled, reason: "waits on the fixture" });
-    r = run(makeSession("n-legacy-reason.jsonl", legacy));
+    r = await run(makeSession("n-legacy-reason.jsonl", legacy));
     check(
       "(n2) a blocked block carrying only reason fails, and the message names blocked_reason",
       r.code === 1 &&
@@ -294,7 +294,7 @@ export function registerFreshnessEvidenceCases(ctx) {
     );
 
     const neither = block({ status: "blocked", source_revision: settled });
-    r = run(makeSession("n-no-reason.jsonl", neither));
+    r = await run(makeSession("n-no-reason.jsonl", neither));
     check(
       "(n3) a blocked block carrying neither fails with the same field name",
       r.code === 1 &&

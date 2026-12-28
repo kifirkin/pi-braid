@@ -73,7 +73,7 @@
  * Usage: node packages/core/scripts/check-provenance.mjs
  * Exit code: 0 = every packable package ships and generates the record, 1 = not.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -85,6 +85,42 @@ const BUILD_INFO_FILE = "build-info.json";
 
 const problems = [];
 const fail = (message) => problems.push(message);
+
+/**
+ * Run a command asynchronously and resolve with what it did, so the package
+ * probes below can pack beside one another instead of adding their npm startup
+ * times one after another. The fixture probes touch only their own temp trees
+ * and the one real pack touches the workspace, so the group overlaps safely.
+ */
+function runAsync(command, args, { cwd, env, timeout = 0 } = {}) {
+  return new Promise((settle) => {
+    const child = spawn(command, args, {
+      cwd,
+      env: env ?? process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    let timer = null;
+    let timedOut = false;
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    if (timeout > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGKILL");
+      }, timeout);
+    }
+    const done = (status, signal, error) => {
+      if (timer) clearTimeout(timer);
+      settle({ status: timedOut ? null : status, signal, stdout, stderr, error, timedOut });
+    };
+    child.on("error", (error) => done(null, null, error));
+    child.on("close", (status, signal) => done(status, signal, undefined));
+  });
+}
 
 function readJSON(file) {
   try {
@@ -187,7 +223,7 @@ function shellQuote(value) {
  * lifecycle scripts (e.g. `ignore-scripts`) fails it the way it strips the
  * record from a real pack.
  */
-function packProbe({ writer, rel, manifest, proveRegeneration }) {
+async function packProbe({ writer, rel, manifest, proveRegeneration }) {
   const name = "provenance-pack-probe";
   const version = "0.0.0";
   const tarballName = `${name}-${version}.tgz`;
@@ -197,10 +233,9 @@ function packProbe({ writer, rel, manifest, proveRegeneration }) {
 
   const outTail = (text) => (text ?? "").trim().split("\n").slice(-4).join(" | ");
   const pack = () =>
-    spawnSync("npm", ["pack", "--pack-destination", dest], {
+    runAsync("npm", ["pack", "--pack-destination", dest], {
       cwd: fixture,
       env: { ...process.env, npm_config_cache: join(work, "npm-cache") },
-      encoding: "utf8",
       timeout: 120_000,
     });
   const tarballRecord = () => {
@@ -251,9 +286,9 @@ function packProbe({ writer, rel, manifest, proveRegeneration }) {
     const head = (spawnSync("git", ["rev-parse", "HEAD"], { cwd: fixture, encoding: "utf8" }).stdout ?? "").trim();
     if (!head) return `${rel}: the pack probe's fixture has no commit to read`;
 
-    const packed = pack();
+    const packed = await pack();
     if (packed.status !== 0) {
-      return `${rel}: the pack probe (npm pack, fixture wired like this manifest) exited ${packed.status}: ${outTail(packed.stderr) || outTail(packed.stdout)}`;
+      return `${rel}: the pack probe (npm pack, fixture wired like this manifest) exited ${packed.status}${packed.timedOut ? " (timeout)" : ""}: ${outTail(packed.stderr) || outTail(packed.stdout)}`;
     }
     const listing = spawnSync("tar", ["-tzf", join(dest, tarballName)], { encoding: "utf8" });
     if (listing.status !== 0 || !listing.stdout.split("\n").includes(`package/${BUILD_INFO_FILE}`)) {
@@ -293,9 +328,9 @@ function packProbe({ writer, rel, manifest, proveRegeneration }) {
         `README edit is the only witness for a dirty tree`
       );
     }
-    const repacked = pack();
+    const repacked = await pack();
     if (repacked.status !== 0) {
-      return `${rel}: the pack probe's second pack exited ${repacked.status}: ${outTail(repacked.stderr) || outTail(repacked.stdout)}`;
+      return `${rel}: the pack probe's second pack exited ${repacked.status}${repacked.timedOut ? " (timeout)" : ""}: ${outTail(repacked.stderr) || outTail(repacked.stdout)}`;
     }
     const dirty = tarballRecord();
     if (!dirty) {
@@ -465,7 +500,7 @@ function trackedUnder(pkgRel, dirName) {
  * command whose files could go missing, and the fixture probe covers that
  * package), or a one-line record of what was packed.
  */
-function realPackProbe({ dir, rel, manifest }) {
+async function realPackProbe({ dir, rel, manifest }) {
   const bins = Object.values(manifest.bin ?? {}).filter((value) => typeof value === "string");
   if (bins.length === 0) return null;
 
@@ -475,13 +510,12 @@ function realPackProbe({ dir, rel, manifest }) {
   const pkgRel = relative(root, dir);
   const tail = (text) => (text ?? "").trim().split("\n").slice(-4).join(" | ");
   try {
-    const packed = spawnSync("npm", ["pack", "--pack-destination", dest], {
+    const packed = await runAsync("npm", ["pack", "--pack-destination", dest], {
       cwd: dir,
-      encoding: "utf8",
       timeout: 300_000,
     });
     if (packed.status !== 0) {
-      return `${rel}: a real pack (npm pack, this package's own lifecycle) exited ${packed.status}: ${tail(packed.stderr) || tail(packed.stdout)}`;
+      return `${rel}: a real pack (npm pack, this package's own lifecycle) exited ${packed.status}${packed.timedOut ? " (timeout)" : ""}: ${tail(packed.stderr) || tail(packed.stdout)}`;
     }
     const tarball = join(dest, `${manifest.name}-${manifest.version}.tgz`);
     if (!existsSync(tarball)) return `${rel}: a real pack wrote no ${manifest.name}-${manifest.version}.tgz`;
@@ -537,22 +571,24 @@ function realPackProbe({ dir, rel, manifest }) {
 
 // The artifact probe. The arms above read the wiring; this one holds what the
 // wiring produces. Each packable manifest is packed once through npm's own
-// lifecycle — its allowlist, its `prepare` body, the shared writer — and the
-// tarball must carry a record read from the tree that was packed.
-if (distinct.length === 1) {
-  const [writer] = distinct;
-  packages.forEach(({ rel, manifest }, index) => {
-    const problem = packProbe({ writer, rel, manifest, proveRegeneration: index === 0 });
-    if (problem) fail(problem);
-  });
+// lifecycle - its allowlist, its `prepare` body, the shared writer - and the
+// tarball must carry a record read from the tree that was packed. The real
+// pack of each command-shipping package runs in the same group: its own
+// workspace is separate from the fixtures' temp trees.
+const fixtureProbes = distinct.length === 1
+  ? packages.map(({ rel, manifest }, index) =>
+      packProbe({ writer: distinct[0], rel, manifest, proveRegeneration: index === 0 }),
+    )
+  : [];
+const realProbes = packages.map((pkg) => realPackProbe(pkg));
+const [fixtureResults, realOutcomes] = await Promise.all([
+  Promise.all(fixtureProbes),
+  Promise.all(realProbes),
+]);
+for (const problem of fixtureResults) {
+  if (problem) fail(problem);
 }
-
-// The real artifact. The fixture above is built from the allowlist, so it cannot
-// see a lifecycle hook that removes a shipped file; this packs each package that
-// ships a command, through its own lifecycle, and holds the tarball against the
-// committed files under the command's directory.
-for (const pkg of packages) {
-  const outcome = realPackProbe(pkg);
+for (const outcome of realOutcomes) {
   if (typeof outcome === "string") fail(outcome);
   else if (outcome) packedForReal.push(outcome);
 }
