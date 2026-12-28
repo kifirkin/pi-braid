@@ -53,7 +53,9 @@ record; the tag scheme above applies unchanged.
 
 ---
 
-## Core 0.56.0: summarizing settle-only compaction, clean exit filtering, calmer whispers (2026-12-28)
+## Core 0.56.1: summarizing settle-only compaction, clean exit filtering, calmer whispers (2026-12-28)
+
+Supersedes an unpublished 0.56.0 cut with the live-branch density fallback for minimal `getBranch()` harnesses and `SESSION_COMPACT` / `SESSION_TREE` constants.
 
 Automatic context-pressure compaction now queues summarizing compaction only when the session is idle and leaves pi-core native threshold and overflow retries to pi-core instead of cancelling them into manual cuts. Turn-end hygiene stands down when native auto-compaction is enabled and, when native auto-compaction is off, nudges without compacting on `turn_end` and queues idle compaction on next prompt without `triggerTurn`. Explicit `context_compress(action="compact")` is never refused above 70% context (it skips only below 32K tokens), and near-duplicate pressure advice recommends summarizing compaction over raw `slide`.
 

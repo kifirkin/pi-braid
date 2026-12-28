@@ -26,7 +26,7 @@ import {
   flushPendingOwnerInputs,
   clearOwnerInputSeats,
 } from "./compaction.js";
-import { TURN_END, SESSION_SHUTDOWN } from "../../../../lib/core/event-names.js";
+import { TURN_END, SESSION_COMPACT, SESSION_SHUTDOWN } from "../../../../lib/core/event-names.js";
 import {
   MAX_SESSION_AGE_MS,
   NUDGE_COOLDOWN_TURNS,
@@ -367,7 +367,7 @@ export function registerRotationHandlers(pi: ExtensionAPI): void {
 // Prevents stale state from leaking between sessions.
 
 export function registerSessionShutdownHandler(pi: ExtensionAPI): void {
-  pi.on("session_compact", async () => {
+  pi.on(SESSION_COMPACT, async () => {
     try {
       const state = _sessionRotationState();
       state.turnsSinceRotation = 0;

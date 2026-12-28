@@ -104,7 +104,7 @@ export function collectLiveDensityEntries(sessionManager: unknown): any[] {
         }
         return live;
       }
-      return branch;
+      if (branch.length > 0) return branch;
     }
     return sm?.getEntries?.() ?? [];
   } catch {

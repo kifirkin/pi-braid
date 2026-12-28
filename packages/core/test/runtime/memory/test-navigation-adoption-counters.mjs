@@ -327,22 +327,19 @@ await test("(c) abort/error/no-op paths do NOT increment", async () => {
     "navigate error paths must NOT create the counter block",
   );
 
-  // Compact refusal (usage > 70%) must not increment.
+  // Explicit compact at 80% now schedules summarizing compaction and increments.
   const hot = makeFakeCtx({ percent: 80, branchLength: 10 });
   resetNavigationBlock(hot);
-  const ref = await compTool.execute("e6", { action: "compact" }, null, null, hot);
-  assert.ok(ref.details?.refused, "compact at 80% must be refused");
-  assert.equal(
-    getCmState(hot).navigationAdoption,
-    undefined,
-    "refused compact must NOT create the counter block",
-  );
+  const scheduled = await compTool.execute("e6", { action: "compact" }, null, null, hot);
+  assert.equal(scheduled.details?.compactionTriggered, true, "compact at 80% schedules compaction");
+  assert.ok(!scheduled.details?.refused, "compact at 80% is not refused");
+  assert.equal(getCmState(hot).navigationAdoption?.compacts, 1, "scheduled compact increments compacts");
 
-  // Compact skip (usage < 30%) must not increment.
-  const low = makeFakeCtx({ percent: 20, branchLength: 10 });
+  // Compact skip (tokens < 32K floor: 10% of 200K = 20K tokens) must not increment.
+  const low = makeFakeCtx({ percent: 10, branchLength: 10 });
   resetNavigationBlock(low);
   const skip = await compTool.execute("e7", { action: "compact" }, null, null, low);
-  assert.ok(skip.details?.skipped, "compact at 20% must be skipped");
+  assert.ok(skip.details?.skipped, "compact below 32K token floor must be skipped");
   assert.equal(
     getCmState(low).navigationAdoption,
     undefined,

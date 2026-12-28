@@ -11,6 +11,7 @@
 export const SESSION_START = "session_start" as const;
 export const SESSION_BEFORE_COMPACT = "session_before_compact" as const;
 export const SESSION_COMPACT = "session_compact" as const;
+export const SESSION_TREE = "session_tree" as const;
 export const SESSION_COMPACT_FAILED = "session_compact_failed" as const;
 export const SESSION_SHUTDOWN = "session_shutdown" as const;
 

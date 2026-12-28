@@ -200,19 +200,18 @@ await test("(a) regression: >70% usage yields a non-empty dropped-span summarize
   );
 });
 
-await test("(b) guard fields preserved: firstKeptEntryId, turnPrefixMessages, isSplitTurn", async () => {
+await test("(b) guard never overwrites pi-core firstKeptEntryId and preserves turn flags", async () => {
   const pi = makeFakePi();
   const ctx = makeFakeCtx({ percent: 80, branchLength: BRANCH_LEN });
-  const prep = makePrep(ctx.sessionManager.getBranch());
+  const prep = { ...makePrep(ctx.sessionManager.getBranch()), firstKeptEntryId: ctx.sessionManager.getBranch()[60].id };
   registerBeforeCompactHandler(pi);
 
   await fireBeforeCompact(pi, ctx, prep);
 
-  const { cutIndex } = guardCut(BRANCH_LEN);
   assert.equal(
     prep.firstKeptEntryId,
-    ctx.sessionManager.getBranch()[cutIndex].id,
-    `firstKeptEntryId must be branch[cutIndex].id (e${cutIndex})`,
+    ctx.sessionManager.getBranch()[60].id,
+    "firstKeptEntryId anchor belongs to pi-core preparation, never overwritten by the guard",
   );
   assert.equal(prep.turnPrefixMessages.length, 0, "turnPrefixMessages must be empty");
   assert.equal(prep.isSplitTurn, false, "isSplitTurn must be false");

@@ -200,12 +200,12 @@ describe("Rotation nudge deduplication (real handler)", () => {
     assert.equal(state.lastNudgeTurn, 12);
   });
 
-  it("honors the 25-turn actionTaken grace period driven by tool_result", async () => {
+  it("honors the 25-turn actionTaken grace period driven by non-compacting context tool_result", async () => {
     const state = getRotationState();
     state.turnsSinceRotation = 100;
 
-    await session.pi.emit(toolResultEvent("context_compress"), session.ctx);
-    assert.equal(state.actionTaken, true, "context_compress marks an action taken");
+    await session.pi.emit(toolResultEvent("memory_store"), session.ctx);
+    assert.equal(state.actionTaken, true, "memory_store marks an action taken");
     assert.equal(state.actionTakenAtTurn, 100, "the action turn is recorded");
 
     await session.pi.emit(turnEndEvent(1), session.ctx);
@@ -223,6 +223,19 @@ describe("Rotation nudge deduplication (real handler)", () => {
     );
     assert.equal(state.actionTaken, false, "grace expiry clears actionTaken");
     assert.equal(state.nudgeCount, 1);
+  });
+
+  it("context_compress resets turnsSinceRotation so an already-counted session does not refire in 25 turns", async () => {
+    const state = getRotationState();
+    state.turnsSinceRotation = 1086;
+    state.lastNudgeTurn = 500;
+
+    await session.pi.emit(toolResultEvent("context_compress"), session.ctx);
+    assert.equal(state.turnsSinceRotation, 0, "context_compress resets the turn counter");
+    assert.equal(state.pendingRotation, false, "context_compress clears pendingRotation");
+
+    await session.pi.emit(turnEndEvent(1), session.ctx);
+    assert.equal(sizeNotices(session.pi.calls).length, 0, "fresh counter far below turn limit emits no size notice");
   });
 
   it("finalize with pendingRotation resets nudge state and advances rotationCount", async () => {

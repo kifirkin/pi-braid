@@ -5,6 +5,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { onEvent } from "../../../../../../lib/events/event-types.js";
 import {
+  SESSION_TREE,
   TOOL_EXECUTION_START,
   TOOL_EXECUTION_END,
   AGENT_SETTLED,
@@ -100,7 +101,7 @@ export function registerContextCompress(pi: ExtensionAPI): void {
     resetAutoArmGateForBranchJump(ctx);
   };
   onEvent(pi, "session_before_tree", onTreeJump);
-  onEvent(pi, "session_tree", onTreeJump);
+  onEvent(pi, SESSION_TREE, onTreeJump);
 
   pi.registerTool({
     name: "context_compress",

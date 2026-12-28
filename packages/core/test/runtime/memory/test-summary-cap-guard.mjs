@@ -149,35 +149,27 @@ async function fireBeforeCompact(pi, ctx, prep) {
   return pi._emit(evt, ctx);
 }
 
-/** Deterministic cut formula from the guard (mirrors compaction.ts keep/cut math). */
-function guardCut(branchLength) {
-  const keepCount = Math.min(50, Math.max(10, Math.floor(branchLength * 0.3)));
-  return { keepCount, cutIndex: Math.max(0, branchLength - keepCount) };
-}
-
 const BRANCH_LEN = 120; // keepCount 36, cutIndex 84
 
 console.log("=== summary-cap guard: no strangled span reaches the summarizer ===\n");
 
-await test("(a) span above the resolved window: deterministic cut, no span handed onward", async () => {
+await test("(a) chunk-fitting span preserves pi-core boundary and never adds kept-tail entries", async () => {
   const pi = makeFakePi();
   registerBeforeCompactHandler(pi);
-  const branch = makeBranch(BRANCH_LEN, 1200); // ~36K tokens on a 20K window
+  const branch = makeBranch(BRANCH_LEN, 1200); // ~36K tokens on a 20K window: within chunk budget
   const ctx = makeCtx({ branch, contextWindow: 20_000 });
   const prep = makePrep(branch, 0, 109, branch[110].id);
-  const spanRef = prep.messagesToSummarize;
+  const originalLen = prep.messagesToSummarize.length;
 
   const result = await fireBeforeCompact(pi, ctx, prep);
 
-  // pi-core consumes result.compaction with fromExtension=true and skips
-  // _runDefaultCompaction (agent-session.js:1771-1785 auto, :1497-1512 manual);
-  // an extension compaction result IS the no-LLM-call path.
-  assert.ok(result?.compaction, "handler must return an extension compaction result");
-  const { cutIndex } = guardCut(BRANCH_LEN);
-  assert.equal(result.compaction.firstKeptEntryId, branch[cutIndex].id);
-  assert.match(String(result.compaction.summary), /deterministic/i);
-  assert.equal(prep.messagesToSummarize, spanRef, "the stub path must not hand a span onward");
-  assert.equal(prep.firstKeptEntryId, branch[110].id, "prep must stay untouched on the stub path");
+  // Within the chunk cap the guard never hijacks pi-core's boundary or widens
+  // the span past firstKeptEntryId: pi-core's native summarizer handles the span.
+  assert.equal(result?.compaction, undefined, "chunk-fitting span is not replaced with a forced cut");
+  assert.equal(prep.firstKeptEntryId, branch[110].id, "pi-core firstKeptEntryId anchor must survive unchanged");
+  const allowed = new Set(branch.slice(0, 110).map((e) => textOf(e.message)));
+  assert.ok(prep.messagesToSummarize.length > 0 && prep.messagesToSummarize.length <= originalLen, "summarize set stays non-empty and bounded by prepared span");
+  assert.ok(prep.messagesToSummarize.every((m) => allowed.has(textOf(m))), "no message at or after firstKeptEntryId enters summarize set");
 });
 
 await test("(b) 1M window: guard span still summarizes, boundary-aware start kept", async () => {
@@ -190,7 +182,6 @@ await test("(b) 1M window: guard span still summarizes, boundary-aware start kep
   const result = await fireBeforeCompact(pi, ctx, prep);
 
   assert.equal(result, undefined, "no extension compaction when the span fits the window");
-  const { cutIndex } = guardCut(BRANCH_LEN);
   const texts = prep.messagesToSummarize.map(textOf);
   assert.ok(texts.length > 0, "guard must leave a non-empty summarize set");
   assert.ok(
@@ -201,11 +192,11 @@ await test("(b) 1M window: guard span still summarizes, boundary-aware start kep
     !texts.some((t) => t.startsWith("msg 0 ")),
     "the raw branch head must not be reintroduced",
   );
-  assert.ok(
-    !texts.some((t) => t.startsWith(`msg ${cutIndex} `)),
-    "entries the cut keeps live must not be summarized",
-  );
-  assert.equal(prep.firstKeptEntryId, branch[cutIndex].id, "the deterministic cut anchor applies");
+  const keptIdx = branch.findIndex((e) => e.id === prep.firstKeptEntryId);
+  assert.ok(keptIdx > 0, "firstKeptEntryId must resolve to a branch index after cut start");
+  const allowed = new Set(branch.slice(0, keptIdx).map((e) => textOf(e.message)));
+  assert.ok(texts.every((t) => allowed.has(t)), "every summarized message must come strictly before firstKeptEntryId, never from the kept tail");
+  assert.equal(prep.firstKeptEntryId, branch[110].id, "pi-core's prepared firstKeptEntryId anchor must survive unchanged");
   assert.equal(prep.turnPrefixMessages.length, 0);
   assert.equal(prep.isSplitTurn, false);
 });

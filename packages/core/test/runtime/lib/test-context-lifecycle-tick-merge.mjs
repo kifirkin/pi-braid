@@ -375,7 +375,7 @@ test("near-duplicate advice stays silent below the warning arm", async () => {
   );
 });
 
-test("near-duplicate advice at the warning arm names slide first and the LLM compact path only second", async () => {
+test("near-duplicate advice at the warning arm names compact summary first and slide only as explicit raw cut", async () => {
   // 500k of 1M: the percent axis is at 50% (below the 65% warning tier) and
   // the token axis clears the 0.45W warning arm - either arm admits the advice.
   const h = makeHarness({ tokens: 500_000, messages: duplicateMessages() });
