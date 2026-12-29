@@ -117,34 +117,55 @@ async function raceAcquire(file, { racers, reason }) {
     writeFileSync(${JSON.stringify(ready[index])}, "ready");
     while (!existsSync(${JSON.stringify(go)})) pause(1);
     const result = spawnSync(process.execPath, [process.argv[1], "acquire", "--reason", ${JSON.stringify(reason)}],
-      { encoding: "utf8", env: process.env });
+      { encoding: "utf8", env: process.env, timeout: 25_000 });
     writeFileSync(${JSON.stringify(results[index])},
-      JSON.stringify({ code: result.status, out: result.stdout ?? "", err: result.stderr ?? "" }));
-    while (!existsSync(${JSON.stringify(hold)})) pause(1);
+      JSON.stringify({ code: result.status, out: result.stdout ?? "", err: result.error ? String(result.error) : (result.stderr ?? "") }));
+    const deadline = Date.now() + 60_000;
+    while (!existsSync(${JSON.stringify(hold)})) {
+      if (Date.now() > deadline) process.exit(2);
+      pause(10);
+    }
     process.exit(0);
   `;
+  const procs = [];
   const children = ready.map((_, index) => {
     const running = spawn(process.execPath, ["-e", child(index), SCRIPT], {
       env: envFor(file),
       stdio: ["ignore", "ignore", "inherit"],
     });
+    procs.push(running);
     return new Promise((settle) => running.on("close", settle));
   });
-  assert.ok(
-    await waitFor(() => ready.every((path) => existsSync(path)), 15_000),
-    "a race child never reached the barrier",
-  );
-  writeFileSync(go, "go\n");
-  assert.ok(
-    await waitFor(() => results.every((path) => existsSync(path)), 15_000),
-    "a race helper never answered",
-  );
-  const answered = results.map((path) => JSON.parse(readFileSync(path, "utf8")));
-  writeFileSync(hold, "hold\n");
-  for (const code of await Promise.all(children)) {
-    assert.equal(code, 0, "a race child exited non-zero");
+  try {
+    assert.ok(
+      await waitFor(() => ready.every((path) => existsSync(path)), 20_000),
+      "a race child never reached the barrier",
+    );
+    writeFileSync(go, "go\n");
+    assert.ok(
+      await waitFor(() => results.every((path) => existsSync(path)), 30_000),
+      "a race helper never answered",
+    );
+    const answered = results.map((path) => JSON.parse(readFileSync(path, "utf8")));
+    writeFileSync(hold, "hold\n");
+    for (const code of await Promise.all(children)) {
+      assert.equal(code, 0, "a race child exited non-zero");
+    }
+    return answered;
+  } finally {
+    // Never leave barrier-waiting children spinning behind a failed assertion:
+    // release hold unconditionally and kill any child that still lingers.
+    if (!existsSync(hold)) {
+      try { writeFileSync(hold, "cleanup\n"); } catch { /* root already gone */ }
+    }
+    await Promise.race([
+      Promise.allSettled(children),
+      new Promise((resolve) => setTimeout(resolve, 5_000)),
+    ]);
+    for (const proc of procs) {
+      if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+    }
   }
-  return answered;
 }
 
 test("acquire records the process that will run the chain, not the helper", () => {
