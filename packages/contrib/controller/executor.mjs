@@ -1112,6 +1112,20 @@ export function createExecutor({
           return refusal(intent, "target_missing", at);
         }
         if (element) {
+          // Perception keeps AX identity (and the pressable flag) in the frame's
+          // elementRefs side table, not on the compact prompt element. Merge
+          // the ref so a non-pressable row routes through the bbox-center
+          // click_point fallback in live runs, not only in unit fixtures.
+          const refs = frameElementRefs(frame);
+          const ref =
+            refs && isObject(refs[intent.target]) ? refs[intent.target] : null;
+          if (
+            ref &&
+            typeof ref.pressable === "boolean" &&
+            typeof element.pressable !== "boolean"
+          ) {
+            element = { ...element, pressable: ref.pressable };
+          }
           intent.params.label = element.label ?? label;
           intent.params.bbox = element.bbox ?? intent.params.bbox ?? null;
           label = element.label ?? label;

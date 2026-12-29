@@ -782,6 +782,8 @@ export function createOverlay({
   sourcePath = OVERLAY_SOURCE_PATH,
   cacheRoot = undefined,
   swiftc = undefined,
+  compile = null,
+  run = null,
   spawnImpl = spawn,
   log = () => {},
   readyTimeoutMs = READY_TIMEOUT_MS,
@@ -794,6 +796,8 @@ export function createOverlay({
       sourcePath,
       ...(cacheRoot !== undefined ? { cacheRoot } : {}),
       ...(swiftc !== undefined ? { swiftc } : {}),
+      ...(compile !== null ? { compile } : {}),
+      ...(run !== null ? { run } : {}),
     });
     binary = built.binary;
   } catch (err) {

@@ -287,3 +287,27 @@ test("live sender center fallback success surfaces via and method provenance", (
     focusIfNeeded: true,
   });
 });
+
+test("live-shaped state element without pressable uses frame elementRefs pressable false", async () => {
+  const sent = [];
+  const sender = (intent) => {
+    sent.push(intent);
+    return { ok: true };
+  };
+  const exec = makeExecutor(sender);
+  const el = { id: "e1", role: "row", label: "", bbox: [279, 294, 215, 28] };
+  const frame = frameFor(el, {
+    refs: { e1: { pid: 321, axPath: "0.1.2", pressable: false } },
+  });
+  const record = await exec.execute({
+    decision: clickDecision(),
+    frame,
+  });
+  assert.equal(record.ok, true);
+  assert.equal(record.status, "executed");
+  assert.equal(record.via, "element_center_point");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].kind, "click_point");
+  assert.equal(sent[0].params.x, 387);
+  assert.equal(sent[0].params.y, 308);
+});
