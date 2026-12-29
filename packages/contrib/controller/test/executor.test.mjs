@@ -591,7 +591,7 @@ test("(k) verifyEffect covers checkbox flip, typed text, app, window, key, visua
     stateOf([{ id: "e1", role: "textbox", label: "Search", value: "" }]),
     stateOf([{ id: "e1", role: "textbox", label: "Search", value: "dark" }]),
   );
-  assert.deepEqual(prefix, { verified: true, reason: "text_prefix_present" });
+  assert.deepEqual(prefix, { verified: false, reason: "text_incomplete" });
   const missing = verifyEffect(
     { kind: "type_text", target: "e1", text: "hello", ok: true },
     stateOf([{ id: "e1", role: "textbox", label: "Search", value: "" }]),
@@ -1037,7 +1037,7 @@ test("planted tamper: dropping the screenshot-sha visual check reddens the visua
     "utf8",
   );
   const visualChangedLine =
-    "  const visualChanged =\n    prevShot != null && nextShot != null && prevShot !== nextShot;";
+    "  const visualChanged =\n    lumaVerdict !== null\n      ? lumaVerdict\n      : prevShot != null && nextShot != null && prevShot !== nextShot;";
   assert.ok(
     source.includes(visualChangedLine),
     "the visual change line must exist",
@@ -1060,7 +1060,7 @@ test("planted tamper: dropping the screenshot-sha visual check reddens the visua
 });
 
 test("(n) tamper controls: removing the Cyrillic word or the stale check reddens its test", () => {
-  const base = defaultConfig().safety;
+  const base = { ...defaultConfig().safety, mode: "strict" };
   const fullSafety = compileSafety(base);
   assert.equal(fullSafety.forbiddenLabelPattern.test("Удалить"), true);
   const tamperedSafety = compileSafety({

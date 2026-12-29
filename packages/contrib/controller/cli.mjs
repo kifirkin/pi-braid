@@ -49,9 +49,11 @@ import {
   createLiveSender,
   createThinTextVerifier,
   perceiveLive,
+  perceiveLiveAsync,
 } from "./adapters.mjs";
 import { createExecutor, plan as planExecutor } from "./executor.mjs";
 import { createLivePlannerDecide } from "./live-planner.mjs";
+import { createFreshCaptureReader } from "./sighted-planner.mjs";
 import { createAuditLog } from "./audit.mjs";
 import { answerConfirm } from "./confirm-channel.mjs";
 import { createControllerLoop } from "./loop.mjs";
@@ -2042,12 +2044,19 @@ async function runLiveLoop(options, config, deps) {
       sender: deps.sender,
     };
   } else {
+    const plannerMode = config.planner?.mode ?? "sighted";
     const captureAdapter =
       deps.capture ??
       createCaptureAdapter({
         run: deps.run,
-        maxEdge: config.live.captureMaxEdge,
-        jpegQuality: config.live.jpegQuality,
+        maxEdge:
+          plannerMode === "sighted"
+            ? config.planner.captureMaxEdge
+            : config.live.captureMaxEdge,
+        jpegQuality:
+          plannerMode === "sighted"
+            ? config.planner.jpegQuality
+            : config.live.jpegQuality,
       });
     const captureStatus = captureAdapter.status();
     if (!captureStatus?.screenRecording) {
@@ -2076,20 +2085,40 @@ async function runLiveLoop(options, config, deps) {
           : createPersistentOcrRunner({});
     }
     let seq = 0;
+    const useAsyncPerceive =
+      !hermeticDeps &&
+      typeof deps.capture !== "function" &&
+      typeof deps.ax !== "function";
     const perceiveOnce = () =>
-      perceiveLive({
-        capture: captureAdapter,
-        ax: axAdapter,
-        ocr: typeof deps.runOcr === "function" ? deps.runOcr : undefined,
-        ocrRunner: persistentRunner ?? undefined,
-        app: options.app ?? "",
-        pid: options.pid ?? null,
-        ocrFallbackBelow: config.live.ocrFallbackBelow,
-        caps: config.caps,
-        languages: config.ocr.languages,
-        fast: config.ocr.mode === "fast",
-        seq: seq++,
-      });
+      useAsyncPerceive
+        ? perceiveLiveAsync({
+            capture: captureAdapter,
+            ax: axAdapter,
+            ocrRunner: persistentRunner ?? undefined,
+            app: options.app ?? "",
+            pid: options.pid ?? null,
+            ocrFallbackBelow:
+              plannerMode === "sighted"
+                ? (config.planner.ocrFallbackBelow ?? 0)
+                : config.live.ocrFallbackBelow,
+            caps: config.caps,
+            languages: config.ocr.languages,
+            fast: config.ocr.mode === "fast",
+            seq: seq++,
+          })
+        : perceiveLive({
+            capture: captureAdapter,
+            ax: axAdapter,
+            ocr: typeof deps.runOcr === "function" ? deps.runOcr : undefined,
+            ocrRunner: persistentRunner ?? undefined,
+            app: options.app ?? "",
+            pid: options.pid ?? null,
+            ocrFallbackBelow: config.live.ocrFallbackBelow,
+            caps: config.caps,
+            languages: config.ocr.languages,
+            fast: config.ocr.mode === "fast",
+            seq: seq++,
+          });
     const perceive = perceiveOnce;
     const stringHelper = resolveLiveStringHelper({
       config,
@@ -2175,11 +2204,22 @@ async function runLiveLoop(options, config, deps) {
             transport: deps.plannerTransport ?? null,
             imageReader: deps.plannerImageReader ?? null,
             safety,
+            captureFreshImage:
+              deps.captureFreshImage ??
+              createFreshCaptureReader(captureAdapter),
+            onEvent: (evt) => {
+              try {
+                log(JSON.stringify({ type: "planner_event", ...evt }));
+              } catch {
+                // Log sink errors never affect planning.
+              }
+            },
           });
     const sender = createLiveSender({
       run: deps.run,
       enabled: true,
       safety,
+      async: !hermeticDeps && typeof deps.run !== "function",
     });
     boundaries = { perceive, decide, sender };
   }
@@ -2367,6 +2407,9 @@ export async function runLoop(
     escMonitorFactory = null,
     overlay = null,
     overlayFactory = null,
+    plannerTransport = null,
+    plannerImageReader = null,
+    captureFreshImage = null,
   } = {},
 ) {
   const options = parseRunArgs(argv);
@@ -2395,6 +2438,9 @@ export async function runLoop(
     escMonitorFactory,
     overlay,
     overlayFactory,
+    plannerTransport,
+    plannerImageReader,
+    captureFreshImage,
   };
   if (options.live) {
     if (!options.standalone && config.daemon?.enabled === true) {

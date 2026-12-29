@@ -95,7 +95,7 @@ test("captureBoundsForState maps windowBounds w/h to width/height in screen poin
 });
 
 test("applyProposalSafety escalates hard-floor targets without Allow and confirms overridable labels", () => {
-  const safety = compileSafety(defaultConfig().safety);
+  const safety = compileSafety({ ...defaultConfig().safety, mode: "strict" });
   const state = richAxState();
   const d1 = applyProposalSafety(
     { action: "click_element", target: "danger" },

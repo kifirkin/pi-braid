@@ -62,6 +62,7 @@ export const OCR_SWIFT_PATH = fileURLToPath(
 /** Collapse whitespace to one line and cap at maxChars. */
 export function oneLine(text, maxChars = DEFAULT_CAPS.maxLabelChars) {
   const flat = String(text ?? "")
+    .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "")
     .replace(/\s+/g, " ")
     .trim();
   return flat.length > maxChars ? flat.slice(0, maxChars) : flat;
@@ -320,6 +321,7 @@ export function buildState({
     if (record.checked !== undefined) element.checked = record.checked;
     if (record.value !== undefined) element.value = record.value;
     if (record.dangerous === true) element.dangerous = true;
+    if (record.pressable !== undefined) element.pressable = record.pressable;
     return element;
   });
 

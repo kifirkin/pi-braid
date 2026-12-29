@@ -993,8 +993,9 @@ test("config file under BRAID_HOME is read through loadConfig", () => {
 
 test("stringHelper and live safety defaults are present and partial overrides merge", () => {
   const config = defaultConfig();
-  assert.equal(config.planner.mode, "adaptive");
-  assert.equal(config.planner.model, "qwen3-vl-235b-a22b");
+  assert.equal(config.planner.mode, "sighted");
+  assert.equal(config.planner.model, "qwen-3-8-flash");
+  assert.equal(config.safety.mode, "yolo");
   assert.deepEqual(config.stringHelper, {
     enabled: true,
     baseUrl: "https://llm.agent-zero.ai/v1",

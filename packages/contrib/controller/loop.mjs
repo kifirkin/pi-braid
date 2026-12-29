@@ -28,6 +28,11 @@ import {
   validateLaunchBinaryParams,
 } from "./launch-intent.mjs";
 import {
+  launchBinaryPolicy,
+  resolveSafetyPolicy,
+  shellCommandPolicy,
+} from "./safety-policy.mjs";
+import {
   buildActionOverlayEvent,
   buildVerifyOverlayEvent,
 } from "./overlay.mjs";
@@ -263,6 +268,8 @@ export function createControllerLoop({
     typeof sleepImpl === "function"
       ? sleepImpl
       : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const loopSafetyPolicy = resolveSafetyPolicy(executor.safety ?? null);
+  const yoloSafety = loopSafetyPolicy.mode === "yolo";
   const ttl =
     Number.isFinite(confirmationTtlMs) && confirmationTtlMs > 0
       ? confirmationTtlMs
@@ -342,6 +349,9 @@ export function createControllerLoop({
   let activeChannelWait = null;
   let pauseWaiter = null;
   let pendingVerify = null;
+  let topLevelStepCount = 0;
+  let sequenceSaltCounter = 0;
+  let finalAnswer = null;
   let lastFrameSeq = -1;
   let consecutiveRefusals = 0;
   let lastShellResult = null;
@@ -352,6 +362,8 @@ export function createControllerLoop({
   const recentActSteps = [];
   let lastObservedCursor = null;
   let lastActionMovedCursor = false;
+  let frameCursorEnabled = false;
+  let cursorBaselineSource = null;
   let pauseAutoResumes = 0;
   const guidanceNotes = normalizeOwnerNotes(guidance);
   let abortReason = null;
@@ -442,10 +454,23 @@ export function createControllerLoop({
     });
   }
 
-  async function checkUserTakeover() {
-    if (typeof cursorPosition !== "function") return false;
-    const cur = await readCursorSafe();
+  function frameCursorPoint(raw) {
+    if (!Array.isArray(raw) || raw.length < 2) return null;
+    const x = Number(raw[0]);
+    const y = Number(raw[1]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return { x, y };
+  }
+
+  function checkUserTakeoverWithPoint(cur, source = "helper") {
     if (!cur) return false;
+    if (cursorBaselineSource !== source) {
+      // Never compare positions from two different cursor readers: hand over
+      // baseline on source switch instead of flagging a false takeover jump.
+      cursorBaselineSource = source;
+      lastObservedCursor = cur;
+      return false;
+    }
     if (lastObservedCursor && lastActionMovedCursor === false) {
       const moved = Math.hypot(
         cur.x - lastObservedCursor.x,
@@ -461,9 +486,28 @@ export function createControllerLoop({
     return false;
   }
 
+  async function checkUserTakeover() {
+    if (typeof cursorPosition !== "function") return false;
+    const cur = await readCursorSafe();
+    if (!cur) return false;
+    return checkUserTakeoverWithPoint(cur);
+  }
+
   async function noteCursorAfterAction(actionName) {
-    if (typeof cursorPosition !== "function") return;
     const name = typeof actionName === "string" ? actionName : "";
+    if (frameCursorEnabled) {
+      // Next frame's capture carries the real pointer position without
+      // spawning a cursor helper after every action.
+      lastActionMovedCursor = !(
+        name === "key" ||
+        name === "type_text" ||
+        name === "open_app" ||
+        name === "focus_window" ||
+        name === "run_shell"
+      );
+      return;
+    }
+    if (typeof cursorPosition !== "function") return;
     if (
       name === "click_element" ||
       name === "click_point" ||
@@ -743,6 +787,8 @@ export function createControllerLoop({
       prevScreenshotSha:
         prevFrame?.screenshot?.sha256 ?? prevFrame?.sha256 ?? null,
       nextScreenshotSha: frame?.screenshot?.sha256 ?? frame?.sha256 ?? null,
+      prevLuma: prevFrame?.luma ?? prevFrame?.image?.luma ?? null,
+      nextLuma: frame?.luma ?? frame?.image?.luma ?? null,
     };
     let verification;
     try {
@@ -828,6 +874,7 @@ export function createControllerLoop({
   }
 
   function pushStep(fields) {
+    if (!fields.subStep) topLevelStepCount += 1;
     const entry = {
       index: steps.length + 1,
       frameSeq: fields.frameSeq ?? null,
@@ -842,6 +889,7 @@ export function createControllerLoop({
       question: fields.question ?? null,
       confirmId: fields.confirmId ?? null,
       at: fields.at,
+      ...(fields.subStep ? { subStep: true } : {}),
     };
     steps.push(entry);
     return entry;
@@ -895,6 +943,12 @@ export function createControllerLoop({
         ...(typeof record?.params?.command === "string"
           ? { command: record.params.command.slice(0, 200) }
           : {}),
+        ...(Number.isFinite(record?.params?.delayMs)
+          ? { delayMs: record.params.delayMs }
+          : {}),
+        ...(Array.isArray(record?.sequenceSteps)
+          ? { steps: record.sequenceSteps.slice(0, 12) }
+          : {}),
         status:
           record?.status ?? (record?.refused === true ? "refused" : "done"),
         ...(record?.refused === true ||
@@ -914,10 +968,17 @@ export function createControllerLoop({
     frame,
     state,
     at,
-    { actionAttempt = true, skipVerify = false } = {},
+    {
+      actionAttempt = true,
+      skipVerify = false,
+      skipRecent = false,
+      stepIndex = null,
+    } = {},
   ) {
     auditEntry(executionAuditEntry(record, at, frame));
-    const attemptSeq = noteRecentAttempt(record, step, actionAttempt);
+    const attemptSeq = skipRecent
+      ? null
+      : noteRecentAttempt(record, step, actionAttempt);
     if (attemptSeq != null) {
       emitOverlay(
         buildActionOverlayEvent({
@@ -954,15 +1015,21 @@ export function createControllerLoop({
     consecutiveRefusals = 0;
     if (skipVerify) return { executed: true, attemptSeq };
     const kind = record?.kind ?? record?.action ?? step.action;
-    const stepIndex = steps.length - 1;
+    const effectiveStepIndex = stepIndex ?? steps.length - 1;
     if (NO_EFFECT_KINDS.has(kind)) {
       applyVerify(
-        { record, stepIndex, attemptSeq },
+        { record, stepIndex: effectiveStepIndex, attemptSeq },
         { verified: true, reason: "no_os_effect" },
         at,
       );
     } else {
-      pendingVerify = { record, stepIndex, state, frame, attemptSeq };
+      pendingVerify = {
+        record,
+        stepIndex: effectiveStepIndex,
+        state,
+        frame,
+        attemptSeq,
+      };
     }
     return { executed: true, attemptSeq };
   }
@@ -991,11 +1058,11 @@ export function createControllerLoop({
       finish("stopped_by_owner", abortReason);
       return snapshot();
     }
-    if (steps.length >= limit.maxSteps) {
+    if (topLevelStepCount >= limit.maxSteps) {
       finish("max_steps", "max_steps");
       return snapshot();
     }
-    if (await checkUserTakeover()) return snapshot();
+    if (!frameCursorEnabled && (await checkUserTakeover())) return snapshot();
     status = "running";
 
     // 1. A perceived frame is taken once; a frame set aside by an expired
@@ -1063,6 +1130,11 @@ export function createControllerLoop({
       lastFrameSeq = frame.seq;
     }
     const frameView = { ...frame, state };
+    const frameCur = frameCursorPoint(frame?.cursor ?? perceived?.cursor);
+    if (frameCur) {
+      frameCursorEnabled = true;
+      if (checkUserTakeoverWithPoint(frameCur, "frame")) return snapshot();
+    }
 
     // 2. Verify the previous action against the frame that arrived.
     if (pendingVerify) {
@@ -1208,7 +1280,12 @@ export function createControllerLoop({
         ...(lastShellResult ? { lastShellResult } : {}),
         ...(recentActions.length ? { recentActions } : {}),
       };
-      const decideInput = { goal, state: decideState, frame: frameView };
+      const decideInput = {
+        goal,
+        state: decideState,
+        frame: frameView,
+        signal: abortController.signal,
+      };
       if (guidanceNotes.length > 0) decideInput.ownerNotes = [...guidanceNotes];
       raw = await decide(decideInput);
     } catch (err) {
@@ -1352,7 +1429,7 @@ export function createControllerLoop({
     // channel with the exact command in the question and label, and without
     // an armed channel the action is refused.
     let forcedShellRefusal = null;
-    if (outcome === "act" && normalized.action === "run_shell") {
+    if (outcome === "act" && normalized.action === "run_shell" && !yoloSafety) {
       const command = shellCommandOf(normalized);
       const shellEnabled = executor.shellEnabled !== false;
       if (shellEnabled && isValidShellCommand(command)) {
@@ -1371,6 +1448,34 @@ export function createControllerLoop({
             proposed: { action: "run_shell", command },
             question: runShellQuestion(command),
           };
+        }
+      }
+    }
+    // YOLO default: ordinary shell runs unattended. Only critical shell
+    // commands ask once through the channel; without an armed channel they
+    // refuse once with a clear reason instead of looping on prompts.
+    if (outcome === "act" && normalized.action === "run_shell" && yoloSafety) {
+      const command = shellCommandOf(normalized);
+      const shellEnabled = executor.shellEnabled !== false;
+      if (shellEnabled && isValidShellCommand(command)) {
+        const sp = shellCommandPolicy(command, loopSafetyPolicy);
+        if (sp.action === "confirm") {
+          if (!channel) {
+            forcedShellRefusal = {
+              reason: "critical_confirmation_unavailable",
+              command,
+            };
+          } else {
+            outcome = "confirm";
+            normalized = {
+              ...normalized,
+              outcome: "confirm",
+              action: "ask",
+              reason: "critical_confirmation_required",
+              proposed: { action: "run_shell", command },
+              question: sp.question,
+            };
+          }
         }
       }
     }
@@ -1395,7 +1500,11 @@ export function createControllerLoop({
     // owner through the channel with exact binary + args, refused without an
     // armed channel. Invalid parameter shapes fall through to executor refusal.
     let forcedLaunchRefusal = null;
-    if (outcome === "act" && normalized.action === "launch_binary") {
+    if (
+      outcome === "act" &&
+      normalized.action === "launch_binary" &&
+      !yoloSafety
+    ) {
       const parsedLaunch = validateLaunchBinaryParams({
         binary: normalized.binary,
         args: Array.isArray(normalized.args) ? normalized.args : [],
@@ -1429,6 +1538,78 @@ export function createControllerLoop({
       }
     }
 
+    // YOLO default: ordinary binaries (e.g. emulators) launch directly.
+    // Shell binaries route through run_shell (so stdout comes back to the
+    // model and critical command rules apply). Only critical binaries ask.
+    if (
+      outcome === "act" &&
+      normalized.action === "launch_binary" &&
+      yoloSafety
+    ) {
+      const lvRaw = {
+        binary: normalized.binary ?? normalized.proposed?.binary,
+        args: Array.isArray(normalized.args)
+          ? normalized.args
+          : Array.isArray(normalized.proposed?.args)
+            ? normalized.proposed.args
+            : [],
+        cwd: normalized.cwd ?? normalized.proposed?.cwd ?? undefined,
+      };
+      const lp = launchBinaryPolicy(lvRaw, loopSafetyPolicy);
+      if (lp.shellCommand) {
+        normalized = {
+          ...normalized,
+          action: "run_shell",
+          command: lp.shellCommand,
+          proposed: { action: "run_shell", command: lp.shellCommand },
+        };
+        const sp = shellCommandPolicy(lp.shellCommand, loopSafetyPolicy);
+        if (sp.action === "confirm") {
+          if (!channel) {
+            forcedShellRefusal = {
+              reason: "critical_confirmation_unavailable",
+              command: lp.shellCommand,
+            };
+          } else {
+            outcome = "confirm";
+            normalized = {
+              ...normalized,
+              outcome: "confirm",
+              action: "ask",
+              reason: "critical_confirmation_required",
+              proposed: { action: "run_shell", command: lp.shellCommand },
+              question: sp.question,
+            };
+          }
+        }
+      } else if (lp.confirmable) {
+        const lv = lp.params;
+        if (!channel) {
+          forcedLaunchRefusal = {
+            binary: lv.binary,
+            args: [...lv.args],
+            cwd: lv.cwd ?? null,
+            reason: "critical_confirmation_unavailable",
+            question: lp.question,
+          };
+        } else {
+          outcome = "confirm";
+          normalized = {
+            ...normalized,
+            outcome: "confirm",
+            action: "ask",
+            reason: "critical_launch_confirmation_required",
+            proposed: {
+              action: "launch_binary",
+              binary: lv.binary,
+              args: [...lv.args],
+              ...(lv.cwd ? { cwd: lv.cwd } : {}),
+            },
+            question: lp.question,
+          };
+        }
+      }
+    }
     // An unanswered question past its TTL is dropped before this decision.
     if (pending && pending.confirmed !== true && at > pending.expiresAt) {
       pending = null;
@@ -1509,7 +1690,9 @@ export function createControllerLoop({
         outcome,
         action: "launch_binary",
         target: null,
-        question: `Run binary: ${formatLaunchPreview(forcedLaunchRefusal.binary, forcedLaunchRefusal.args)}? Allow?`,
+        question:
+          forcedLaunchRefusal.question ??
+          `Run binary: ${formatLaunchPreview(forcedLaunchRefusal.binary, forcedLaunchRefusal.args)}? Allow?`,
         confirmId: confirmIdNow,
         at,
       });
@@ -1536,7 +1719,7 @@ export function createControllerLoop({
         refused: true,
         failed: false,
         safetyViolation: false,
-        reason: "launch_confirmation_unavailable",
+        reason: forcedLaunchRefusal.reason ?? "launch_confirmation_unavailable",
         intentId,
         id: intentId,
         kind: "launch_binary",
@@ -1600,10 +1783,43 @@ export function createControllerLoop({
           abortReason
             ? { abort: true, reason: abortReason }
             : { abort: false, reason: null },
-        executeSubStep: async (step) => {
+        executeSubStep: async (step, subIndex) => {
           if (!isObject(step)) return { ok: false, reason: "invalid_sub_step" };
-          const subDecision =
-            step.kind === "key"
+          const salt = `seq-${++sequenceSaltCounter}-${subIndex ?? 0}`;
+          const seqElementId = step.target ?? step.element_id ?? null;
+          const seqTargetElement =
+            step.kind === "click_element" && seqElementId != null
+              ? (Array.isArray(state.elements) ? state.elements : []).find(
+                  (el) => el && String(el.id) === String(seqElementId),
+                )
+              : null;
+          const seqBbox = seqTargetElement?.bbox;
+          // Inside a sequence SwiftUI/canvas views re-render after every
+          // click, shifting child indices. Click the frame-known bbox center
+          // instead of resolving an index path against a shifted tree.
+          const usePointForClick =
+            step.kind === "click_element" &&
+            Array.isArray(seqBbox) &&
+            seqBbox.length === 4 &&
+            seqBbox.every((n) => Number.isFinite(Number(n))) &&
+            Number(seqBbox[2]) > 0 &&
+            Number(seqBbox[3]) > 0;
+          const seqPid =
+            Number.isInteger(state.target_pid) && state.target_pid > 1
+              ? state.target_pid
+              : null;
+          const subDecision = usePointForClick
+            ? {
+                outcome: "act",
+                action: "click_point",
+                x: Math.round(Number(seqBbox[0]) + Number(seqBbox[2]) / 2),
+                y: Math.round(Number(seqBbox[1]) + Number(seqBbox[3]) / 2),
+                ...(seqPid ? { pid: seqPid } : {}),
+                label: seqTargetElement.label ?? null,
+                intentSalt: salt,
+                reason: "sequence_substep",
+              }
+            : step.kind === "key"
               ? {
                   outcome: "act",
                   action: "key",
@@ -1611,6 +1827,7 @@ export function createControllerLoop({
                   ...(Number.isFinite(step.holdMs)
                     ? { holdMs: step.holdMs }
                     : {}),
+                  intentSalt: salt,
                   reason: "sequence_substep",
                 }
               : step.kind === "type_text"
@@ -1620,9 +1837,18 @@ export function createControllerLoop({
                     text: step.text,
                     ...(step.afterKey ? { afterKey: step.afterKey } : {}),
                     ...(step.target ? { target: step.target } : {}),
+                    intentSalt: salt,
                     reason: "sequence_substep",
                   }
-                : null;
+                : step.kind === "click_element"
+                  ? {
+                      outcome: "act",
+                      action: "click_element",
+                      target: step.target ?? step.element_id ?? null,
+                      intentSalt: salt,
+                      reason: "sequence_substep",
+                    }
+                  : null;
           if (!subDecision) {
             return { ok: false, reason: "unsupported_sub_step" };
           }
@@ -1636,9 +1862,20 @@ export function createControllerLoop({
             frameSeq: frame.seq,
             outcome: "act",
             action: subDecision.action,
-            target: null,
+            target: subDecision.target ?? null,
+            subStep: true,
             at: now(),
           });
+          if (
+            subDecision.label &&
+            subRecord.params &&
+            !subRecord.params.label
+          ) {
+            subRecord.params = {
+              ...subRecord.params,
+              label: subDecision.label,
+            };
+          }
           const subAttempt = recordAttempt(
             subRecord,
             subEntry,
@@ -1648,12 +1885,20 @@ export function createControllerLoop({
             {
               actionAttempt: true,
               skipVerify: true,
+              skipRecent: true,
             },
           );
           if (executedRecord(subRecord)) {
             executedSubSteps += 1;
             lastExecutedRecord = subRecord;
             lastExecutedAttemptSeq = subAttempt?.attemptSeq ?? null;
+          }
+          if (
+            (subDecision.action === "click_element" ||
+              subDecision.action === "click_point") &&
+            executedRecord(subRecord)
+          ) {
+            await sleepBetweenSteps(140);
           }
           return subRecord;
         },
@@ -1669,21 +1914,82 @@ export function createControllerLoop({
         finish("stopped_by_owner", "screen_locked");
         return snapshot();
       }
-      // Sub-steps never verify individually: the composite sequence is
-      // verified once on the next frame through its header step, using the
-      // last executed input sub-step record. A pure wait has no effect to
-      // verify.
-      if (executedSubSteps > 0) {
-        headerEntry.executed = true;
+      // Record ONE summary attempt for the whole sequence/wait so recentActions
+      // keeps the high-level trajectory instead of being flooded by sub-steps.
+      // Sub-steps never verify individually; composite input sequences verify
+      // once on the next frame. Pure waits mark executed and complete without
+      // needing a screen change.
+      const subLabels = rawSteps.map((st) => {
+        if (!st || typeof st !== "object") return "?";
+        if (st.kind === "wait") return `wait ${st.ms}ms`;
+        if (st.kind === "type_text")
+          return `type:${String(st.text ?? "").slice(0, 20)}`;
+        if (st.kind === "key") return `key:${st.key}`;
+        if (st.kind === "click_element") {
+          const el = (state.elements ?? []).find(
+            (e) => e && String(e.id) === String(st.target ?? st.element_id),
+          );
+          return `click:${el?.label ?? st.target ?? "?"}`;
+        }
+        return String(st.kind ?? "?");
+      });
+      const summaryRecord = {
+        ok: !seqResult.failed,
+        kind: normalized.action,
+        action: normalized.action,
+        status: seqResult.failed ? "failed" : "executed",
+        ...(seqResult.failed
+          ? {
+              reason: String(seqResult.reason ?? "sequence_failed").slice(
+                0,
+                120,
+              ),
+            }
+          : {}),
+        params:
+          normalized.action === "wait"
+            ? { delayMs: rawSteps[0]?.ms ?? 500 }
+            : {},
+        sequenceSteps: subLabels,
+      };
+      recordAttempt(summaryRecord, headerEntry, frame, state, now(), {
+        actionAttempt: true,
+        skipVerify: true,
+        stepIndex: steps.indexOf(headerEntry),
+      });
+      if (seqResult.failed || abortReason) {
+        headerEntry.executed = executedSubSteps > 0;
+      }
+      if (!seqResult.failed && executedSubSteps > 0) {
         if (normalized.action === "sequence" && lastExecutedRecord) {
           pendingVerify = {
             record: lastExecutedRecord,
             stepIndex: steps.indexOf(headerEntry),
             state,
             frame,
-            attemptSeq: lastExecutedAttemptSeq,
+            attemptSeq: null,
           };
+        } else {
+          applyVerify(
+            {
+              record: summaryRecord,
+              stepIndex: steps.indexOf(headerEntry),
+              attemptSeq: null,
+            },
+            { verified: true, reason: "no_os_effect" },
+            now(),
+          );
         }
+      } else if (!seqResult.failed) {
+        applyVerify(
+          {
+            record: summaryRecord,
+            stepIndex: steps.indexOf(headerEntry),
+            attemptSeq: null,
+          },
+          { verified: true, reason: "wait_completed" },
+          now(),
+        );
       }
       return snapshot();
     }
@@ -1739,6 +2045,9 @@ export function createControllerLoop({
         frame: frameView,
       });
       recordAttempt(record, entry, frame, state, at, { actionAttempt: false });
+      if (typeof decision.answer === "string" && decision.answer.trim()) {
+        finalAnswer = decision.answer.trim();
+      }
       finish("done", decision.reason ?? "stop");
       return snapshot();
     }
@@ -2186,6 +2495,7 @@ export function createControllerLoop({
       status,
       reason,
       question,
+      ...(finalAnswer ? { answer: finalAnswer } : {}),
       lastAction,
       pending: publicPending(),
       steps,

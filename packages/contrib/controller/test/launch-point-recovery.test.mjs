@@ -672,13 +672,14 @@ test("cursor takeover keeps run pending with truthful pause fields and resumes v
   await runScenario({ resumeBeforeAbort: false });
 });
 
-test("action criteria steer multi-character entry to type_text and warn click_element off digit-by-digit", () => {
+test("action criteria describe text fields for type_text and buttons for click_element", () => {
   const q = buildQuestions(buildGatewayState("compute", { elements: [] }));
-  assert.match(
-    q.action.criteria.type_text,
-    /even when no text field is focused/,
+  assert.match(q.action.criteria.type_text, /focused text field/);
+  assert.match(q.action.criteria.click_element, /keypad buttons/);
+  assert.doesNotMatch(
+    q.action.criteria.click_element,
+    /choose type_text for that/,
   );
-  assert.match(q.action.criteria.click_element, /choose type_text for that/);
 });
 
 test("string helper shellCommand prompt includes last shell stdout tail, refusal reason and host tools", async () => {

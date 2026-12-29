@@ -22,6 +22,7 @@ struct CaptureOptions {
     var jpegQuality = 60
     var pid: Int32? = nil
     var app: String? = nil
+    var matchBounds: CGRect? = nil
 }
 
 func emit(_ object: [String: Any]) {
@@ -79,6 +80,17 @@ func parseOptions(_ args: [String]) -> CaptureOptions {
             }
             i += 1
             options.app = args[i]
+        case "--match-bounds":
+            guard i + 1 < args.count else {
+                fail("usage", detail: "--match-bounds needs x,y,w,h")
+            }
+            let parts = args[i + 1].split(separator: ",").compactMap { Double($0) }
+            guard parts.count == 4, parts[2] > 0, parts[3] > 0 else {
+                fail("usage", detail: "--match-bounds must be x,y,w,h with w,h > 0")
+            }
+            i += 1
+            options.matchBounds = CGRect(
+                x: parts[0], y: parts[1], width: parts[2], height: parts[3])
         case "--help", "-h":
             print(
                 "usage: capture --status | --input <path> --out <path> [--max-edge N] [--jpeg-quality N] | --out <path>"
@@ -159,6 +171,48 @@ func sha256Hex(_ data: Data) -> String {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
+// Downsampled 32x20 luminance grid sampled before JPEG encoding. JPEG byte
+// hashes differ between captures of an unchanged screen; this grid stays
+// stable under compression noise and tiny cursor blinks while changing when
+// visible content changes.
+func lumaGridBase64(_ image: CGImage) -> String? {
+    let w = 32
+    let h = 20
+    var pixels = [UInt8](repeating: 0, count: w * h * 4)
+    let ok: Bool = pixels.withUnsafeMutableBytes { raw in
+        guard
+            let ctx = CGContext(
+                data: raw.baseAddress,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: w * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return false }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return true
+    }
+    guard ok else { return nil }
+    var luma = [UInt8]()
+    luma.reserveCapacity(w * h)
+    for i in 0..<(w * h) {
+        let r = Int(pixels[i * 4])
+        let g = Int(pixels[i * 4 + 1])
+        let b = Int(pixels[i * 4 + 2])
+        luma.append(UInt8((r * 299 + g * 587 + b * 114) / 1000))
+    }
+    return Data(luma).base64EncodedString()
+}
+
+func cursorPointArray() -> [Double]? {
+    guard let point = CGEvent(source: nil)?.location else { return nil }
+    let x = Double(point.x)
+    let y = Double(point.y)
+    return [(x * 10).rounded() / 10, (y * 10).rounded() / 10]
+}
+
 func elapsedMs(_ startedNs: UInt64) -> Double {
     let elapsed = Double(DispatchTime.now().uptimeNanoseconds - startedNs) / 1_000_000.0
     return (elapsed * 100).rounded() / 100
@@ -186,6 +240,8 @@ func writeResult(
         "path": url.path,
         "mode": mode,
     ]
+    if let luma = lumaGridBase64(image) { object["luma"] = luma }
+    if let cursor = cursorPointArray() { object["cursor"] = cursor }
     for (key, value) in extra { object[key] = value }
     emit(object)
     exit(0)
@@ -195,6 +251,7 @@ final class CaptureBox: @unchecked Sendable {
     var image: CGImage?
     var error: String?
     var windowBounds: CGRect? = nil
+    var screenBounds: CGRect? = nil
 }
 
 func captureMainDisplay() -> CaptureBox {
@@ -249,6 +306,18 @@ func captureMainDisplay() -> CaptureBox {
             configuration.queueDepth = 1
             box.image = try await SCScreenshotManager.captureImage(
                 contentFilter: filter, configuration: configuration)
+            let screen = NSScreen.screens.first(where: { s in
+                (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == display.displayID
+            }) ?? NSScreen.main
+            if let screen = screen {
+                let f = screen.frame
+                let primaryH = NSScreen.screens.first?.frame.height ?? f.size.height
+                box.screenBounds = CGRect(
+                    x: f.origin.x,
+                    y: primaryH - (f.origin.y + f.size.height),
+                    width: f.size.width,
+                    height: f.size.height)
+            }
         } catch {
             box.error = error.localizedDescription
         }
@@ -301,7 +370,15 @@ if !CGPreflightScreenCaptureAccess() {
     fail("screen_recording_not_granted", exitCode: 3)
 }
 
-func captureTargetWindow(pid: Int32?, app: String?) -> CaptureBox {
+func rectIntersectionArea(_ a: CGRect, _ b: CGRect) -> CGFloat {
+    let r = a.intersection(b)
+    guard !r.isNull, r.width > 0, r.height > 0 else { return 0 }
+    return r.width * r.height
+}
+
+func captureTargetWindow(
+    pid: Int32?, app: String?, matchBounds: CGRect?
+) -> CaptureBox {
     // Initialize AppKit and the CoreGraphics session on the main thread before
     // any window-filter work on concurrency threads (avoids CGS_REQUIRE_INIT).
     _ = NSApplication.shared
@@ -310,11 +387,14 @@ func captureTargetWindow(pid: Int32?, app: String?) -> CaptureBox {
     let semaphore = DispatchSemaphore(value: 0)
     Task {
         do {
+            // Exclude desktop windows (Desktop belongs to Finder and would
+            // otherwise win largest-window selection over Finder windows).
             let content = try await SCShareableContent.excludingDesktopWindows(
-                false, onScreenWindowsOnly: true)
+                true, onScreenWindowsOnly: true)
             let lowerApp = app?.lowercased()
             let candidates = content.windows.filter { window in
-                guard window.isOnScreen, window.frame.width >= 100,
+                guard window.isOnScreen, window.windowLayer == 0,
+                    window.frame.width >= 100,
                     window.frame.height >= 100
                 else { return false }
                 if let pid = pid {
@@ -327,11 +407,24 @@ func captureTargetWindow(pid: Int32?, app: String?) -> CaptureBox {
                 }
                 return false
             }
-            guard
-                let target = candidates.max(by: {
+            let chosen: SCWindow?
+            if let match = matchBounds {
+                let ranked = candidates.map { w in
+                    (w, rectIntersectionArea(w.frame, match))
+                }.sorted { $0.1 > $1.1 }
+                if let best = ranked.first, best.1 > 0 {
+                    chosen = best.0
+                } else {
+                    chosen = candidates.max(by: {
+                        ($0.frame.width * $0.frame.height) < ($1.frame.width * $1.frame.height)
+                    })
+                }
+            } else {
+                chosen = candidates.max(by: {
                     ($0.frame.width * $0.frame.height) < ($1.frame.width * $1.frame.height)
                 })
-            else {
+            }
+            guard let target = chosen else {
                 box.error = "target_window_not_found"
                 semaphore.signal()
                 return
@@ -358,7 +451,8 @@ func captureTargetWindow(pid: Int32?, app: String?) -> CaptureBox {
 
 let windowScoped = options.pid != nil || options.app != nil
 let box = windowScoped
-    ? captureTargetWindow(pid: options.pid, app: options.app)
+    ? captureTargetWindow(
+        pid: options.pid, app: options.app, matchBounds: options.matchBounds)
     : captureMainDisplay()
 guard let captured = box.image else {
     fail(
@@ -385,6 +479,11 @@ if windowScoped, let wb = box.windowBounds {
         Double(wb.size.width), Double(wb.size.height),
     ]
     liveExtra["captureScope"] = "window"
+} else if !windowScoped, let sb = box.screenBounds {
+    liveExtra["screenBounds"] = [
+        Double(sb.origin.x), Double(sb.origin.y),
+        Double(sb.size.width), Double(sb.size.height),
+    ]
 }
 writeResult(
     image: finalLive, outPath: outPath, jpegQuality: options.jpegQuality,

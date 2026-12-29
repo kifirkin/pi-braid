@@ -279,9 +279,9 @@ func postOneTypedKey(_ code: CGKeyCode, needsShift: Bool, units: [UniChar]) -> B
         up.keyboardSetUnicodeString(stringLength: buf.count, unicodeString: buf.baseAddress)
     }
     guard postEvent(down) else { return false }
-    usleep(6_000)
+    usleep(4_000)
     guard postEvent(up) else { return false }
-    usleep(10_000)
+    usleep(6_000)
     return true
 }
 
@@ -289,29 +289,42 @@ func typeText(_ text: String) -> String? {
     if text.isEmpty { return nil }
     // Layout characters get their physical keycode and shift flag for raw
     // keycode consumers (SDL/games) while keeping the Unicode string for
-    // Cocoa views. Non-layout characters fall back to Unicode strings on
-    // keycode 0 (0xFFFF drops Cyrillic and accented characters in AppKit).
+    // Cocoa views. Runs of non-layout characters are batched into chunks of
+    // up to 16 UTF-16 units per Unicode keyboard event instead of one event
+    // per character. Keycode 0 (not 0xFFFF) keeps Cyrillic and accented
+    // characters working in AppKit.
     let map = layoutKeyMapping()
+    var pendingUnits: [UniChar] = []
+
+    func flushPending() -> String? {
+        guard !pendingUnits.isEmpty else { return nil }
+        var start = 0
+        while start < pendingUnits.count {
+            let end = min(start + 16, pendingUnits.count)
+            let chunk = Array(pendingUnits[start..<end])
+            guard postOneTypedKey(0, needsShift: false, units: chunk)
+            else { return "event_post_failed" }
+            start = end
+        }
+        pendingUnits.removeAll(keepingCapacity: true)
+        return nil
+    }
+
     for character in text {
         let str = String(character)
         if let entry = map[str] {
+            if let error = flushPending() { return error }
             guard postOneTypedKey(entry.0, needsShift: entry.1, units: Array(str.utf16))
             else { return "event_post_failed" }
         } else {
-            let units = Array(str.utf16)
-            for start in stride(from: 0, to: units.count, by: 20) {
-                let end = min(start + 20, units.count)
-                let chunk = Array(units[start..<end])
-                guard postOneTypedKey(0, needsShift: false, units: chunk)
-                else { return "event_post_failed" }
-            }
+            pendingUnits.append(contentsOf: Array(str.utf16))
         }
     }
-    // CGEvent.post is asynchronous into the HID tap: without a drain window the
-    // helper exits while events are still queued, and a following afterKey
-    // chord lands inside an unconsumed burst whose intermediate render gets
-    // coalesced (leaving AX updated while screen pixels stay on an old string).
-    usleep(400_000)
+    if let error = flushPending() { return error }
+    // CGEvent.post is asynchronous into the HID tap: leave a bounded drain
+    // window before exit so a following afterKey chord does not land inside
+    // an unconsumed burst.
+    usleep(120_000)
     return nil
 }
 

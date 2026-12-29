@@ -12,6 +12,7 @@
     "rePerceiveLimit": 5
   },
   "safety": {
+    "mode": "yolo",
     "forbiddenLabelWords": [
       "send",
       "delete",
@@ -22,13 +23,23 @@
       "uninstall",
       "password",
       "permission",
-      "\u0423\u0434\u0430\u043b\u0438\u0442\u044c",
-      "\u041e\u0442\u043f\u0440\u0430\u0432\u0438\u0442\u044c",
-      "\u041e\u043f\u043b\u0430\u0442\u0438\u0442\u044c",
-      "\u0423\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c",
-      "\u0421\u0442\u0435\u0440\u0435\u0442\u044c"
+      "Удалить",
+      "Отправить",
+      "Оплатить",
+      "Установить",
+      "Стереть"
     ],
-    "forbiddenTextPatterns": ["rm\\s+-rf", "sudo\\s", "password\\s*[:=]"]
+    "forbiddenTextPatterns": ["rm\\s+-rf", "sudo\\s", "password\\s*[:=]"],
+    "criticalTextPatterns": [
+      "(?<![\\w./-])rm\\s+-[a-zA-Z]*[rRf][a-zA-Z]*(?:\\s|$)",
+      "\\b(?:sudo|doas)\\b",
+      "\\bsu\\s+-",
+      "\\bmkfs(?:\\.[a-z0-9]+)?\\b",
+      "\\bdiskutil\\s+(?:erase|reformat|partition|zero)",
+      "\\bdd\\b[^;|&]*\\bof=/dev/",
+      "\\b(?:shutdown|reboot|halt|poweroff)\\b",
+      "\\b(?:chmod|chown)\\s+-R\\b[^;|&]*\\s(?:/|~|\\$HOME)(?:\\s|$)"
+    ]
   },
   "caps": {
     "maxElements": 120,
@@ -178,8 +189,8 @@
   },
   "live": {
     "enabled": false,
-    "captureMaxEdge": 640,
-    "jpegQuality": 60,
+    "captureMaxEdge": 1280,
+    "jpegQuality": 80,
     "axMaxDepth": 8,
     "axMaxNodes": 200,
     "ocrFallbackBelow": 5,
@@ -221,20 +232,22 @@
     "heartbeatMs": 15000
   },
   "planner": {
-    "mode": "adaptive",
+    "mode": "sighted",
     "baseUrl": "https://llm.agent-zero.ai/v1",
-    "model": "qwen3-vl-235b-a22b",
-    "fallbackModels": ["qwen-3-8-flash"],
+    "model": "qwen-3-8-flash",
+    "fallbackModels": ["deepseek-v4-1-flash-1214", "gemini-3-8-flash"],
     "keyEnvs": ["AGENT_ZERO_API_KEY_P0"],
-    "maxTokens": 1536,
-    "timeoutMs": 25000,
-    "reasoningEffort": null,
+    "maxTokens": 2048,
+    "timeoutMs": 20000,
+    "reasoningEffort": "none",
+    "responseFormat": "json_object",
     "captureMaxEdge": 1280,
-    "jpegQuality": 75,
-    "maxPromptElements": 60,
-    "maxRecentActions": 5,
+    "jpegQuality": 80,
+    "maxPromptElements": 80,
+    "maxRecentActions": 6,
     "maxSequenceSteps": 12,
     "maxSequenceDurationMs": 4000,
+    "ocrFallbackBelow": 0,
     "adaptiveMinNonChromeElements": 4,
     "maxAssistStreakOnRichAx": 6,
     "maxFailuresBeforeAssist": 2

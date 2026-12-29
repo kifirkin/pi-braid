@@ -82,6 +82,61 @@ function findElement(elements, id) {
   return elements.find((item) => item && String(item.id) === id) ?? null;
 }
 
+function findElementByLabel(elements, labelRaw) {
+  if (!Array.isArray(elements) || typeof labelRaw !== "string") return null;
+  const wanted = labelRaw.trim();
+  if (!wanted) return null;
+  const lower = wanted.toLowerCase();
+  const matches = elements.filter(
+    (item) =>
+      item &&
+      typeof item.label === "string" &&
+      item.label.trim().toLowerCase() === lower,
+  );
+  if (matches.length === 0) return null;
+  // Prefer interactive/pressable controls over static labels that repeat a
+  // button's text on screen.
+  return (
+    matches.find((m) => m.pressable === true) ??
+    matches.find((m) =>
+      /button|menuitem|link|tab|checkbox|radio|switch/.test(
+        String(m.role ?? "").toLowerCase(),
+      ),
+    ) ??
+    matches[0]
+  );
+}
+
+/** Resolve a click_element spec carrying element_id, target, or label. */
+function resolveElementClick(item, context) {
+  const elements = resolveElements(context);
+  const idRaw = item.element_id ?? item.target;
+  if (typeof idRaw === "string" && idRaw.trim()) {
+    const found = findElement(elements, idRaw.trim());
+    if (!found) return fail("planner_unknown_element");
+    return {
+      ok: true,
+      proposal: {
+        target: String(found.id),
+        label: found.label ?? item.label ?? null,
+      },
+    };
+  }
+  const labelRaw = typeof item.label === "string" ? item.label : null;
+  if (labelRaw && labelRaw.trim()) {
+    const found = findElementByLabel(elements, labelRaw);
+    if (!found) return fail("planner_unknown_element_label");
+    return {
+      ok: true,
+      proposal: {
+        target: String(found.id),
+        label: found.label ?? labelRaw.trim(),
+      },
+    };
+  }
+  return fail("element_id_required");
+}
+
 function normalizeAfterKeyValue(raw) {
   const value = raw.after_key ?? raw.afterKey;
   if (value === undefined || value === null || value === "none") {
@@ -182,25 +237,44 @@ function validateSequence(raw, context, maxSequenceSteps) {
   let total = 0;
   for (const item of raw.steps) {
     if (!isPlainObject(item)) return fail("sequence_forbidden_step");
-    if (item.kind === "key") {
+    const itemKind = item.kind ?? item.action;
+    if (itemKind === "key") {
       const keyResult = normalizeKeyStep(item);
       if (!keyResult.ok) return keyResult;
       steps.push(keyResult.step);
       total += keyResult.step.holdMs + 20;
-    } else if (item.kind === "type_text") {
+    } else if (itemKind === "type_text") {
       const textResult = normalizeTextValue(item);
       if (!textResult.ok) return textResult;
       const step = { kind: "type_text", text: textResult.text };
       if (textResult.afterKey) step.afterKey = textResult.afterKey;
       steps.push(step);
       total += 20 + (textResult.afterKey ? 100 : 0);
-    } else if (item.kind === "wait") {
+    } else if (itemKind === "wait") {
       if (typeof item.ms !== "number" || !Number.isFinite(item.ms)) {
         return fail("invalid_wait_ms");
       }
-      const ms = clampInt(item.ms, 20, 2000);
+      const ms = clampInt(item.ms, 20, 5000);
       steps.push({ kind: "wait", ms });
       total += 20 + ms;
+    } else if (
+      itemKind === "click_element" &&
+      context.allowClickSequence === true
+    ) {
+      const resolved = resolveElementClick(item, context);
+      if (!resolved.ok) return resolved;
+      const found = findElement(
+        resolveElements(context),
+        resolved.proposal.target,
+      );
+      if (!found) return fail("planner_unknown_element");
+      steps.push({
+        kind: "click_element",
+        target: String(found.id),
+        element_id: String(found.id),
+        ...(found.label ? { label: String(found.label) } : {}),
+      });
+      total += 150;
     } else {
       return fail("sequence_forbidden_step");
     }
@@ -246,31 +320,54 @@ function validateInner(raw, context) {
       };
     }
     case "click_element": {
-      const idRaw = raw.element_id ?? raw.target;
-      if (typeof idRaw !== "string" || !idRaw.trim()) {
-        return fail("element_id_required");
-      }
-      const found = findElement(elements, idRaw.trim());
-      if (!found) return fail("planner_unknown_element");
-      return { proposal: { action, target: String(found.id) } };
+      const resolved = resolveElementClick(raw, context);
+      if (!resolved.ok) return resolved;
+      return { proposal: { action, target: resolved.proposal.target } };
     }
     case "click_point": {
       const { x, y } = raw;
+      const b = context.screenBounds ?? context.captureBounds ?? context.bounds;
       if (
+        !isPlainObject(b) ||
         typeof x !== "number" ||
         !Number.isFinite(x) ||
-        x < 0 ||
-        x > 1000 ||
         typeof y !== "number" ||
-        !Number.isFinite(y) ||
-        y < 0 ||
-        y > 1000
+        !Number.isFinite(y)
       ) {
         return fail("invalid_point");
       }
-      const b = context.captureBounds ?? context.bounds;
+      if (context.coordinateMode === "screen_points") {
+        const bw = Number(b.width ?? b.w);
+        const bh = Number(b.height ?? b.h);
+        const bx = Number(b.x);
+        const by = Number(b.y);
+        if (
+          ![bx, by, bw, bh].every(
+            (v) => typeof v === "number" && Number.isFinite(v),
+          ) ||
+          bw <= 4 ||
+          bh <= 4 ||
+          x < 0 ||
+          y < 0
+        ) {
+          return fail("invalid_point");
+        }
+        const minX = Math.round(bx) + 2;
+        const maxX = Math.round(bx + bw) - 2;
+        const minY = Math.round(by) + 2;
+        const maxY = Math.round(by + bh) - 2;
+        return {
+          proposal: {
+            action,
+            x: clampInt(x, minX, maxX),
+            y: clampInt(y, minY, maxY),
+          },
+        };
+      }
+      if (x < 0 || x > 1000 || y < 0 || y > 1000) {
+        return fail("invalid_point");
+      }
       if (
-        !isPlainObject(b) ||
         ![b.x, b.y, b.width, b.height].every(
           (v) => typeof v === "number" && Number.isFinite(v),
         ) ||
@@ -389,7 +486,7 @@ function validateInner(raw, context) {
         return fail("invalid_wait_ms");
       }
       return {
-        proposal: { action, delayMs: clampInt(raw.ms, 100, 3000) },
+        proposal: { action, delayMs: clampInt(raw.ms, 100, 5000) },
       };
     }
     case "sequence": {

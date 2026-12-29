@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -123,6 +123,11 @@ test("CLI perceive --live threads --app and --pid into the AX dump and rejects i
 
 test("CLI run --live threads --app into the AX dump and keeps axPath out of the gateway request", async () => {
   await withTempDir(async (dir) => {
+    mkdirSync(join(dir, "controller"), { recursive: true });
+    writeFileSync(
+      join(dir, "controller", "config.json"),
+      JSON.stringify({ planner: { mode: "jev" } }),
+    );
     const bytes = jpegHeader(640, 400);
     const axCalls = [];
     const requests = [];

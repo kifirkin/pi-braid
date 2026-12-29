@@ -33,7 +33,7 @@ function clickDecision(overrides = {}) {
 function makeExecutor(sender, options = {}) {
   return createExecutor({
     sender,
-    safety: compileSafety(defaultConfig().safety),
+    safety: compileSafety({ ...defaultConfig().safety, mode: "strict" }),
     ...options,
   });
 }

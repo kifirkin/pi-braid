@@ -25,6 +25,12 @@ import {
 import { validatePlannerAction } from "./planner-schema.mjs";
 import { createPlannerAssistRouter } from "./planner-router.mjs";
 import { createDoneVerifier } from "./planner-verify-done.mjs";
+import { createSightedPlannerDecide } from "./sighted-planner.mjs";
+import {
+  launchBinaryPolicy,
+  resolveSafetyPolicy,
+  shellCommandPolicy,
+} from "./safety-policy.mjs";
 
 const MAX_DONE_REJECTIONS_BEFORE_OWNER = 4;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
@@ -198,7 +204,7 @@ export function proposalToDecision(proposal, meta = {}) {
         outcome: "act",
         action: "sequence",
         steps: proposal.steps,
-        proposed: { action: "sequence" },
+        proposed: { action: "sequence", steps: proposal.steps },
       };
     case "ask":
       return {
@@ -213,9 +219,103 @@ export function proposalToDecision(proposal, meta = {}) {
   }
 }
 
-/** Apply controller.mjs's deterministic safety floor to a validated proposal. */
+/** Apply deterministic safety policy to a validated proposal. Shared by
+ *  legacy generative/adaptive modes and the default sighted planner. */
 export function applyProposalSafety(proposal, state, safety) {
   const proposed = cleanProposal(proposal);
+  const policy = resolveSafetyPolicy(safety);
+  const yolo = policy.mode === "yolo";
+
+  if (proposal.action === "run_shell") {
+    const sp = shellCommandPolicy(proposal.command, policy);
+    if (sp.action === "refuse") {
+      return {
+        outcome: "escalate",
+        action: "ask",
+        reason: sp.reason,
+        question:
+          "That shell command is blocked by a non-overridable safety floor. What safer approach should I use?",
+      };
+    }
+    if (sp.action === "confirm") {
+      return {
+        outcome: "confirm",
+        action: "ask",
+        reason: sp.reason,
+        proposed: cleanProposal({
+          action: "run_shell",
+          command: sp.command,
+        }),
+        question: sp.question,
+      };
+    }
+    if (yolo) return null;
+  }
+
+  if (proposal.action === "launch_binary") {
+    const lp = launchBinaryPolicy(
+      {
+        binary: proposal.binary,
+        args: proposal.args ?? [],
+        cwd: proposal.cwd,
+      },
+      policy,
+    );
+    if (lp.shellCommand) {
+      const sp = shellCommandPolicy(lp.shellCommand, policy);
+      if (sp.action === "refuse") {
+        return {
+          outcome: "escalate",
+          action: "ask",
+          reason: sp.reason,
+          question:
+            "That shell command is blocked by a non-overridable safety floor. What safer approach should I use?",
+        };
+      }
+      if (sp.action === "confirm") {
+        return {
+          outcome: "confirm",
+          action: "ask",
+          reason: sp.reason,
+          proposed: cleanProposal({
+            action: "run_shell",
+            command: sp.command,
+          }),
+          question: sp.question,
+        };
+      }
+      return {
+        outcome: "act",
+        action: "run_shell",
+        command: lp.shellCommand,
+        proposed: cleanProposal({
+          action: "run_shell",
+          command: lp.shellCommand,
+        }),
+      };
+    }
+    if (lp.confirmable) {
+      return {
+        outcome: "confirm",
+        action: "ask",
+        reason: lp.reason,
+        proposed,
+        question: lp.question,
+      };
+    }
+    if (!lp.ok) {
+      return {
+        outcome: "escalate",
+        action: "ask",
+        reason: lp.reason,
+        question:
+          "That binary launch was refused. Which app should I use instead?",
+      };
+    }
+    if (yolo) return null;
+  }
+
+  if (yolo) return null;
   const elements = Array.isArray(state?.elements) ? state.elements : [];
   const targetElement = proposal.target
     ? elements.find((el) => isObject(el) && el.id === proposal.target)
@@ -278,7 +378,24 @@ export function createLivePlannerDecide({
   signal = null,
   safety = null,
   onEvent = null,
+  captureFreshImage = null,
 } = {}) {
+  const requestedMode = config?.planner?.mode ?? DEFAULT_PLANNER.mode;
+  if (requestedMode === "sighted") {
+    return createSightedPlannerDecide({
+      config,
+      env,
+      fetchImpl,
+      transport,
+      doneVerifier,
+      imageReader,
+      signal,
+      safety,
+      onEvent,
+      captureFreshImage,
+      applySafety: applyProposalSafety,
+    });
+  }
   if (typeof jevDecide !== "function") {
     throw new TypeError(
       "createLivePlannerDecide: jevDecide function is required",

@@ -423,14 +423,14 @@ test("schema: focus_window normalizes title/name and optional app", () => {
   );
 });
 
-test("schema: wait clamps to 100..3000 into delayMs", () => {
+test("schema: wait clamps to 100..5000 into delayMs", () => {
   assert.deepEqual(validatePlannerAction({ action: "wait", ms: 5 }).proposal, {
     action: "wait",
     delayMs: 100,
   });
   assert.deepEqual(
     validatePlannerAction({ action: "wait", ms: 9999 }).proposal,
-    { action: "wait", delayMs: 3000 },
+    { action: "wait", delayMs: 5000 },
   );
   assert.equal(
     validatePlannerAction({ action: "wait", ms: Infinity }).ok,
