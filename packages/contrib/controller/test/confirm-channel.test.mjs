@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -132,7 +133,7 @@ function loopOverTrace(
     if (frame.image !== undefined) out.image = frame.image;
     return { state: frame.state, frame: out };
   };
-  const safety = compileSafety(defaultConfig().safety);
+  const safety = compileSafety({ ...defaultConfig().safety, mode: "strict" });
   const controller = createJevController({
     transport: createFixtureTransport(trace),
     thresholds: defaultConfig().thresholds,
@@ -851,7 +852,7 @@ test("default loop without a channel keeps the awaiting_confirmation pause and w
       if (frame.screenshot !== undefined) out.screenshot = frame.screenshot;
       return { state: frame.state, frame: out };
     };
-    const safety = compileSafety(defaultConfig().safety);
+    const safety = compileSafety({ ...defaultConfig().safety, mode: "strict" });
     const controller = createJevController({
       transport: createFixtureTransport(trace),
       thresholds: defaultConfig().thresholds,
@@ -1047,6 +1048,11 @@ test("CLI confirm exits 1 on a refusal and 0 on a written answer", (t) => {
 test("CLI run --wait-confirm offline answers through the mailbox, ends done and clears the files", async (t) => {
   const root = tempDir(t);
   const env = { BRAID_HOME: root, HOME: root };
+  mkdirSync(join(root, "controller"), { recursive: true });
+  writeFileSync(
+    join(root, "controller", "config.json"),
+    JSON.stringify({ safety: { mode: "strict" } }),
+  );
   const stateDir = join(root, "state");
   const runsDir = join(root, "runs");
   const capture = captureLog();

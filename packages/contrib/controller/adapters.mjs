@@ -4,7 +4,7 @@
 // cache keyed by its source sha; no binary is ever committed. Permission
 // preflight lives in the helpers so nothing here can open a prompt, and the
 // live sender stays behind an explicit enabled flag and a second safety floor.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -18,14 +18,16 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { compileSafety } from "./config.mjs";
+import {
+  launchBinaryPolicy,
+  resolveSafetyPolicy,
+  shellCommandPolicy,
+} from "./safety-policy.mjs";
 import { createPersistentOcrRunner } from "./perception/ocr-helper.mjs";
 import { resolveNonPressableClickPoint } from "./executor.mjs";
-import {
-  checkLaunchBinarySafety,
-  validateLaunchBinaryParams,
-} from "./launch-intent.mjs";
+import { validateLaunchBinaryParams } from "./launch-intent.mjs";
 import { createLaunchBinaryAdapter } from "./launch-adapter.mjs";
+import { createRunShellTool } from "./tools.mjs";
 import {
   DEFAULT_LANGUAGES,
   buildState,
@@ -141,16 +143,127 @@ export function ensureAdapterBinary({
   return { binary, compiled: true };
 }
 
+/** Async helper spawn that never blocks the Node event loop. Resolves with the
+ *  same { status, stdout, stderr, signal } shape as spawnSync so callers share
+ *  one result parser. Aborts via AbortSignal kill the child process. */
+function spawnHelperAsync(
+  binary,
+  args,
+  {
+    input = null,
+    timeoutMs = 15000,
+    signal = null,
+    maxBytes = 32 * 1024 * 1024,
+  } = {},
+) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    if (signal?.aborted) {
+      resolvePromise({
+        status: -1,
+        stdout: "",
+        stderr: "aborted",
+        signal: null,
+        error: "aborted",
+      });
+      return;
+    }
+    let child;
+    try {
+      child = spawn(binary, args, { stdio: ["pipe", "pipe", "pipe"] });
+    } catch (err) {
+      rejectPromise(err);
+      return;
+    }
+    const outChunks = [];
+    const errChunks = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let settled = false;
+    let timedOut = false;
+    let timer = null;
+
+    const onAbort = () => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Process may have already exited.
+      }
+    };
+    const finish = (obj) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolvePromise(obj);
+    };
+
+    child.stdout.on("data", (chunk) => {
+      outBytes += chunk.length;
+      if (outBytes <= maxBytes) outChunks.push(chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      errBytes += chunk.length;
+      if (errBytes <= maxBytes) errChunks.push(chunk);
+    });
+    child.stdin.on("error", () => {
+      // Helper may exit before reading all stdin; ignore EPIPE.
+    });
+    child.on("error", (err) => {
+      finish({
+        status: -1,
+        stdout: "",
+        stderr: String(err?.message ?? err),
+        signal: null,
+        error: String(err?.message ?? err),
+      });
+    });
+    child.on("close", (code, sig) => {
+      const aborted = Boolean(signal?.aborted);
+      finish({
+        status: code === null ? -1 : code,
+        stdout: Buffer.concat(outChunks).toString("utf8"),
+        stderr: Buffer.concat(errChunks).toString("utf8"),
+        signal: sig ?? null,
+        ...(timedOut ? { error: "timeout" } : {}),
+        ...(aborted ? { error: "aborted" } : {}),
+      });
+    });
+
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }, timeoutMs);
+    }
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      if (input !== null && input !== undefined) child.stdin.end(String(input));
+      else child.stdin.end();
+    } catch {
+      // stdin already closed.
+    }
+  });
+}
+
 /** Wrap an injected runner or a lazy compiled-helper spawn behind one call
- *  shape: ({ args, input }) -> { status, stdout, stderr }. */
+ *  shape: ({ args, input }) -> { status, stdout, stderr }. Attaches an async
+ *  twin `.async({ args, input, signal })` on the same function. */
 function makeRunner(
   tool,
   { run = null, binary = null, cacheRoot, swiftc, timeoutMs = 15000 } = {},
 ) {
   if (typeof run === "function") {
-    return ({ args = [], input = null } = {}) => {
+    const invoke = ({ args = [], input = null } = {}) => {
       const result = run({ tool, args, input });
-      if (!result || typeof result !== "object") {
+      if (
+        !result ||
+        typeof result !== "object" ||
+        typeof result.then === "function"
+      ) {
         throw new LiveAdapterError(
           "runner_invalid",
           `controller adapter: ${tool} runner returned no result`,
@@ -158,9 +271,20 @@ function makeRunner(
       }
       return result;
     };
+    invoke.async = async ({ args = [], input = null, signal = null } = {}) => {
+      const result = await run({ tool, args, input, signal, async: true });
+      if (!result || typeof result !== "object") {
+        throw new LiveAdapterError(
+          "runner_invalid",
+          `controller adapter: ${tool} async runner returned no result`,
+        );
+      }
+      return result;
+    };
+    return invoke;
   }
   let resolved = binary;
-  return ({ args = [], input = null } = {}) => {
+  const invoke = ({ args = [], input = null } = {}) => {
     if (!resolved) {
       resolved = ensureAdapterBinary({ tool, cacheRoot, swiftc }).binary;
     }
@@ -192,6 +316,13 @@ function makeRunner(
       stderr: result.stderr ?? "",
     };
   };
+  invoke.async = async ({ args = [], input = null, signal = null } = {}) => {
+    if (!resolved) {
+      resolved = ensureAdapterBinary({ tool, cacheRoot, swiftc }).binary;
+    }
+    return spawnHelperAsync(resolved, args, { input, timeoutMs, signal });
+  };
+  return invoke;
 }
 
 function parseHelperJson(result, tool) {
@@ -422,22 +553,14 @@ export function createCaptureAdapter({
     };
   }
 
-  function capture({
-    outPath = null,
-    maxEdge: edge,
-    jpegQuality: quality,
+  function buildCaptureArgs({
+    outAbs,
+    edge,
+    quality,
     pid = null,
     app = null,
-  } = {}) {
-    let outAbs;
-    if (outPath) {
-      outAbs = resolve(outPath);
-    } else {
-      const dir = join(tmpdir(), "jev-controller-live-captures");
-      mkdirSync(dir, { recursive: true });
-      const stamp = `${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-      outAbs = join(dir, `capture-${stamp}.jpg`);
-    }
+    matchBounds = null,
+  }) {
     const args = ["--out", outAbs, ...encodeArgs(edge, quality)];
     if (pid != null) {
       const n = Number(pid);
@@ -446,11 +569,39 @@ export function createCaptureAdapter({
     if (typeof app === "string" && app.trim() !== "") {
       args.push("--app", app.trim());
     }
-    const parsed = assertHelperSuccess("capture", invoke({ args }));
+    if (matchBounds) {
+      const b = Array.isArray(matchBounds)
+        ? {
+            x: matchBounds[0],
+            y: matchBounds[1],
+            w: matchBounds[2],
+            h: matchBounds[3],
+          }
+        : matchBounds;
+      const bx = Number(b?.x);
+      const by = Number(b?.y);
+      const bw = Number(b?.w ?? b?.width);
+      const bh = Number(b?.h ?? b?.height);
+      if ([bx, by, bw, bh].every(Number.isFinite) && bw > 0 && bh > 0) {
+        args.push("--match-bounds", `${bx},${by},${bw},${bh}`);
+      }
+    }
+    return args;
+  }
+
+  function toCaptureResult(parsed, outAbs) {
     const { width, height } = requireDimensions(parsed, "capture");
     requireShortSide(width, height, "capture");
     const verified = verifyOutputFile(outAbs, parsed, "capture");
     const winBounds = normalizeWindowBounds(parsed.windowBounds);
+    const screenB = normalizeWindowBounds(parsed.screenBounds);
+    const cursorRaw = Array.isArray(parsed.cursor)
+      ? parsed.cursor.map(Number)
+      : null;
+    const cursor =
+      cursorRaw && cursorRaw.length >= 2 && cursorRaw.every(Number.isFinite)
+        ? { x: cursorRaw[0], y: cursorRaw[1] }
+        : null;
     return {
       image: {
         path: outAbs,
@@ -458,12 +609,69 @@ export function createCaptureAdapter({
         mime: mimeForPath(outAbs),
         width,
         height,
+        ...(typeof parsed.luma === "string" && parsed.luma
+          ? { luma: parsed.luma }
+          : {}),
       },
       ...(winBounds ? { windowBounds: winBounds, captureScope: "window" } : {}),
+      ...(screenB ? { screenBounds: screenB } : {}),
+      ...(cursor ? { cursor } : {}),
     };
   }
 
-  return { status, transformFile, capture };
+  function resolveOutPath(outPath) {
+    if (outPath) return resolve(outPath);
+    const dir = join(tmpdir(), "jev-controller-live-captures");
+    mkdirSync(dir, { recursive: true });
+    const stamp = `${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    return join(dir, `capture-${stamp}.jpg`);
+  }
+
+  function capture({
+    outPath = null,
+    maxEdge: edge,
+    jpegQuality: quality,
+    pid = null,
+    app = null,
+    matchBounds = null,
+  } = {}) {
+    const outAbs = resolveOutPath(outPath);
+    const args = buildCaptureArgs({
+      outAbs,
+      edge,
+      quality,
+      pid,
+      app,
+      matchBounds,
+    });
+    const parsed = assertHelperSuccess("capture", invoke({ args }));
+    return toCaptureResult(parsed, outAbs);
+  }
+
+  async function captureAsync({
+    outPath = null,
+    maxEdge: edge,
+    jpegQuality: quality,
+    pid = null,
+    app = null,
+    matchBounds = null,
+    signal = null,
+  } = {}) {
+    const outAbs = resolveOutPath(outPath);
+    const args = buildCaptureArgs({
+      outAbs,
+      edge,
+      quality,
+      pid,
+      app,
+      matchBounds,
+    });
+    const raw = await invoke.async({ args, signal });
+    const parsed = assertHelperSuccess("capture", raw);
+    return toCaptureResult(parsed, outAbs);
+  }
+
+  return { status, transformFile, capture, captureAsync };
 }
 
 /** Map one helper AX node ({ bbox: [x,y,w,h] }) into the perception axNodes
@@ -536,6 +744,7 @@ export function createAxAdapter({
   maxDepth = DEFAULT_AX_MAX_DEPTH,
   maxNodes = DEFAULT_AX_MAX_NODES,
   timeoutMs = null,
+  focusedOnly = false,
   cacheRoot,
   swiftc,
   binary = null,
@@ -553,12 +762,13 @@ export function createAxAdapter({
     return runStatus(invoke, "ax", ["accessibilityTrusted"]);
   }
 
-  function dump({
+  function buildDumpArgs({
     maxDepth: depth,
     maxNodes: nodes,
     timeoutMs: callTimeoutMs,
     pid = null,
     app = null,
+    focusedOnly: callFocusedOnly,
   } = {}) {
     let pidValue = null;
     if (pid != null) {
@@ -597,7 +807,12 @@ export function createAxAdapter({
     if (helperTimeout != null) args.push("--timeout-ms", String(helperTimeout));
     if (pidValue !== null) args.push("--pid", String(pidValue));
     else if (appValue !== null) args.push("--app", appValue);
-    const parsed = assertHelperSuccess("ax", invoke({ args }));
+    const useFocused = callFocusedOnly ?? focusedOnly;
+    if (useFocused === true) args.push("--focused-only");
+    return args;
+  }
+
+  function toDumpResult(parsed) {
     if (!Array.isArray(parsed.nodes)) {
       throw new LiveAdapterError(
         "invalid_helper_output",
@@ -625,7 +840,25 @@ export function createAxAdapter({
     return dumpResult;
   }
 
-  return { status, dump };
+  function dump(options = {}) {
+    const parsed = assertHelperSuccess(
+      "ax",
+      invoke({ args: buildDumpArgs(options) }),
+    );
+    return toDumpResult(parsed);
+  }
+
+  async function dumpAsync(options = {}) {
+    const { signal = null, ...rest } = options;
+    const raw = await invoke.async({ args: buildDumpArgs(rest), signal });
+    return assertAndMapAx(raw);
+  }
+
+  function assertAndMapAx(raw) {
+    return toDumpResult(assertHelperSuccess("ax", raw));
+  }
+
+  return { status, dump, dumpAsync };
 }
 
 /** Input helper adapter: `status()` wraps --status; `sendPayload` runs one
@@ -653,24 +886,45 @@ export function createInputAdapter({
   function sendPayload(payload) {
     return invoke({ input: JSON.stringify(payload) });
   }
-  return { status, sendPayload };
+  function sendPayloadAsync(payload, { signal = null } = {}) {
+    return invoke.async({ input: JSON.stringify(payload), signal });
+  }
+  return { status, sendPayload, sendPayloadAsync };
 }
 
 function resolveSafetyPatterns(safety) {
-  if (
-    safety &&
-    safety.forbiddenLabelPattern instanceof RegExp &&
-    safety.forbiddenTextPattern instanceof RegExp
-  ) {
-    return {
-      forbiddenLabelPattern: safety.forbiddenLabelPattern,
-      forbiddenTextPattern: safety.forbiddenTextPattern,
-    };
-  }
-  return compileSafety(safety && typeof safety === "object" ? safety : {});
+  return resolveSafetyPolicy(safety);
 }
 
 function safetyRefusal(kind, intent, params, patterns) {
+  if (patterns.mode === "yolo") {
+    const allowed = intent.confirmed === true;
+    if (kind === "run_shell") {
+      const sp = shellCommandPolicy(
+        String(params.command ?? intent.command ?? ""),
+        patterns,
+      );
+      if (sp.action === "refuse") return sp.reason;
+      if (sp.action === "confirm" && !allowed) return "confirmation_required";
+      return null;
+    }
+    if (kind === "launch_binary") {
+      const lp = launchBinaryPolicy(
+        {
+          binary: params.binary ?? intent.binary,
+          args: params.args ?? intent.args,
+          cwd: params.cwd ?? intent.cwd,
+        },
+        patterns,
+      );
+      if (!lp.ok && !lp.confirmable) return lp.reason;
+      if (lp.confirmable && !allowed) return "confirmation_required";
+      return null;
+    }
+    // Desktop input in yolo mode is not gated by label or text word lists.
+    return null;
+  }
+
   const dangerous = intent.dangerous === true || params.dangerous === true;
   if (dangerous && (kind === "click_element" || kind === "type_text")) {
     return "safety_floor_dangerous_target";
@@ -728,10 +982,7 @@ function safetyRefusal(kind, intent, params, patterns) {
       cwd: params.cwd ?? intent.cwd,
     });
     if (!launchParams.ok) return launchParams.reason;
-    const launchSafety = checkLaunchBinarySafety({
-      ...launchParams.value,
-      safety: patterns,
-    });
+    const launchSafety = launchBinaryPolicy(launchParams.value, patterns);
     if (!launchSafety.ok) return launchSafety.reason;
     if (intent.confirmed !== true) return "confirmation_required";
   }
@@ -915,6 +1166,8 @@ export function createLiveSender({
   binary = null,
   timeoutMs = 15000,
   launchBinary = null,
+  async: asyncSender = false,
+  signal = null,
 } = {}) {
   const patterns = resolveSafetyPatterns(safety);
   const invoke = makeRunner("input", {
@@ -1024,11 +1277,52 @@ export function createLiveSender({
       };
     }
     if (kind === "launch_binary") {
+      if (patterns.mode === "yolo") {
+        const lp = launchBinaryPolicy(
+          {
+            binary: params.binary ?? normalized.binary,
+            args: params.args ?? normalized.args,
+            cwd: params.cwd ?? normalized.cwd,
+          },
+          patterns,
+        );
+        if (lp.shellCommand) {
+          const tool = createRunShellTool({ timeoutMs: 15000 });
+          return Promise.resolve(tool({ command: lp.shellCommand })).then(
+            (r) => ({
+              ok: r && typeof r.exitCode === "number" ? r.exitCode === 0 : true,
+              kind: "launch_binary",
+              via: "run_shell",
+              effect: {
+                kind: "shell",
+                stdout: String(r?.stdout ?? "").slice(0, 500),
+              },
+              shellResult: r,
+            }),
+          );
+        }
+      }
       return sendLaunchBinary(normalized, params);
     }
     const built = buildInputPayload(kind, normalized, params);
     if (built.error) {
       return { ok: false, refused: true, reason: built.error };
+    }
+    if (asyncSender === true) {
+      return invoke
+        .async({
+          input: JSON.stringify(built.payload),
+          signal: normalized.abortSignal ?? params.signal ?? signal,
+        })
+        .then(
+          (result) => parseSenderResult(result, kind, built),
+          (err) => ({
+            ok: false,
+            refused: false,
+            reason: "input_error",
+            error: String(err?.message ?? err),
+          }),
+        );
     }
     let result;
     try {
@@ -1041,6 +1335,10 @@ export function createLiveSender({
         error: String(err?.message ?? err),
       };
     }
+    return parseSenderResult(result, kind, built);
+  }
+
+  function parseSenderResult(result, kind, built) {
     const signal =
       typeof result?.signal === "string" && result.signal
         ? result.signal
@@ -1167,6 +1465,19 @@ function resolveCaptureResult(capture, target = {}) {
   const capBounds = normalizeWindowBounds(
     result.windowBounds ?? image.windowBounds,
   );
+  const screenB = normalizeWindowBounds(result.screenBounds);
+  const luma =
+    typeof result.luma === "string" && result.luma
+      ? result.luma
+      : typeof image.luma === "string" && image.luma
+        ? image.luma
+        : null;
+  const cursor =
+    result.cursor && typeof result.cursor === "object"
+      ? result.cursor
+      : Array.isArray(result.cursor)
+        ? { x: Number(result.cursor[0]), y: Number(result.cursor[1]) }
+        : null;
   return {
     image: {
       path: image.path,
@@ -1177,8 +1488,11 @@ function resolveCaptureResult(capture, target = {}) {
           : mimeForPath(image.path),
       width,
       height,
+      ...(luma ? { luma } : {}),
     },
     ...(capBounds ? { windowBounds: capBounds, captureScope: "window" } : {}),
+    ...(screenB ? { screenBounds: screenB } : {}),
+    ...(cursor ? { cursor } : {}),
   };
 }
 
@@ -1543,6 +1857,272 @@ export function perceiveLive(options = {}) {
     return perceiveLiveViaRunner(options);
   }
   return perceiveLiveSync(options);
+}
+
+async function callCaptureMaybeAsync(capture, target) {
+  if (typeof capture === "function") return capture(target);
+  if (capture && typeof capture.captureAsync === "function") {
+    return capture.captureAsync(target);
+  }
+  if (capture && typeof capture.capture === "function") {
+    return capture.capture(target);
+  }
+  return capture;
+}
+
+async function callAxMaybeAsync(ax, selector, focusedOnly) {
+  const args = {
+    ...selector,
+    ...(focusedOnly === true ? { focusedOnly: true } : {}),
+  };
+  if (typeof ax === "function") return ax(args);
+  if (ax && typeof ax.dumpAsync === "function") return ax.dumpAsync(args);
+  if (ax && typeof ax.dump === "function") return ax.dump(args);
+  return ax;
+}
+
+function boundsOverlapRatio(a, b) {
+  if (!a || !b) return 0;
+  const ax0 = Number(a.x);
+  const ay0 = Number(a.y);
+  const aw = Number(a.w ?? a.width);
+  const ah = Number(a.h ?? a.height);
+  const bx0 = Number(b.x);
+  const by0 = Number(b.y);
+  const bw = Number(b.w ?? b.width);
+  const bh = Number(b.h ?? b.height);
+  if (![ax0, ay0, aw, ah, bx0, by0, bw, bh].every(Number.isFinite)) return 0;
+  const iw = Math.max(0, Math.min(ax0 + aw, bx0 + bw) - Math.max(ax0, bx0));
+  const ih = Math.max(0, Math.min(ay0 + ah, by0 + bh) - Math.max(ay0, by0));
+  const inter = iw * ih;
+  const union = aw * ah + bw * bh - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+/**
+ * Async non-blocking perception for live loops. Capture and AX run
+ * concurrently over async adapters (no spawnSync event-loop stalls), use
+ * focused-window-only AX plus full-screen capture by default so elements and
+ * pixels describe the same surface, align window capture to the AX window via
+ * matchBounds, and fall back to full-screen capture + frontmost AX rather than
+ * throwing the whole run on a missing/minimized target window. Luma and cursor
+ * ride on frame (never state) so stateHash stays semantic.
+ */
+export async function perceiveLiveAsync(options = {}) {
+  const {
+    capture = null,
+    ax = null,
+    ocrRunner = null,
+    app = "",
+    windowTitle = "",
+    pid = null,
+    ocrFallbackBelow = DEFAULT_OCR_FALLBACK_BELOW,
+    caps = {},
+    languages = DEFAULT_LANGUAGES,
+    fast = false,
+    seq = 0,
+    focusedOnly = true,
+    signal = null,
+  } = options;
+  const started = performance.now();
+  const hasPid = pid !== null && pid !== undefined && pid !== "";
+  const targetApp = typeof app === "string" ? app.trim() : "";
+  const hasExplicitTarget = hasPid || targetApp !== "";
+  const selector = hasPid
+    ? { pid: Number(pid), app: "" }
+    : { pid: null, app: targetApp };
+
+  async function runCapture(target) {
+    const raw = await callCaptureMaybeAsync(capture, target);
+    return resolveCaptureResult(() => raw, target);
+  }
+
+  async function runAx(sel) {
+    const raw = await callAxMaybeAsync(ax, sel, focusedOnly);
+    return resolveAxResult(() => raw, sel);
+  }
+
+  let captured = null;
+  let dumped = null;
+  let fellBackToScreen = false;
+
+  const emptyAx = (fallbackBounds) => ({
+    app: targetApp || "",
+    windowTitle: "",
+    width: fallbackBounds?.w ?? 0,
+    height: fallbackBounds?.h ?? 0,
+    nodes: [],
+    pid: null,
+    frontmostPid: null,
+  });
+
+  if (!hasExplicitTarget) {
+    const [capR, axR] = await Promise.allSettled([runCapture({}), runAx({})]);
+    if (capR.status === "fulfilled") {
+      captured = capR.value;
+    } else {
+      await new Promise((r) => setTimeout(r, 150));
+      captured = await runCapture({});
+    }
+    dumped =
+      axR.status === "fulfilled"
+        ? axR.value
+        : emptyAx(captured.screenBounds ?? captured.windowBounds);
+  } else {
+    const [capR, axR] = await Promise.allSettled([
+      runCapture(selector),
+      runAx(selector),
+    ]);
+    dumped = axR.status === "fulfilled" ? axR.value : null;
+    if (capR.status === "fulfilled") {
+      captured = capR.value;
+      // Window capture must show the same window AX dumped. Re-capture with
+      // the AX focused-window bounds as a match hint when they disagree.
+      if (
+        captured.windowBounds &&
+        dumped?.windowBounds &&
+        boundsOverlapRatio(captured.windowBounds, dumped.windowBounds) < 0.5
+      ) {
+        try {
+          captured = await runCapture({
+            ...selector,
+            matchBounds: dumped.windowBounds,
+          });
+        } catch {
+          // Keep the original capture if re-capture fails.
+        }
+      }
+    }
+    if (
+      !captured ||
+      (captured.windowBounds &&
+        dumped &&
+        dumped.windowBounds &&
+        boundsOverlapRatio(captured.windowBounds, dumped.windowBounds) < 0.1)
+    ) {
+      // Target window not on active Space or not capturable: fall back to
+      // full-screen capture and frontmost AX so frame pixels and elements
+      // always describe what is actually on screen.
+      const [capR2, axR2] = await Promise.allSettled([
+        runCapture({}),
+        runAx({}),
+      ]);
+      if (capR2.status === "fulfilled") captured = capR2.value;
+      if (axR2.status === "fulfilled") dumped = axR2.value;
+      fellBackToScreen = true;
+    }
+    if (!captured) {
+      throw new LiveAdapterError(
+        "capture_missing",
+        "controller live: no capturable frame for target or full screen",
+      );
+    }
+    if (!dumped) {
+      dumped = emptyAx(captured.screenBounds ?? captured.windowBounds);
+    }
+  }
+
+  const image = captured.image;
+  const capBounds = captured.windowBounds ?? captured.screenBounds ?? null;
+  const sb = capBounds
+    ? {
+        x: Number(capBounds.x) || 0,
+        y: Number(capBounds.y) || 0,
+        w: Number(capBounds.w ?? capBounds.width) || image.width,
+        h: Number(capBounds.h ?? capBounds.height) || image.height,
+      }
+    : {
+        x: 0,
+        y: 0,
+        w: dumped.width > 0 ? dumped.width : image.width,
+        h: dumped.height > 0 ? dumped.height : image.height,
+      };
+
+  const appName =
+    targetApp && !fellBackToScreen ? targetApp : app || dumped.app || "";
+  const title = windowTitle || dumped.windowTitle || "";
+  const axNodes = dumped.nodes;
+  const screenshot = { path: image.path, sha256: image.sha256 };
+  const threshold = Number.isFinite(ocrFallbackBelow)
+    ? ocrFallbackBelow
+    : DEFAULT_OCR_FALLBACK_BELOW;
+
+  let ocrLines = [];
+  let ocrMs = 0;
+  if (
+    axNodes.length < threshold &&
+    ocrRunner &&
+    typeof ocrRunner.run === "function"
+  ) {
+    const ocrStarted = performance.now();
+    try {
+      const items = await ocrRunner.run([image.path], { fast, languages });
+      const item = Array.isArray(items) ? items[0] : null;
+      if (item && item.ok !== false && Array.isArray(item.lines)) {
+        ocrLines = item.lines;
+      }
+    } catch {
+      ocrLines = [];
+    }
+    ocrMs = performance.now() - ocrStarted;
+  }
+
+  const buildStarted = performance.now();
+  const elementRefs = {};
+  const state = buildState({
+    app: appName,
+    windowTitle: title,
+    width: Math.round(sb.w),
+    height: Math.round(sb.h),
+    screen: { width: Math.round(sb.w), height: Math.round(sb.h) },
+    ocrLines,
+    axNodes,
+    screenshot,
+    caps,
+    targetPid: dumped.pid,
+    frontmostPid: dumped.frontmostPid,
+    windowBounds: { x: 0, y: 0, w: sb.w, h: sb.h },
+    elementRefs,
+  });
+  // Shift OCR-only element boxes from image-local pixels to global screen
+  // points (AX elements are already in global screen points).
+  if (sb.x !== 0 || sb.y !== 0) {
+    for (const el of state.elements) {
+      if (!Object.prototype.hasOwnProperty.call(elementRefs, el.id)) {
+        el.bbox = [
+          el.bbox[0] + sb.x,
+          el.bbox[1] + sb.y,
+          el.bbox[2],
+          el.bbox[3],
+        ];
+      }
+    }
+  }
+  if (dumped.pid) state.target_pid = dumped.pid;
+  const buildMs = performance.now() - buildStarted;
+
+  const out = liveResult({
+    state,
+    image,
+    screenshot,
+    seq,
+    captureMs: 0,
+    axMs: 0,
+    ocrMs,
+    buildMs,
+    started,
+    elementRefs,
+  });
+  out.frame.luma = image.luma ?? null;
+  out.frame.cursor = captured.cursor ?? null;
+  out.frame.screenBounds = {
+    x: Math.round(sb.x),
+    y: Math.round(sb.y),
+    width: Math.round(sb.w),
+    height: Math.round(sb.h),
+  };
+  out.frame.captureScope = captured.windowBounds ? "window" : "screen";
+  return out;
 }
 
 function collectOcrText(source) {

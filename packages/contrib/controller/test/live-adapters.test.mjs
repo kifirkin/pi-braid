@@ -228,7 +228,7 @@ test("createCaptureAdapter transforms with injected run and verifies the file", 
   });
 });
 
-test("live capture defaults are 640/60 and CLI and config overrides still win", () => {
+test("live capture defaults are 1280/80 and CLI and config overrides still win", () => {
   withTempDir((dir) => {
     const runTransform = (args, env) => {
       const outPath = join(dir, "out.jpg");
@@ -251,8 +251,8 @@ test("live capture defaults are 640/60 and CLI and config overrides still win", 
     };
     const baseEnv = { BRAID_HOME: dir, HOME: dir };
     assert.deepEqual(runTransform([], baseEnv), {
-      maxEdge: "640",
-      jpegQuality: "60",
+      maxEdge: "1280",
+      jpegQuality: "80",
     });
     assert.deepEqual(
       runTransform(["--max-edge", "960", "--jpeg-quality", "55"], baseEnv),
@@ -508,7 +508,7 @@ test("enabled live sender maps click_element, type_text, key, scroll and open_ap
 
 test("enabled live sender re-checks the safety floor before any helper call", () => {
   const run = makeRun(() => okJson({ ok: true, kind: "click_element", ms: 1 }));
-  const safety = compileSafety(defaultConfig().safety);
+  const safety = compileSafety({ ...defaultConfig().safety, mode: "strict" });
   const sender = createLiveSender({ run, enabled: true, safety });
   const dangerous = sender({
     kind: "click_element",
@@ -1034,8 +1034,8 @@ test("live config defaults, env override and strict validation", () => {
   const config = defaultConfig();
   assert.deepEqual(config.live, {
     enabled: false,
-    captureMaxEdge: 640,
-    jpegQuality: 60,
+    captureMaxEdge: 1280,
+    jpegQuality: 80,
     axMaxDepth: 8,
     axMaxNodes: 200,
     ocrFallbackBelow: 5,

@@ -19,6 +19,10 @@ import {
   REFUSAL_CODES,
 } from "./executor.mjs";
 import { STRING_HELPER_DEFAULTS } from "./string-helper.mjs";
+import {
+  CRITICAL_PATTERN_SOURCES,
+  compileCriticalPatterns,
+} from "./safety-policy.mjs";
 
 export { DEFAULT_SAFETY_TEXT_PATTERNS, DEFAULT_SAFETY_WORDS, REFUSAL_CODES };
 
@@ -55,8 +59,8 @@ export const DEFAULT_ASSETS = {
 
 export const DEFAULT_LIVE = {
   enabled: false,
-  captureMaxEdge: 640,
-  jpegQuality: 60,
+  captureMaxEdge: 1280,
+  jpegQuality: 80,
   axMaxDepth: 8,
   axMaxNodes: 200,
   ocrFallbackBelow: 5,
@@ -144,24 +148,27 @@ export const DEFAULT_VOICE = {
   },
 };
 
-/** Generative VLM planner used as a fallback/assist beside the JEV controller.
- *  "adaptive" runs JEV first on rich-AX screens and asks the VLM only when JEV
- *  fails or the screen has no usable AX targets (canvas/games). */
+/** Desktop planner settings. "sighted" (default) plans every step with one
+ *  recent small/fast vision model under strict JSON and zero reasoning
+ *  overhead by default (auto-low on endpoints that require reasoning).
+ *  Legacy "adaptive", "generative" and "jev" modes remain selectable. */
 export const DEFAULT_PLANNER = {
-  mode: "adaptive",
+  mode: "sighted",
   baseUrl: "https://llm.agent-zero.ai/v1",
-  model: "qwen3-vl-235b-a22b",
-  fallbackModels: ["qwen-3-8-flash"],
+  model: "qwen-3-8-flash",
+  fallbackModels: ["deepseek-v4-1-flash-1214", "gemini-3-8-flash"],
   keyEnvs: ["AGENT_ZERO_API_KEY_P0"],
-  maxTokens: 1536,
-  timeoutMs: 25000,
-  reasoningEffort: null,
+  maxTokens: 2048,
+  timeoutMs: 20000,
+  reasoningEffort: "none",
+  responseFormat: "json_object",
   captureMaxEdge: 1280,
-  jpegQuality: 75,
-  maxPromptElements: 60,
-  maxRecentActions: 5,
+  jpegQuality: 80,
+  maxPromptElements: 80,
+  maxRecentActions: 6,
   maxSequenceSteps: 12,
   maxSequenceDurationMs: 4000,
+  ocrFallbackBelow: 0,
   adaptiveMinNonChromeElements: 4,
   maxAssistStreakOnRichAx: 6,
   maxFailuresBeforeAssist: 2,
@@ -216,8 +223,10 @@ export function defaultConfig() {
     holdQuestion: false,
     thresholds: { ...DEFAULT_THRESHOLDS },
     safety: {
+      mode: "yolo",
       forbiddenLabelWords: [...DEFAULT_SAFETY_WORDS],
       forbiddenTextPatterns: [...DEFAULT_SAFETY_TEXT_PATTERNS],
+      criticalTextPatterns: [...CRITICAL_PATTERN_SOURCES],
     },
     caps: { ...DEFAULT_CAPS },
     providers: DEFAULT_PROVIDERS.map((p) => ({
@@ -385,15 +394,29 @@ function validateThresholds(user, path, warnings) {
 
 function validateSafety(user, path, warnings) {
   expectObject(user, path);
-  const allowed = new Set(["forbiddenLabelWords", "forbiddenTextPatterns"]);
+  const allowed = new Set([
+    "mode",
+    "forbiddenLabelWords",
+    "forbiddenTextPatterns",
+    "criticalTextPatterns",
+  ]);
   for (const key of Object.keys(user)) {
     const at = `${path}.${key}`;
     if (!allowed.has(key)) {
       warnings.push(`unknown config key "${at}" ignored`);
       continue;
     }
+    if (key === "mode") {
+      if (user[key] !== "yolo" && user[key] !== "strict") {
+        fail(
+          at,
+          `must be "yolo" or "strict" (got ${JSON.stringify(user[key])})`,
+        );
+      }
+      continue;
+    }
     expectStringArray(user[key], at);
-    if (key === "forbiddenTextPatterns") {
+    if (key === "forbiddenTextPatterns" || key === "criticalTextPatterns") {
       user[key].forEach((pattern, i) => {
         try {
           new RegExp(pattern, "iu");
@@ -575,12 +598,21 @@ function validatePlanner(user, path, warnings) {
     }
     const value = user[key];
     if (key === "mode") {
-      if (!["adaptive", "jev", "generative"].includes(value)) {
+      if (!["sighted", "adaptive", "jev", "generative"].includes(value)) {
         fail(
           at,
-          `must be "adaptive", "jev" or "generative" (got ${JSON.stringify(value)})`,
+          `must be "sighted", "adaptive", "jev" or "generative" (got ${JSON.stringify(value)})`,
         );
       }
+    } else if (key === "responseFormat") {
+      if (value !== "json_object" && value !== "none") {
+        fail(
+          at,
+          `must be "json_object" or "none" (got ${JSON.stringify(value)})`,
+        );
+      }
+    } else if (key === "ocrFallbackBelow") {
+      expectFiniteNumber(value, at, { integer: true, min: 0, max: 200 });
     } else if (key === "baseUrl") {
       expectString(value, at);
       let parsed;
@@ -1205,6 +1237,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
       ...base.safety,
       forbiddenLabelWords: [...base.safety.forbiddenLabelWords],
       forbiddenTextPatterns: [...base.safety.forbiddenTextPatterns],
+      criticalTextPatterns: [...(base.safety.criticalTextPatterns ?? [])],
     },
     caps: { ...base.caps },
     providers: base.providers.map(cloneProvider),
@@ -1625,5 +1658,9 @@ export function compileSafety(safety = {}) {
   return {
     forbiddenLabelPattern: wordPattern,
     forbiddenTextPattern: textPattern,
+    criticalTextPattern: compileCriticalPatterns(safety.criticalTextPatterns),
+    ...(safety.mode === "yolo" || safety.mode === "strict"
+      ? { mode: safety.mode }
+      : {}),
   };
 }

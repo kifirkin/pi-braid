@@ -29,6 +29,7 @@ import {
   createLiveSender,
   createThinTextVerifier,
   perceiveLive,
+  perceiveLiveAsync,
 } from "./adapters.mjs";
 import { createAuditLog } from "./audit.mjs";
 import {
@@ -52,6 +53,7 @@ import {
 import { createExecutor } from "./executor.mjs";
 import { createControllerLoop, DEFAULT_LOOP_LIMITS } from "./loop.mjs";
 import { createLivePlannerDecide } from "./live-planner.mjs";
+import { createFreshCaptureReader } from "./sighted-planner.mjs";
 import {
   createSpeechSpendLedger,
   createSpeechTurnClient,
@@ -1053,12 +1055,19 @@ export function createLiveSession({
   if (injectedBoundaries) {
     boundaries = { perceive, decide, sender };
   } else {
+    const plannerMode = config.planner?.mode ?? "sighted";
     const captureAdapter =
       capture ??
       createCaptureAdapter({
         run,
-        maxEdge: config.live.captureMaxEdge,
-        jpegQuality: config.live.jpegQuality,
+        maxEdge:
+          plannerMode === "sighted"
+            ? config.planner.captureMaxEdge
+            : config.live.captureMaxEdge,
+        jpegQuality:
+          plannerMode === "sighted"
+            ? config.planner.jpegQuality
+            : config.live.jpegQuality,
       });
     const captureStatus = captureAdapter.status();
     if (!captureStatus?.screenRecording) {
@@ -1087,18 +1096,38 @@ export function createLiveSession({
           : createPersistentOcrRunner({});
     }
     let seq = 0;
+    const useAsyncPerceive =
+      !hermeticDeps &&
+      typeof capture !== "function" &&
+      typeof ax !== "function";
     const livePerceive = () =>
-      perceiveLive({
-        capture: captureAdapter,
-        ax: axAdapter,
-        ocr: typeof runOcr === "function" ? runOcr : undefined,
-        ocrRunner: persistentRunner ?? undefined,
-        ocrFallbackBelow: config.live.ocrFallbackBelow,
-        caps: config.caps,
-        languages: config.ocr.languages,
-        fast: config.ocr.mode === "fast",
-        seq: seq++,
-      });
+      useAsyncPerceive
+        ? perceiveLiveAsync({
+            capture: captureAdapter,
+            ax: axAdapter,
+            ocrRunner: persistentRunner ?? undefined,
+            app: "",
+            pid: null,
+            ocrFallbackBelow:
+              plannerMode === "sighted"
+                ? (config.planner.ocrFallbackBelow ?? 0)
+                : config.live.ocrFallbackBelow,
+            caps: config.caps,
+            languages: config.ocr.languages,
+            fast: config.ocr.mode === "fast",
+            seq: seq++,
+          })
+        : perceiveLive({
+            capture: captureAdapter,
+            ax: axAdapter,
+            ocr: typeof runOcr === "function" ? runOcr : undefined,
+            ocrRunner: persistentRunner ?? undefined,
+            ocrFallbackBelow: config.live.ocrFallbackBelow,
+            caps: config.caps,
+            languages: config.ocr.languages,
+            fast: config.ocr.mode === "fast",
+            seq: seq++,
+          });
     effectiveStringHelper = resolveLiveStringHelper({
       config,
       stringHelper,
@@ -1140,8 +1169,14 @@ export function createLiveSession({
             fetchImpl: fetchImpl ?? globalThis.fetch,
             transport: plannerTransport,
             safety,
+            captureFreshImage: createFreshCaptureReader(captureAdapter),
           });
-    const liveSender = createLiveSender({ run, enabled: true, safety });
+    const liveSender = createLiveSender({
+      run,
+      enabled: true,
+      safety,
+      async: !hermeticDeps && typeof run !== "function",
+    });
     boundaries = {
       perceive: livePerceive,
       decide: liveDecide,
@@ -1319,6 +1354,7 @@ export function createLiveSession({
         };
         if (
           settledResult.status === "done" &&
+          !(typeof settledResult.answer === "string" && settledResult.answer) &&
           effectiveStringHelper &&
           typeof effectiveStringHelper.summarize === "function"
         ) {

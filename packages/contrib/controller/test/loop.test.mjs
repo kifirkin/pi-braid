@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -275,7 +276,8 @@ function loopOverTrace(
     if (frame.image !== undefined) out.image = frame.image;
     return { state: frame.state, frame: out };
   };
-  const compiled = safety ?? compileSafety(defaultConfig().safety);
+  const compiled =
+    safety ?? compileSafety({ ...defaultConfig().safety, mode: "strict" });
   const controller = createJevController({
     transport: createFixtureTransport(trace),
     thresholds: defaultConfig().thresholds,
@@ -1415,6 +1417,11 @@ test("(g) CLI run offline prints the table and the awaiting confirmation hint fo
   const cli = await loadCli(t);
   if (!cli) return;
   const { env } = tempEnv(t);
+  mkdirSync(join(env.BRAID_HOME, "controller"), { recursive: true });
+  writeFileSync(
+    join(env.BRAID_HOME, "controller", "config.json"),
+    JSON.stringify({ safety: { mode: "strict" } }),
+  );
   const runsDir = join(tempDir(t), "runs");
   const capture = captureLog();
   const output = await cli.runLoop(

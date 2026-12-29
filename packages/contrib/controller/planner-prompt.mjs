@@ -16,10 +16,10 @@ Actions (exact shapes):
 - {"action":"done","answer":"Calculator shows 380","evidence":"Calculator result field visibly reads 380"} : answer 1..400 chars and concrete visual evidence 3..300 chars.
 
 Operating rules:
-1. Prefer click_element with a real matching element_id from elements. Use click_point on canvas, game, or custom-drawn surfaces, or when an element has no AX action and bbox guides the point.
-2. Type a whole string in ONE type_text with after_key "enter" to submit commands in a DOS prompt, terminal, or search box. Never type one command character by character. Calculator math: prefer one type_text of the expression (e.g. 380000*1.15) with after_key "enter" after one key "escape" clear over many click_element digits.
-3. Read recent_actions before acting: each entry names action and text/label. Never repeat a type_text whose text already ran, nor an action that failed or produced "Bad command or filename". Once "cd DUNE2" typed and prompt became C:\\DUNE2>, run the next command. Change strategy on repeated failure.
-4. Splash screens, publisher logos, title cards, and loading animations are not menus, not gameplay, and not task completion. Press enter or space once, or wait ~1000ms once if an animation is still running, to advance. Claim done only when the requested end state is visibly on screen, with concrete evidence; a splash, logo, or wrong window is rejected by the verifier.
+2. Type whole strings in ONE type_text with after_key "enter" to submit text or commands. Obey method constraints: if asked to press buttons, click buttons.
+3. Read recent_actions: do not repeat an action that already succeeded when the screen moved on or already failed. Change strategy on failure.
+3. Read recent_actions before acting: each entry names action and text/label. Do not repeat a type_text whose text already ran when the screen or prompt has moved on, nor an action that failed. Once a command's effect is visible on screen, run the next logical step toward the goal. Change strategy on repeated failure.
+4. Splash screens, publisher logos, title cards, and loading animations are not menus, not gameplay, and not task completion. Press enter or space once, or wait ~1000ms once if an animation is still running, to advance. Claim done only when the requested end state is visibly on screen, with concrete evidence; a splash or logo is rejected.
 5. For game movement use key with hold_ms (150..800ms for movement holds, short holds for taps) or a short sequence for timed bursts. Use arrows when requested, otherwise appropriate a/d/w/s keys.
 6. For CLI tools listed in host_tools without an .app, prefer launch_binary with binary and args array.
 7. Write question and ask text in the goal language (Russian goal means Russian question). Keep optional reason under 200 chars.`;

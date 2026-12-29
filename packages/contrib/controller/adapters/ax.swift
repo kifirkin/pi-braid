@@ -16,6 +16,7 @@ struct AxOptions {
     var timeoutMs = 2000
     var pid: Int? = nil
     var app: String? = nil
+    var focusedOnly = false
 }
 
 func emit(_ object: [String: Any]) {
@@ -41,6 +42,8 @@ func parseOptions(_ args: [String]) -> AxOptions {
         switch arg {
         case "--status":
             options.status = true
+        case "--focused-only":
+            options.focusedOnly = true
         case "--max-depth":
             guard i + 1 < args.count, let value = Int(args[i + 1]) else {
                 fail("usage", detail: "--max-depth needs an integer")
@@ -224,7 +227,10 @@ final class AxCollector {
     // `axPath` is the raw unfiltered child-index path from the application
     // root so input.swift resolves the exact same element later. The root
     // itself carries no path; its children start at index 0.
-    func visit(_ element: AXUIElement, depth: Int, axPath: String?) {
+    func visit(
+        _ element: AXUIElement, depth: Int, axPath: String?,
+        depthLimit: Int? = nil
+    ) {
         if stopped { return }
         let role = normalizeRole(stringAttribute(element, kAXRoleAttribute as String) ?? "")
         var label = stringAttribute(element, kAXTitleAttribute as String) ?? ""
@@ -254,7 +260,8 @@ final class AxCollector {
             if let path = axPath { record["axPath"] = path }
             nodes.append(record)
         }
-        if stopped || depth >= maxDepth { return }
+        let limit = depthLimit ?? maxDepth
+        if stopped || depth >= limit { return }
         if let childrenRaw = copyAttribute(element, kAXChildrenAttribute as String),
             let children = childrenRaw as? [AXUIElement]
         {
@@ -267,7 +274,9 @@ final class AxCollector {
                     childPath = String(index)
                 }
                 if childPath.split(separator: ".").count > 32 { continue }
-                visit(child, depth: depth + 1, axPath: childPath)
+                visit(
+                    child, depth: depth + 1, axPath: childPath,
+                    depthLimit: depthLimit)
             }
         }
     }
@@ -407,7 +416,37 @@ if let window = targetWindowElement(appElement), let frame = frameOf(window) {
 let collector = AxCollector(
     maxDepth: options.maxDepth, maxNodes: options.maxNodes,
     timeoutMs: options.timeoutMs)
-collector.visit(appElement, depth: 0, axPath: nil)
+if options.focusedOnly {
+    // Walk only top-level menu bar entries (not hidden dropdown menus) and
+    // the focused window, keeping axPath indices relative to the app root so
+    // input.swift still resolves elements by their original child path.
+    let appChildren = (copyAttribute(appElement, kAXChildrenAttribute as String) as? [AXUIElement]) ?? []
+    func indexOfChild(_ target: AXUIElement) -> Int? {
+        for (i, c) in appChildren.enumerated() where CFEqual(c, target) {
+            return i
+        }
+        return nil
+    }
+    if let menuRaw = copyAttribute(appElement, kAXMenuBarAttribute as String) {
+        let menuBar = unsafeBitCast(menuRaw, to: AXUIElement.self)
+        let menuChildren = (copyAttribute(menuBar, kAXChildrenAttribute as String) as? [AXUIElement]) ?? []
+        let barIndex = indexOfChild(menuBar)
+        for (mi, item) in menuChildren.enumerated() {
+            if collector.stopped { break }
+            let itemPath = barIndex != nil ? "\(barIndex!).\(mi)" : nil
+            collector.visit(item, depth: 1, axPath: itemPath, depthLimit: 1)
+        }
+    }
+    if let focusedWin = targetWindowElement(appElement),
+        let winIndex = indexOfChild(focusedWin)
+    {
+        collector.visit(focusedWin, depth: 1, axPath: String(winIndex))
+    } else {
+        collector.visit(appElement, depth: 0, axPath: nil)
+    }
+} else {
+    collector.visit(appElement, depth: 0, axPath: nil)
+}
 
 let screen = NSScreen.main ?? NSScreen.screens.first
 let width = Int((screen?.frame.width ?? 0).rounded())

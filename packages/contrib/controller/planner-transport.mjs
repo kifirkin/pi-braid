@@ -119,6 +119,7 @@ export function createGenerativePlannerTransport(options = {}) {
     reasoningEffort = null,
     temperature = 0,
     systemPrompt = PLANNER_SYSTEM_PROMPT,
+    responseFormat = null,
     fetchImpl = globalThis.fetch,
     setTimeoutImpl = setTimeout,
     clearTimeoutImpl = clearTimeout,
@@ -171,7 +172,10 @@ export function createGenerativePlannerTransport(options = {}) {
     for (const candidate of candidates) {
       modelsTried.push(candidate);
       let omitReasoning = false;
-      for (let attempt = 1; attempt <= 2; attempt++) {
+      let omitResponseFormat = false;
+      let lowReasoningFallback = false;
+      let bumpedTokens = false;
+      for (let attempt = 1; attempt <= 4; attempt++) {
         if (signal?.aborted) {
           return {
             ok: false,
@@ -188,11 +192,18 @@ export function createGenerativePlannerTransport(options = {}) {
             { role: "user", content: userContent },
           ],
           temperature,
-          max_tokens: maxTokens,
+          max_tokens: bumpedTokens ? maxTokens * 2 : maxTokens,
           stream: false,
         };
-        const re = resolveReasoningEffort(candidate, reasoningEffort);
-        if (re && !omitReasoning) body.reasoning_effort = re;
+        const re = lowReasoningFallback
+          ? "low"
+          : resolveReasoningEffort(candidate, reasoningEffort);
+        if (re && (!omitReasoning || lowReasoningFallback)) {
+          body.reasoning_effort = re;
+        }
+        if (responseFormat === "json_object" && !omitResponseFormat) {
+          body.response_format = { type: "json_object" };
+        }
 
         const ctrl = new AbortController();
         let timedOut = false;
@@ -264,14 +275,34 @@ export function createGenerativePlannerTransport(options = {}) {
             }
             const snippet = redactSnippet(rawText, apiKeyValue, 1000);
             const status = res.status;
+            if (status === 400 && body.reasoning_effort !== undefined) {
+              if (
+                /reasoning/i.test(snippet) &&
+                /mandatory/i.test(snippet) &&
+                !lowReasoningFallback
+              ) {
+                lowReasoningFallback = true;
+                continue;
+              }
+              if (
+                !omitReasoning &&
+                (/reasoning_effort/i.test(snippet) ||
+                  (/reasoning/i.test(snippet) &&
+                    /invalid|unsupported|not supported/i.test(snippet)))
+              ) {
+                omitReasoning = true;
+                continue;
+              }
+            }
             if (
               status === 400 &&
-              attempt === 1 &&
-              body.reasoning_effort !== undefined &&
-              (/reasoning_effort/i.test(snippet) ||
-                (/reasoning/i.test(snippet) && /invalid/i.test(snippet)))
+              body.response_format !== undefined &&
+              !omitResponseFormat &&
+              /response_format|response format|json_object|structured|schema/i.test(
+                snippet,
+              )
             ) {
-              omitReasoning = true;
+              omitResponseFormat = true;
               continue;
             }
             if (status === 401 || status === 402 || status === 403) {
@@ -313,12 +344,23 @@ export function createGenerativePlannerTransport(options = {}) {
             lastDetail = "";
             break;
           }
-          const content = contentToText(data?.choices?.[0]?.message?.content);
+          const choice = data?.choices?.[0];
+          const finishReason = choice?.finish_reason ?? null;
+          const content = contentToText(choice?.message?.content);
           const parsed = extractJsonObject(content);
           if (!content.trim() || !parsed) {
+            if (!bumpedTokens && finishReason === "length" && attempt < 4) {
+              // Reasoning tokens ate the completion budget; retry once with
+              // higher max_tokens and low reasoning effort before failover.
+              bumpedTokens = true;
+              lowReasoningFallback = true;
+              continue;
+            }
             lastReason = content.trim()
               ? "invalid_planner_json"
-              : "empty_content";
+              : finishReason === "length"
+                ? "length_truncated"
+                : "empty_content";
             lastDetail = redactSnippet(content, apiKeyValue, 200);
             break;
           }

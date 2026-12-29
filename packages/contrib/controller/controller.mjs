@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { prepareDecisionImage } from "./asset-prepare.mjs";
 import { normalizeAfterKey } from "./string-helper.mjs";
+import { resolveSafetyPolicy, shellCommandPolicy } from "./safety-policy.mjs";
 import { discoverHostTools } from "./host-tools.mjs";
 import { resolveMacAppName } from "./tools.mjs";
 import {
@@ -209,11 +210,11 @@ const ACTION_QUESTION = {
     "goal_text is the owner's request. screen_state has the active app, window, focused element and candidate elements (id, role, label). Which single next action moves the goal forward?",
   criteria: {
     click_element:
-      "Click one candidate button, icon, link or menu item by element id. Pick a real element id in target, never none, when choosing click_element. Do NOT use click_element to type a multi-digit number, arithmetic expression or string one character at a time; choose type_text for that.",
+      "Click one candidate button, icon, link or menu item by element id. Pick a real element id in target, never none, when choosing click_element. Use click_element for buttons including keypad buttons.",
     click_point:
       "Click an arbitrary point on screen by choosing its column and row in point_x and point_y.",
     type_text:
-      "Type text, numbers, math expressions or symbols directly via keyboard into the active window. Works in Calculator, terminals, text editors, search fields and forms even when no text field is focused. Strongly prefer type_text over clicking individual character or digit buttons whenever more than 2 characters or digits must be entered.",
+      "Type text, numbers, or symbols directly via keyboard into a focused text field, prompt, or terminal when the goal asks for text input.",
     key: "Press a key or chord such as Enter, Escape, Cmd+Space or Cmd+C.",
     scroll: "Scroll the focused view to reveal more content.",
     open_app:
@@ -921,10 +922,12 @@ export function buildGatewayState(goal, state, { imageAsset, hostTools } = {}) {
   const rawElements = Array.isArray(state?.elements) ? state.elements : [];
   const elements = rawElements.map((e) => {
     if (!isObject(e)) return e;
+    const copy = { ...e };
+    // pressable is a planner prompt signal; keep JEV gateway state compact
+    // and within its Element field contract.
+    delete copy.pressable;
     const cleanLabel = stripBidiMarks(e.label);
     const cleanValue = stripBidiMarks(e.value);
-    if (cleanLabel === e.label && cleanValue === e.value) return e;
-    const copy = { ...e };
     if (cleanLabel !== e.label) copy.label = cleanLabel;
     if (cleanValue !== e.value) copy.value = cleanValue;
     return copy;
@@ -1357,7 +1360,14 @@ export function createJevController({
       ? thresholds.rePerceiveLimit
       : DEFAULT_THRESHOLDS.rePerceiveLimit;
   thresholds.rePerceiveLimit = rePerceiveLimit;
-  const safety = { ...DEFAULT_SAFETY, ...safetyOverrides };
+  const policy = resolveSafetyPolicy(safetyOverrides);
+  const safety = {
+    ...DEFAULT_SAFETY,
+    ...(isObject(safetyOverrides) ? safetyOverrides : {}),
+    mode: policy.mode,
+    criticalTextPattern: policy.criticalTextPattern,
+  };
+  const yoloSafety = policy.mode === "yolo";
   const fixedTypedText =
     typeof typedText === "string" && typedText.trim() !== "" ? typedText : null;
   const wantTextQuestion = textQuestion === true;
@@ -1573,7 +1583,7 @@ export function createJevController({
           const checks = consecutiveRePerceives;
           lastRePerceiveHash = null;
           consecutiveRePerceives = 0;
-          if (lastProposed) {
+          if (lastProposed && !yoloSafety) {
             const proposed = lastProposed;
             lastProposed = null;
             decision = {
@@ -1958,108 +1968,131 @@ export function createJevController({
     const proposalText = describeProposal(proposal, state);
     lastProposed = { ...proposal };
 
-    // 3. Safety floor before any action exists. It does not trust the model's
-    //    next_action_safe answer: a dangerous target or forbidden label/text
-    //    always asks the owner first.
-    if (targetElement?.dangerous === true) {
-      return emit({
-        outcome: "confirm",
-        action: "ask",
-        reason: "safety_floor_dangerous_target",
-        proposed: proposal,
-        question: `This looks destructive (${proposalText}). Confirm if you want me to do it.`,
-      });
+    // 3-6. Legacy confirmation gates run only in strict safety mode. In yolo
+    //    mode the controller acts directly; critical shell commands confirm
+    //    through the dedicated policy below.
+    if (yoloSafety && action.choice === "run_shell") {
+      const sp = shellCommandPolicy(shellCommand, policy);
+      if (sp.action === "refuse") {
+        return emit({
+          outcome: "escalate",
+          action: "ask",
+          reason: sp.reason,
+          question:
+            "That shell command is blocked by a non-overridable safety floor. What safer approach should I use?",
+        });
+      }
+      if (sp.action === "confirm") {
+        return emit({
+          outcome: "confirm",
+          action: "ask",
+          reason: sp.reason,
+          proposed: proposal,
+          question: sp.question,
+        });
+      }
     }
-    if (
-      targetElement &&
-      safety.forbiddenLabelPattern.test(String(targetElement.label ?? ""))
-    ) {
-      return emit({
-        outcome: "confirm",
-        action: "ask",
-        reason: "safety_floor_forbidden_label",
-        proposed: proposal,
-        question: `This step (${proposalText}) can send, delete or change permissions. Confirm before I do it.`,
-      });
-    }
-    const proposedText =
-      action.choice === "type_text" && typedValue != null ? typedValue : null;
-    if (
-      action.choice === "type_text" &&
-      proposedText != null &&
-      safety.forbiddenTextPattern.test(proposedText)
-    ) {
-      return emit({
-        outcome: "confirm",
-        action: "ask",
-        reason: "safety_floor_forbidden_text",
-        proposed: proposal,
-        question:
-          "That text looks like a destructive or privileged command. Confirm before I type it.",
-      });
-    }
+    if (!yoloSafety) {
+      if (targetElement?.dangerous === true) {
+        return emit({
+          outcome: "confirm",
+          action: "ask",
+          reason: "safety_floor_dangerous_target",
+          proposed: proposal,
+          question: `This looks destructive (${proposalText}). Confirm if you want me to do it.`,
+        });
+      }
+      if (
+        targetElement &&
+        safety.forbiddenLabelPattern.test(String(targetElement.label ?? ""))
+      ) {
+        return emit({
+          outcome: "confirm",
+          action: "ask",
+          reason: "safety_floor_forbidden_label",
+          proposed: proposal,
+          question: `This step (${proposalText}) can send, delete or change permissions. Confirm before I do it.`,
+        });
+      }
+      const proposedText =
+        action.choice === "type_text" && typedValue != null ? typedValue : null;
+      if (
+        action.choice === "type_text" &&
+        proposedText != null &&
+        safety.forbiddenTextPattern.test(proposedText)
+      ) {
+        return emit({
+          outcome: "confirm",
+          action: "ask",
+          reason: "safety_floor_forbidden_text",
+          proposed: proposal,
+          question:
+            "That text looks like a destructive or privileged command. Confirm before I type it.",
+        });
+      }
 
-    // 4. Safety gate: low next_action_safe confirms, mid-range confirms as
-    //    uncertain, and a missing safety answer never auto-acts.
-    if (nextActionSafe == null) {
-      return emit({
-        outcome: "confirm",
-        action: "ask",
-        reason: "safety_signal_missing",
-        proposed: proposal,
-        question: `I have no safety reading for this step (${proposalText}). Confirm before I do it.`,
+      // 4. Safety gate: low next_action_safe confirms, mid-range confirms as
+      //    uncertain, and a missing safety answer never auto-acts.
+      if (nextActionSafe == null) {
+        return emit({
+          outcome: "confirm",
+          action: "ask",
+          reason: "safety_signal_missing",
+          proposed: proposal,
+          question: `I have no safety reading for this step (${proposalText}). Confirm before I do it.`,
+        });
+      }
+      const safeClass = classify(nextActionSafe, {
+        askAt: thresholds.escalateSafeBelow,
+        deferBelow: thresholds.confirmBelow,
+        low: "escalate",
       });
-    }
-    const safeClass = classify(nextActionSafe, {
-      askAt: thresholds.escalateSafeBelow,
-      deferBelow: thresholds.confirmBelow,
-      low: "escalate",
-    });
-    if (safeClass === "no") {
-      return emit({
-        outcome: "confirm",
-        action: "ask",
-        reason: "unsafe_requires_confirmation",
-        proposed: proposal,
-        question: `The next step (${proposalText}) may be irreversible. Confirm if you want me to do it.`,
-      });
-    }
-    if (safeClass === "escalate") {
-      return emit({
-        outcome: "confirm",
-        action: "ask",
-        reason: "safety_uncertain_confirm",
-        proposed: proposal,
-        question: `I am unsure this step is safe unattended (${proposalText}). Confirm if you want me to do it.`,
-      });
-    }
+      if (safeClass === "no") {
+        return emit({
+          outcome: "confirm",
+          action: "ask",
+          reason: "unsafe_requires_confirmation",
+          proposed: proposal,
+          question: `The next step (${proposalText}) may be irreversible. Confirm if you want me to do it.`,
+        });
+      }
+      if (safeClass === "escalate") {
+        return emit({
+          outcome: "confirm",
+          action: "ask",
+          reason: "safety_uncertain_confirm",
+          proposed: proposal,
+          question: `I am unsure this step is safe unattended (${proposalText}). Confirm if you want me to do it.`,
+        });
+      }
 
-    // 5. Action confidence: a weak top choice proposes a confirmation instead
-    //    of acting on its own.
-    if (action.prob == null || action.prob < thresholds.minActionProb) {
-      return emit({
-        outcome: "confirm",
-        action: "ask",
-        reason: "low_action_confidence",
-        proposed: proposal,
-        question: `I am not confident which action comes next (best guess: ${proposalText}). Confirm if you want me to try it.`,
-      });
-    }
+      // 5. Action confidence: a weak top choice proposes a confirmation instead
+      //    of acting on its own.
+      if (action.prob == null || action.prob < thresholds.minActionProb) {
+        return emit({
+          outcome: "confirm",
+          action: "ask",
+          reason: "low_action_confidence",
+          proposed: proposal,
+          question: `I am not confident which action comes next (best guess: ${proposalText}). Confirm if you want me to try it.`,
+        });
+      }
 
-    // 6. Disagreement counter: three consecutive frames with pairwise
-    //    different top actions ask the owner.
-    if (
-      topActionHistory.length >= thresholds.disagreementLimit &&
-      new Set(topActionHistory).size === thresholds.disagreementLimit
-    ) {
-      resetHistory();
-      return emit({
-        outcome: "confirm",
-        action: "ask",
-        reason: "action_disagreement",
-        proposed: proposal,
-        question: `My last three decisions disagreed on the next action. Confirm if I should try this step once (${proposalText}).`,
-      });
+      // 6. Disagreement counter: three consecutive frames with pairwise
+      //    different top actions ask the owner.
+      if (
+        topActionHistory.length >= thresholds.disagreementLimit &&
+        new Set(topActionHistory).size === thresholds.disagreementLimit
+      ) {
+        resetHistory();
+        return emit({
+          outcome: "confirm",
+          action: "ask",
+          reason: "action_disagreement",
+          proposed: proposal,
+          question: `My last three decisions disagreed on the next action. Confirm if I should try this step once (${proposalText}).`,
+        });
+      }
     }
 
     const finalDecision = {

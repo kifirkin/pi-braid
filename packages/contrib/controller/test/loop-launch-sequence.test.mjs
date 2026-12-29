@@ -19,7 +19,7 @@ function makeHarness(t, { decisions, channel = true }) {
   const root = tempDir(t, "loop-launch-seq-");
   const chDir = join(root, "confirm");
   const runsDir = join(root, "runs");
-  const safety = compileSafety(defaultConfig().safety);
+  const safety = compileSafety({ ...defaultConfig().safety, mode: "strict" });
   const senderCalls = [];
   const sleeps = [];
   const sender = async (intent) => {

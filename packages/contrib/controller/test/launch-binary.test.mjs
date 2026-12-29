@@ -293,7 +293,7 @@ test("hard floor refuses shells and privileged tools and run_shell patterns", ()
 });
 
 test("hard floor and confirmation hold in both executor and live sender", async () => {
-  const safety = safetyCompiled();
+  const safety = compileSafety({ ...defaultConfig().safety, mode: "strict" });
   let fakeSpawns = 0;
   const fsImpl = makeFakeFs({
     files: { "/usr/bin/rm": {}, "/usr/bin/true-tool": {} },

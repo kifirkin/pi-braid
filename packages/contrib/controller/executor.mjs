@@ -17,6 +17,11 @@ import {
   boundedObservedSnippet,
   typedTextMatchLevel,
 } from "./thin-text-verify.mjs";
+import {
+  launchBinaryPolicy,
+  resolveSafetyPolicy,
+  shellCommandPolicy,
+} from "./safety-policy.mjs";
 
 export const INTENT_KINDS = [
   "click_element",
@@ -57,7 +62,7 @@ export const REFUSAL_CODES = [
 
 // Actions that ask nothing of the desktop; verification is trivially true and
 // no next frame is needed.
-export const NO_EFFECT_KINDS = new Set(["read_screen", "ask", "stop"]);
+export const NO_EFFECT_KINDS = new Set(["read_screen", "ask", "stop", "wait"]);
 
 export const DEFAULT_SAFETY_WORDS = [
   "send",
@@ -94,38 +99,8 @@ function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function escapeRegex(word) {
-  return String(word).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function compileLabelPattern(words) {
-  const list = Array.isArray(words) ? words : DEFAULT_SAFETY_WORDS;
-  const alt = list.map(escapeRegex).join("|");
-  return alt
-    ? new RegExp(`(?<![\\p{L}\\p{N}_])(?:${alt})(?![\\p{L}\\p{N}_])`, "iu")
-    : /(?!)/u;
-}
-
-function compileTextPattern(patterns) {
-  const list = Array.isArray(patterns)
-    ? patterns
-    : DEFAULT_SAFETY_TEXT_PATTERNS;
-  return list.length
-    ? new RegExp(list.map((p) => `(?:${p})`).join("|"), "iu")
-    : /(?!)/u;
-}
-
 function resolveSafety(safety) {
-  const source = isObject(safety) ? safety : {};
-  const label =
-    source.forbiddenLabelPattern instanceof RegExp
-      ? source.forbiddenLabelPattern
-      : compileLabelPattern(source.forbiddenLabelWords);
-  const text =
-    source.forbiddenTextPattern instanceof RegExp
-      ? source.forbiddenTextPattern
-      : compileTextPattern(source.forbiddenTextPatterns);
-  return { forbiddenLabelPattern: label, forbiddenTextPattern: text };
+  return resolveSafetyPolicy(safety);
 }
 
 /** Stable fingerprint of a frame state, identical to controller.stateHash.
@@ -160,26 +135,25 @@ function fastHash(text) {
   );
 }
 
-function intentIdFor(goal, frameSeq, action, target, text, afterKey = null) {
-  const seed = JSON.stringify(
-    afterKey
-      ? [
-          goal ?? "",
-          frameSeq ?? null,
-          action ?? null,
-          target ?? null,
-          text ?? null,
-          afterKey,
-        ]
-      : [
-          goal ?? "",
-          frameSeq ?? null,
-          action ?? null,
-          target ?? null,
-          text ?? null,
-        ],
-  );
-  return `act-${fastHash(seed)}`;
+function intentIdFor(
+  goal,
+  frameSeq,
+  action,
+  target,
+  text,
+  afterKey = null,
+  salt = null,
+) {
+  const parts = [
+    goal ?? "",
+    frameSeq ?? null,
+    action ?? null,
+    target ?? null,
+    text ?? null,
+  ];
+  if (afterKey != null || salt != null) parts.push(afterKey ?? null);
+  if (salt != null) parts.push(String(salt));
+  return `act-${fastHash(JSON.stringify(parts))}`;
 }
 
 function finiteOrNull(value) {
@@ -248,7 +222,16 @@ function buildIntent(decision, { frame = null, goal = "", cache = null } = {}) {
   const afterKey = normalizeAfterKey(
     raw.afterKey ?? raw.params?.afterKey ?? null,
   );
-  const id = intentIdFor(goal, frameSeq, action, target, seedText, afterKey);
+  const salt = raw.intentSalt ?? raw.salt ?? null;
+  const id = intentIdFor(
+    goal,
+    frameSeq,
+    action,
+    target,
+    seedText,
+    afterKey,
+    salt,
+  );
   const stateHash =
     frame?.state != null
       ? hashState(frame.state, cache)
@@ -299,6 +282,19 @@ function buildIntent(decision, { frame = null, goal = "", cache = null } = {}) {
       const y = finiteOrNull(raw.y ?? raw.point?.y ?? raw.params?.y);
       if (x === null || y === null) return fail("invalid_action_params");
       params = { x, y };
+      if (typeof raw.label === "string" && raw.label) params.label = raw.label;
+      const rawPid =
+        raw.pid ?? raw.params?.pid ?? frame?.state?.target_pid ?? null;
+      const scopePid = rawPid === null ? null : finiteOrNull(rawPid);
+      if (scopePid !== null && Number.isInteger(scopePid) && scopePid > 1) {
+        params.pid = scopePid;
+        if (
+          raw.focusIfNeeded !== false &&
+          raw.params?.focusIfNeeded !== false
+        ) {
+          params.focusIfNeeded = true;
+        }
+      }
       break;
     }
     case "type_text": {
@@ -324,6 +320,13 @@ function buildIntent(decision, { frame = null, goal = "", cache = null } = {}) {
           return fail("invalid_action_params");
         }
         params.holdMs = hold;
+      }
+      const rawPid =
+        raw.pid ?? raw.params?.pid ?? frame?.state?.target_pid ?? null;
+      const scopePid = rawPid === null ? null : finiteOrNull(rawPid);
+      if (scopePid !== null && Number.isInteger(scopePid) && scopePid > 1) {
+        params.pid = scopePid;
+        params.focusIfNeeded = true;
       }
       break;
     }
@@ -553,6 +556,66 @@ function textCandidates(state, target, record) {
  * Deterministic effect check of an executed action against the next frame's
  * state. Returns { verified, reason }; never throws.
  */
+/** Compare two base64 32x20 luminance grids. Returns true when visible
+ *  content changed meaningfully, false when unchanged, or null when either
+ *  grid is missing or malformed. Immune to JPEG compression noise. */
+export function lumaGridChanged(prevLuma, nextLuma) {
+  if (
+    typeof prevLuma !== "string" ||
+    !prevLuma ||
+    typeof nextLuma !== "string" ||
+    !nextLuma
+  ) {
+    return null;
+  }
+  let a;
+  let b;
+  try {
+    a = Buffer.from(prevLuma, "base64");
+    b = Buffer.from(nextLuma, "base64");
+  } catch {
+    return null;
+  }
+  if (a.length === 0 || a.length !== b.length) return null;
+  let sumDiff = 0;
+  let bigDiffCells = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    const d = Math.abs(a[i] - b[i]);
+    sumDiff += d;
+    if (d >= 20) bigDiffCells += 1;
+  }
+  const meanAbsDiff = sumDiff / a.length;
+  const changedCellFraction = bigDiffCells / a.length;
+  return meanAbsDiff >= 2.5 || changedCellFraction >= 0.015;
+}
+
+/** Semantic projection of state for effect verification: ignores screenshot
+ *  bytes and sub-tolerance bbox jitter while keeping labels, values, checked
+ *  flags, focus and >6pt layout moves (such as scrolling). */
+function semanticStateFingerprint(state) {
+  const s = isObject(state) ? state : {};
+  const focused = isObject(s.focused)
+    ? `${s.focused.role ?? ""}|${s.focused.label ?? ""}|${s.focused.value ?? ""}`
+    : String(s.focused ?? "");
+  const els = (Array.isArray(s.elements) ? s.elements : [])
+    .filter(isObject)
+    .map((el) => {
+      const b = Array.isArray(el.bbox) ? el.bbox : [0, 0, 0, 0];
+      const qb = b
+        .slice(0, 4)
+        .map((n) => Math.round((Number(n) || 0) / 6))
+        .join(",");
+      return `${el.role ?? ""}|${el.label ?? ""}|${el.value ?? ""}|${el.checked ?? ""}|${qb}`;
+    })
+    .sort();
+  return JSON.stringify({
+    app: s.app ?? "",
+    window_title: s.window_title ?? s.windowTitle ?? "",
+    focused,
+    els,
+  });
+}
+
 export function verifyEffect(actionRecord, prevState, nextState, context = {}) {
   if (!isObject(actionRecord)) {
     return { verified: false, reason: "invalid_action" };
@@ -577,19 +640,11 @@ export function verifyEffect(actionRecord, prevState, nextState, context = {}) {
     actionRecord.expectedEffect ?? intent.expectedEffect ?? null;
   const prev = isObject(prevState) ? prevState : {};
   const next = isObject(nextState) ? nextState : {};
-  const stripScreenshot = (state) => {
-    if (!("screenshot" in state) && !("screenshotSha" in state)) return state;
-    const copy = { ...state };
-    delete copy.screenshot;
-    delete copy.screenshotSha;
-    return copy;
-  };
   let stateChangedCache;
   const stateChanged = () => {
     if (stateChangedCache === undefined) {
       stateChangedCache =
-        JSON.stringify(stripScreenshot(prev)) !==
-        JSON.stringify(stripScreenshot(next));
+        semanticStateFingerprint(prev) !== semanticStateFingerprint(next);
     }
     return stateChangedCache;
   };
@@ -603,8 +658,16 @@ export function verifyEffect(actionRecord, prevState, nextState, context = {}) {
     next.screenshot?.sha256 ??
     next.screenshotSha ??
     null;
+  const lumaVerdict = lumaGridChanged(
+    context?.prevLuma ?? prev.screenshot?.luma ?? null,
+    context?.nextLuma ?? next.screenshot?.luma ?? null,
+  );
+  // When luma grids are available they are authoritative: JPEG byte hashes
+  // differ on every capture even when pixels are unchanged.
   const visualChanged =
-    prevShot != null && nextShot != null && prevShot !== nextShot;
+    lumaVerdict !== null
+      ? lumaVerdict
+      : prevShot != null && nextShot != null && prevShot !== nextShot;
   const visualAccepted = expectedEffect === "visual" && visualChanged;
   const allowNoChange =
     expectedEffect === "no-change" ||
@@ -648,7 +711,10 @@ export function verifyEffect(actionRecord, prevState, nextState, context = {}) {
         const prefix = text.slice(0, prefixLen);
         for (const candidate of candidates) {
           if (candidate.includes(prefix)) {
-            return { verified: true, reason: "text_prefix_present" };
+            // Half-typed text is not verified text. Surface the partial
+            // match as a failure so the planner retries the full string
+            // instead of believing typing finished.
+            return { verified: false, reason: "text_incomplete" };
           }
         }
       }
@@ -1041,27 +1107,72 @@ export function createExecutor({
         safetyViolation: built.error === "unknown_action",
       });
     }
+    if (intent.kind === "launch_binary" && patterns.mode === "yolo") {
+      const lp = launchBinaryPolicy(
+        {
+          binary: intent.params.binary,
+          args: intent.params.args,
+          cwd: intent.params.cwd,
+        },
+        patterns,
+      );
+      if (lp.shellCommand) {
+        intent.kind = "run_shell";
+        intent.action = "run_shell";
+        intent.params = { command: lp.shellCommand };
+      } else if (!lp.ok && !lp.confirmable) {
+        return refusal(intent, lp.reason, at);
+      }
+    }
     if (intent.kind === "run_shell" && !runShellConfig.enabled) {
       return refusal(intent, "shell_disabled", at);
     }
 
+    const yolo = patterns.mode === "yolo";
+    const launchPolicy =
+      intent.kind === "launch_binary"
+        ? launchBinaryPolicy(
+            {
+              binary: intent.params.binary,
+              args: intent.params.args,
+              cwd: intent.params.cwd,
+            },
+            patterns,
+          )
+        : null;
     const launchSafety =
       intent.kind === "launch_binary"
-        ? checkLaunchBinarySafety({
-            binary: intent.params.binary,
-            args: intent.params.args,
-            safety: patterns,
-          })
+        ? yolo
+          ? { ok: true }
+          : checkLaunchBinarySafety({
+              binary: intent.params.binary,
+              args: intent.params.args,
+              safety: patterns,
+            })
         : null;
+    if (intent.kind === "run_shell" && yolo) {
+      const shp = shellCommandPolicy(intent.params.command, patterns);
+      if (shp.action === "refuse") {
+        return refusal(intent, shp.reason, at, { safetyViolation: true });
+      }
+    }
 
-    // 1. Outcome gate. Only an act outcome reaches the sender; a confirm
-    //    outcome needs one-shot confirmation, and the confirmation bypasses
-    //    only this gate. A run_shell intent never runs silently: even an act
-    //    outcome requires confirmation.
+    // 1. Outcome gate. In strict mode run_shell and launch_binary always
+    //    confirm. In yolo mode only critical commands/binaries confirm; all
+    //    other proposals run unattended once policy says allow.
+    const runShellConfirm =
+      intent.kind === "run_shell" &&
+      (yolo
+        ? shellCommandPolicy(intent.params.command, patterns).action ===
+          "confirm"
+        : intent.outcome === "act" || intent.outcome === "confirm");
+    const launchConfirm =
+      intent.kind === "launch_binary" &&
+      (yolo
+        ? Boolean(launchPolicy && launchPolicy.confirmable)
+        : intent.outcome === "act" || intent.outcome === "confirm");
     const needsConfirmation =
-      intent.outcome === "confirm" ||
-      ((intent.kind === "run_shell" || intent.kind === "launch_binary") &&
-        intent.outcome === "act");
+      intent.outcome === "confirm" || runShellConfirm || launchConfirm;
     let confirmedPass = confirmed === true;
     if (needsConfirmation) {
       const keys = [intent.id];
@@ -1188,7 +1299,10 @@ export function createExecutor({
     }
 
     // 5. Dangerous target and forbidden label, before any event exists.
+    //    In yolo mode desktop input (labels, typed text, chords, window/app
+    //    names) is not gated by label word lists.
     if (
+      !yolo &&
       element &&
       element.dangerous === true &&
       (intent.kind === "click_element" || intent.kind === "type_text")
@@ -1197,7 +1311,7 @@ export function createExecutor({
         safetyViolation: true,
       });
     }
-    if (intent.kind === "click_element") {
+    if (!yolo && intent.kind === "click_element") {
       const labelConfirmed =
         intent.outcome === "confirm" && confirmedPass === true;
       for (const candidate of [element?.label, intent.params.label]) {
@@ -1212,7 +1326,7 @@ export function createExecutor({
         }
       }
     }
-    if (intent.kind === "type_text") {
+    if (!yolo && intent.kind === "type_text") {
       if (
         patterns.forbiddenTextPattern.test(String(intent.params.text ?? ""))
       ) {
@@ -1222,6 +1336,7 @@ export function createExecutor({
       }
     }
     if (
+      !yolo &&
       intent.kind === "key" &&
       (patterns.forbiddenLabelPattern.test(intent.params.chord) ||
         patterns.forbiddenTextPattern.test(intent.params.chord))
@@ -1231,6 +1346,7 @@ export function createExecutor({
       });
     }
     if (
+      !yolo &&
       intent.kind === "open_app" &&
       (patterns.forbiddenLabelPattern.test(intent.params.name) ||
         patterns.forbiddenTextPattern.test(intent.params.name))
@@ -1239,7 +1355,7 @@ export function createExecutor({
         safetyViolation: true,
       });
     }
-    if (intent.kind === "run_shell") {
+    if (!yolo && intent.kind === "run_shell") {
       const command = String(intent.params.command ?? "");
       if (
         patterns.forbiddenTextPattern.test(command) ||
@@ -1254,6 +1370,14 @@ export function createExecutor({
       return refusal(intent, launchSafety.reason, at, {
         safetyViolation: launchSafety.safetyViolation === true,
       });
+    }
+    if (intent.kind === "launch_binary" && yolo && launchPolicy) {
+      if (!launchPolicy.ok && !launchPolicy.confirmable) {
+        return refusal(intent, launchPolicy.reason, at);
+      }
+      if (launchPolicy.confirmable && !confirmedPass) {
+        return refusal(intent, launchPolicy.reason, at);
+      }
     }
     if (
       intent.kind === "click_element" &&
@@ -1492,8 +1616,13 @@ export function createExecutor({
     const needsThinOcr =
       typeof verifyThinText === "function" &&
       recordKind === "type_text" &&
-      base.verified === true &&
-      (base.reason === "after_key_effect" || base.reason === "visual_change");
+      String(
+        record?.params?.text ??
+          record?.text ??
+          record?.intent?.params?.text ??
+          "",
+      ).length > 0 &&
+      !(base.verified === true && base.reason === "text_present");
     const writeVerifyAudit = (result) => {
       if (hasAudit) {
         audit.append({
@@ -1520,6 +1649,7 @@ export function createExecutor({
       params.pid ??
       params.axTarget?.pid ??
       intent.params?.pid ??
+      nextState?.target_pid ??
       nextState?.pid ??
       nextState?.windowPid ??
       null;

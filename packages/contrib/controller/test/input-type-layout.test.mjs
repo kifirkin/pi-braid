@@ -39,9 +39,11 @@ test("input.swift two-tier typing uses Carbon layout map and postEvent wrapper",
   assert.ok(start > 0 && end > start);
   const body = source.slice(start, end);
   assert.match(body, /let map = layoutKeyMapping\(\)/);
-  assert.match(body, /stride\(from: 0, to: units\.count, by: 20\)/);
+  assert.match(body, /pendingUnits\.append\(contentsOf: Array\(str\.utf16\)\)/);
+  assert.match(body, /min\(start \+ 16, pendingUnits\.count\)/);
+  assert.match(body, /flushPending\(\)/);
   assert.match(body, /postOneTypedKey\(0, needsShift: false, units: chunk\)/);
-  assert.match(body, /usleep\(400_000\)/);
+  assert.match(body, /usleep\(120_000\)/);
   assert.doesNotMatch(body, /virtualKey:\s*0xFFFF/);
 });
 

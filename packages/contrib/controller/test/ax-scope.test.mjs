@@ -303,7 +303,7 @@ test("buildState filters OCR lines outside a non-frontmost target window", () =>
   assert.equal(scoped.target_pid, 111);
   for (const element of scoped.elements) {
     assert.equal("axPath" in element, false);
-    assert.equal("pressable" in element, false);
+    assert.equal("pressable" in element, element.label === "AX Button");
   }
   assert.deepEqual(refs.e1, {
     pid: 111,
@@ -521,7 +521,7 @@ test("executor plan and execute attach axTarget from elementRefs without leaking
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0].params.axTarget, { pid: 111, axPath: "1.0.4" });
   assert.equal("axPath" in frame.state.elements[0], false);
-  assert.equal("pressable" in frame.state.elements[0], false);
+  assert.equal("pressable" in frame.state.elements[0], true);
 
   const requests = [];
   const controller = createJevController({
@@ -918,7 +918,7 @@ test("safety gates refuse with elementRefs present before any sender call", () =
         sent.push(intent);
         return { ok: true };
       },
-      safety: compileSafety(defaultConfig().safety),
+      safety: compileSafety({ ...defaultConfig().safety, mode: "strict" }),
     });
     const record = executor.execute({
       decision: item.decision,
