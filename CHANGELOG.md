@@ -53,6 +53,12 @@ record; the tag scheme above applies unchanged.
 
 ---
 
+## Providers 1.2.2: honor PI_CODING_AGENT_DIR for provider settings and Venice catalog (2026-12-29)
+
+Provider settings (`braid.providers.routes` and the rest of `braid.providers`) and the optional `venice-models.json` override now resolve from `piAgentDir()` (honoring `PI_CODING_AGENT_DIR`, otherwise `~/.pi/agent`) instead of hardcoded `HOME/.pi/agent` paths, matching `packages`, the `pi-commandcode-provider` coexistence check, key-ring state files and pi itself. With `PI_CODING_AGENT_DIR` unset nothing changes; with a custom `PI_CODING_AGENT_DIR` profile every provider input now comes from that directory.
+
+---
+
 ## Providers 1.2.1: built-in Command Code and Venice catalogs, out-of-the-box providers with key-ring auth (2026-12-29)
 
 1.2.0 never reached npm: the release gate's date-token check matched two date-suffixed Venice model ids inside the generated snapshot source. Snapshot generation now escapes hyphens inside date-shaped id segments as unicode escapes (decoded back to plain hyphens at load time, so model ids are unchanged), and 1.2.1 publishes that fix.

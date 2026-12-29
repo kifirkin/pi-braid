@@ -16,6 +16,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
+import { piAgentDir } from "./state-paths";
 import { VENICE_MODELS_SNAPSHOT } from "./venice-models-snapshot";
 
 // The SDK's ProviderModelConfig is a discriminated union (chat | image |
@@ -31,10 +32,13 @@ export interface VeniceCatalog {
 }
 
 export function defaultVeniceCatalogPath(): string {
-  return (
-    process.env.VENICE_CATALOG_FILE ??
-    join(homedir(), ".pi", "agent", "venice-models.json")
-  );
+  if (process.env.VENICE_CATALOG_FILE !== undefined) {
+    return process.env.VENICE_CATALOG_FILE;
+  }
+  const dir = piAgentDir();
+  return dir
+    ? join(dir, "venice-models.json")
+    : join(homedir(), ".pi", "agent", "venice-models.json");
 }
 
 export function loadVeniceCatalog(filePath?: string): VeniceCatalog | null {

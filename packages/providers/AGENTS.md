@@ -152,7 +152,8 @@ relative path: a base that cannot be resolved absolutely comes back as `null`,
 each writer refuses to write without it, and the presend guard skips its flush
 with one warn instead of writing beside the cwd.
 
-`~/.pi/agent/settings.json` (owner-owned, read-only here) is read fresh on
+`settings.json` in `piAgentDir()` (honoring `PI_CODING_AGENT_DIR`, otherwise
+`~/.pi/agent`; owner-owned, read-only here) is read fresh on
 every consultation through ONE reader - `readProvidersSettingsFromSettings`
 (ring-lifecycle.ts): one file walk, each block validated by its own resolver
 (`routes` by `resolveRoutesConfig`). Absent/invalid blocks resolve to `null` /

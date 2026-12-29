@@ -299,17 +299,65 @@ const KEY_VARS = [
 let caseSeq = 0;
 function runScenario(spec) {
   const dir = join(scratchRoot, `case-${++caseSeq}`);
-  const agentDir = join(dir, ".pi", "agent");
+  const homeDir = spec.separateAgentDir ? join(dir, "home") : dir;
+  const agentDir = spec.separateAgentDir
+    ? join(dir, "custom-agent-dir")
+    : join(homeDir, ".pi", "agent");
   mkdirSync(agentDir, { recursive: true });
+  if (spec.separateAgentDir) {
+    const decoyAgentDir = join(homeDir, ".pi", "agent");
+    mkdirSync(decoyAgentDir, { recursive: true });
+    writeFileSync(
+      join(decoyAgentDir, "settings.json"),
+      JSON.stringify({
+        braid: {
+          providers: {
+            routes: [
+              {
+                provider: "commandcode",
+                keys: "DECOY_KEYS",
+                baseUrl: "https://decoy.invalid",
+              },
+            ],
+          },
+        },
+      }),
+    );
+    writeFileSync(
+      join(decoyAgentDir, "venice-models.json"),
+      JSON.stringify({
+        baseUrl: "https://decoy-home.example.com/v1",
+        models: [
+          {
+            id: "decoy-home-model",
+            name: "Decoy",
+            input: ["text"],
+            contextWindow: 4096,
+            maxTokens: 512,
+            cost: {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+            },
+          },
+        ],
+      }),
+    );
+  }
   const specPath = join(dir, "spec.json");
   writeFileSync(specPath, JSON.stringify(spec));
-  const env = { ...process.env, HOME: dir, PI_CODING_AGENT_DIR: agentDir };
+  const env = {
+    ...process.env,
+    HOME: homeDir,
+    PI_CODING_AGENT_DIR: agentDir,
+  };
   for (const key of Object.keys(env)) {
     if (/^(COMMAND_CODE|COMMANDCODE|AGENT_ZERO|VENICE)/.test(key))
       delete env[key];
   }
   for (const key of KEY_VARS) delete env[key];
-  env.HOME = dir;
+  env.HOME = homeDir;
   env.PI_CODING_AGENT_DIR = agentDir;
 
   const res = spawnSync(process.execPath, [DRIVER_PATH, specPath], {
@@ -707,5 +755,56 @@ test("pure helpers: per-wire base URLs, package-name boundaries and base URL pre
   );
   assert.ok(
     veniceSnapshot.some((m) => m.id === "openai-gpt-4o-mini-2024-07-18"),
+  );
+});
+
+test("custom PI_CODING_AGENT_DIR (different from HOME/.pi/agent) owns routes and venice-models.json", () => {
+  const s = runScenario({
+    separateAgentDir: true,
+    settings: {
+      braid: {
+        providers: {
+          routes: [
+            {
+              provider: "agent-zero",
+              keys: "AGENT_ZERO_API_KEY",
+              baseUrl: "https://pi-agent-dir.example.com/v1",
+            },
+          ],
+        },
+      },
+    },
+    veniceFile: {
+      baseUrl: "https://pi-agent-dir-gw.example.com/v1",
+      models: [
+        {
+          id: "agent-dir-model",
+          name: "Agent Dir Model",
+          reasoning: false,
+          input: ["text"],
+          contextWindow: 64000,
+          maxTokens: 4096,
+          cost: { input: 0.1, output: 0.2, cacheRead: 0, cacheWrite: 0 },
+        },
+      ],
+    },
+    env: { AGENT_ZERO_API_KEY: "test-a0-custom-agent-dir" },
+  });
+
+  assert.ok(
+    s.providers["agent-zero"],
+    "agent-zero route from PI_CODING_AGENT_DIR registers",
+  );
+  assert.equal(
+    s.providers["agent-zero"].baseUrl,
+    "https://pi-agent-dir.example.com/v1",
+    "route baseUrl comes from PI_CODING_AGENT_DIR/settings.json, not HOME decoy",
+  );
+  assert.equal(s.providers["agent-zero"].modelCount, 1);
+  assert.equal(s.providers["agent-zero"].sampleModel.id, "agent-dir-model");
+  assert.equal(
+    s.providers.commandcode,
+    undefined,
+    "decoy HOME/.pi/agent/settings.json route is ignored",
   );
 });

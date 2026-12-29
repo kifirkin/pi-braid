@@ -8,6 +8,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createThrottledLogger } from "./log";
+import { piAgentDir } from "./state-paths";
 import {
   resolveFallbackConfig,
   resolveLastResortMap,
@@ -151,8 +152,9 @@ export function resolveModelFallback(raw: unknown): {
 }
 
 /**
- * Read the whole braid.providers object from ~/.pi/agent/settings.json, fresh
- * on every call (mirrors braid-settings.ts read-fresh; the file is owner-owned
+ * Read the whole braid.providers object from pi's agent directory settings
+ * (`piAgentDir()`, honoring `PI_CODING_AGENT_DIR`), fresh on every call
+ * (mirrors braid-settings.ts read-fresh; the file is owner-owned
  * — this only READS it). Never throws; absent/invalid → null / empty.
  *
  * Transition semantics (routes vs the legacy fallback/lastResort keys):
@@ -170,8 +172,9 @@ export function resolveModelFallback(raw: unknown): {
  */
 export function readProvidersSettingsFromSettings(): ProvidersSettings {
   try {
-    const home = process.env.HOME || process.env.USERPROFILE || ".";
-    const file = join(home, ".pi", "agent", "settings.json");
+    const dir = piAgentDir();
+    if (!dir) return emptyProvidersSettings();
+    const file = join(dir, "settings.json");
     if (!existsSync(file)) return emptyProvidersSettings();
     const parsed = JSON.parse(readFileSync(file, "utf-8")) as {
       defaultModel?: unknown;
