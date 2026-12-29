@@ -297,3 +297,58 @@ test("constructor rejects unknown mode and reset clears all state", () => {
   assert.equal(r.getState().currentGoal, null);
   assert.equal(r.getState().executionFailureStreak, 0);
 });
+
+test("transport_error assist is never blocked by rich-AX streak budget", () => {
+  const rich = {
+    elements: ["a", "b", "c", "d"].map((x, i) => ({
+      id: `e${i}`,
+      role: "button",
+      label: x,
+    })),
+  };
+  const r = createPlannerAssistRouter({
+    mode: "adaptive",
+    maxAssistStreakOnRichAx: 2,
+  });
+  for (let i = 0; i < 2; i++) {
+    const res = r.afterJev({
+      goal: "g",
+      state: rich,
+      jevDecision: {
+        outcome: "act",
+        action: "click_element",
+        target: "e1",
+        reason: "low_action_confidence",
+      },
+      recentActions: [],
+    });
+    assert.equal(res.mode, "generative");
+    r.noteDecisionSource("generative");
+  }
+  assert.equal(
+    r.afterJev({
+      goal: "g",
+      state: rich,
+      jevDecision: {
+        outcome: "act",
+        action: "click_element",
+        reason: "model_choice",
+      },
+    }).mode,
+    "jev",
+    "budget still caps ordinary rich-AX assist",
+  );
+  assert.equal(
+    r.afterJev({
+      goal: "g",
+      state: rich,
+      jevDecision: {
+        outcome: "escalate",
+        action: "ask",
+        reason: "transport_error",
+      },
+    }).mode,
+    "generative",
+    "transport_error must still route to sighted VLM when JEV transport failed",
+  );
+});

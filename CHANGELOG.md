@@ -53,6 +53,24 @@ record; the tag scheme above applies unchanged.
 
 ---
 
+## Core 0.56.4: compaction cooldown, quiet summarizer thinking switch, connect timeout and offload retention (2026-12-29)
+
+Four targeted reliability fixes from the high-load self-review. Native `threshold` compactions below 85% context usage now defer for a 5-minute cooldown after the last landed compaction (`BRAID_AUTO_COMPACT_MIN_INTERVAL_MS` overrides, 0 disables) when no retry cycle is active, closing the 36-69s re-compaction loop where pi-core's update prompt kept appending to a growing prior summary. Overflow recovery, manual `/compact` and critical usage above 85% are never deferred, and the skip is tagged `cancelSource: "extension"` so the no-progress fail-safe ignores it.
+
+Summarizer thinking-off now switches `agent.state.thinkingLevel` in memory without appending `thinking_level_change` entries to the session branch (two fewer transcript nodes per native compaction, and no transcript left at `off` if the process dies mid-summarization). The polyfill extension re-applies pi-core's global `EnvHttpProxyAgent` with `connect.timeout` set to 25s instead of undici's 10s default on `session_start` (`httpConnectTimeoutMs` setting or `BRAID_HTTP_CONNECT_TIMEOUT_MS` override, 0 disables), leaving `globalThis.fetch` and proxy handling untouched. Context-manager gains a rate-limited offload retention sweep (14-day default TTL via `BRAID_OFFLOAD_TTL_DAYS`, 0 disables, at most once per 6 hours via a stamp file): it removes only unreferenced `.txt` regular files in immediate session directories, never follows symlinks, and protects files referenced by the live branch or session logs from the last 7 days.
+
+---
+
+## Contrib 0.16.3: adaptive controller verification, gateway schema limits and bounded pause recovery (2026-12-29)
+
+Fixes the root causes behind adaptive-loop stalls on Calculator and DOSBox-X Dune II. Thin-text verification timed out at 2s although warm window OCR takes about 2.1s; defaults are now 6s (`createThinTextVerifier` and `thinTextVerifyTimeoutMs`), so DOS prompts match as `ocr_text_match` instead of `ocr_inconclusive`. `type_text` scopes `pid` and `focusIfNeeded` to the target element or window so typing lands in the intended app rather than the frontmost window, and live `click_element` requests allow coordinate fallback: `input.swift` falls back to the bbox center when AX element resolution fails (`ax_stale_element`), and `click_point` never refuses on a stale `axPath`.
+
+Planner state and string-helper previously dropped the typed payload from `recent_actions` (VLM received empty objects and retyped commands blindly) and string-helper could not read DOS prompt text (it skipped `cd DUNE2` and typed `dune2` at `C:\>`). Loop attempt records now carry `action`, `text`, `chord`, `afterKey` and `command` into `compactRecentActions`; string-helper receives window OCR prompt text and folder-before-program ordering guidance; `type_text` `text_present` no longer matches window-title labels (which made typing `DUNE2` verify against the DOSBox window title and retype into the running game menu).
+
+JEV question `instructions` are capped at 420 characters (gateway rejects lengths above 428 with HTTP 400; the recent-actions and host-tools notes previously pushed `instructions` to ~845 chars and caused `transport_error` on follow-up steps), and HTTP error bodies are surfaced in error detail. `transport_error` assist is exempt from the rich-AX VLM streak budget cap. Standalone live `cli.mjs run` bounds `user_takeover` pause waits (`maxPauseMs` 8s, up to 3 auto-resumes) so a non-interactive run never waits forever for `resume()`, while interactive `loop.run` keeps unbounded pause semantics by default.
+
+---
+
 ## Core 0.56.3: parallel CI gates, faster suite imports and a fast developer loop (2026-12-29)
 
 `ci:check` now runs its static gates through `scripts/run-ci-gates.mjs` in a bounded parallel pool, builds core and telegram in parallel, and builds once: `PI_BUILD_DONE=1` lets the core runner skip the redundant rebuild when the chain already ran `build:clean`, while a bench still builds its own manifest. The duplicate close-gate invocation left the chain (both files still run inside the core suite and as `npm run test:close-gate`), providers and telegram suites run in parallel, and `check:ci-chain` reads the coordinator plan so every declared `check:*` script stays reached. `npm run test:fast` adds the developer inner loop: incremental core build, parallel workspace typechecks, static import graph from changed files and the fixed config sanity set.

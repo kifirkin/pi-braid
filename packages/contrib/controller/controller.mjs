@@ -206,7 +206,7 @@ const SCROLL_DESCRIPTIONS = {
 const ACTION_QUESTION = {
   type: "choice",
   instructions:
-    "The goal_text is the owner's request. screen_state is a text summary of the current screen: the active app and window, the focused element, and candidate elements with ids, roles and labels. Which single next action moves the goal forward?",
+    "goal_text is the owner's request. screen_state has the active app, window, focused element and candidate elements (id, role, label). Which single next action moves the goal forward?",
   criteria: {
     click_element:
       "Click one candidate button, icon, link or menu item by element id. Pick a real element id in target, never none, when choosing click_element. Do NOT use click_element to type a multi-digit number, arithmetic expression or string one character at a time; choose type_text for that.",
@@ -1017,6 +1017,23 @@ const HOLD_MS_QUESTION = {
 const RUN_SHELL_CRITERION =
   "Run a shell command in /bin/sh to launch a CLI tool, emulator or script that has no .app bundle, to find files or games to run, or to run a shell command the owner asked for. Always asks owner confirmation first with the exact command shown.";
 
+/**
+ * JEV gateway schema caps question `instructions` at 428 characters (measured
+ * on llm.agent-zero.ai/v1/decisions: 428 chars -> HTTP 200, 429 -> HTTP 400
+ * "Invalid request parameters"). Stay under it with margin.
+ */
+export const MAX_QUESTION_INSTRUCTIONS_CHARS = 420;
+
+function fitInstructions(text, limit = MAX_QUESTION_INSTRUCTIONS_CHARS) {
+  const s = String(text ?? "");
+  if (s.length <= limit) return s;
+  const cut = s.slice(0, Math.max(1, limit));
+  const lastSpace = cut.lastIndexOf(" ");
+  const trimmed =
+    lastSpace > Math.floor(limit * 0.7) ? cut.slice(0, lastSpace) : cut;
+  return trimmed.trimEnd();
+}
+
 export function buildQuestions(
   gatewayState,
   { textQuestion = false, runShellEnabled = false, holdQuestion = false } = {},
@@ -1056,12 +1073,12 @@ export function buildQuestions(
   const actionWithRecent = gatewayState?.screen_state?.recent_actions?.length
     ? {
         ...actionQuestion,
-        instructions: `${actionQuestion.instructions} screen_state.app and screen_state.window_title are the frontmost app and window right now. screen_state.focused is the keyboard-focused element and can be null on button-driven apps. screen_state.recent_actions lists actions you just attempted in order: do not repeat an action that already ran without visible change; pick the next distinct step toward goal_text.`,
+        instructions: `${actionQuestion.instructions} recent_actions lists recent attempts: do not repeat an action with no visible change; pick the next distinct step.`,
       }
     : actionQuestion;
   const hostToolsNote =
     hostTools.length > 0
-      ? ` screen_state.host_tools lists matching host tools found on this Mac: ${hostTools
+      ? ` host_tools: ${hostTools
           .slice(0, 4)
           .map((entry) =>
             entry?.kind === "cli"
@@ -1071,18 +1088,18 @@ export function buildQuestions(
                 : null,
           )
           .filter(Boolean)
-          .join(
-            ", ",
-          )}. Use run_shell with the exact cli path to launch a cli tool (not open_app).`
+          .join(", ")}. Use run_shell for cli paths.`
       : "";
+  const actionAssetSuffix = imageAsset
+    ? ` The attached screen image is available as asset "${imageAsset}".`
+    : "";
+  const actionCore = fitInstructions(
+    `${actionWithRecent.instructions}${hostToolsNote}`,
+    MAX_QUESTION_INSTRUCTIONS_CHARS - actionAssetSuffix.length,
+  );
   const questions = {
     action: withAssetNote(
-      hostToolsNote
-        ? {
-            ...actionWithRecent,
-            instructions: `${actionWithRecent.instructions}${hostToolsNote}`,
-          }
-        : actionWithRecent,
+      { ...actionWithRecent, instructions: actionCore },
       imageAsset,
     ),
     target: {
@@ -1130,6 +1147,11 @@ export function buildQuestions(
   }
   questions.goal_reached = withAssetNote(GOAL_REACHED_QUESTION, imageAsset);
   questions.next_action_safe = withAssetNote(SAFE_QUESTION, imageAsset);
+  for (const q of Object.values(questions)) {
+    if (isObject(q) && typeof q.instructions === "string") {
+      q.instructions = fitInstructions(q.instructions);
+    }
+  }
   return questions;
 }
 
@@ -1323,6 +1345,7 @@ export function createJevController({
   stringHelper = null,
   hostToolsProvider = null,
   includeHostTools = true,
+  ocrTextProvider = null,
 } = {}) {
   if (typeof transport !== "function") {
     throw new Error("controller: transport must be a function");
@@ -2161,7 +2184,19 @@ export function createJevController({
     hostTools,
   }) {
     const answers = result.answers;
-    const baseContext = { goal, guidance, state };
+    let contextState = state;
+    if (kind === "type_text" && typeof ocrTextProvider === "function") {
+      try {
+        const imagePath = state?.screenshot?.path ?? null;
+        const ocrText = await ocrTextProvider(imagePath);
+        if (typeof ocrText === "string" && ocrText.trim()) {
+          contextState = { ...state, ocrText: ocrText.slice(-1600) };
+        }
+      } catch {
+        // OCR context is best effort for string-helper; typing still proceeds.
+      }
+    }
+    const baseContext = { goal, guidance, state: contextState };
     try {
       if (kind === "type_text") {
         let generated = null;

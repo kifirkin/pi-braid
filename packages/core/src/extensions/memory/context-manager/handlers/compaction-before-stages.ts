@@ -242,6 +242,97 @@ export function skipUnchangedCompactionInput(
   return undefined;
 }
 
+export const DEFAULT_THRESHOLD_COMPACT_MIN_INTERVAL_MS = 300_000;
+
+/**
+ * Minimum interval between native `threshold` compactions below the critical
+ * usage band (default 5 min; BRAID_AUTO_COMPACT_MIN_INTERVAL_MS overrides, 0
+ * disables). Observed failure (high-load session review): a session compacted
+ * 36s/69s/67s apart at `tokensBefore` ~103-112k just above its arm threshold,
+ * and pi-core's `UPDATE_SUMMARIZATION_PROMPT` merged the previous summary into
+ * a bigger one on each cycle (14k -> 33k chars), burning 20-40s of summarizer
+ * calls on every few turns. Overflow recovery, manual /compact, retry cycles
+ * and critical usage (>=85%) are never deferred.
+ */
+export function resolveThresholdCompactMinIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.BRAID_AUTO_COMPACT_MIN_INTERVAL_MS;
+  if (raw === undefined || String(raw).trim() === "") {
+    return DEFAULT_THRESHOLD_COMPACT_MIN_INTERVAL_MS;
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) {
+    return DEFAULT_THRESHOLD_COMPACT_MIN_INTERVAL_MS;
+  }
+  return Math.floor(n);
+}
+
+export function skipThresholdCompactionInCooldown(
+  ctx: ExtensionContext,
+  event: { reason?: string },
+  _prep: unknown,
+  options?: { nowMs?: number; minIntervalMs?: number },
+): { cancel: boolean; reason: string } | undefined {
+  try {
+    if (event?.reason !== "threshold") return undefined;
+    const minIntervalMs = options?.minIntervalMs ?? resolveThresholdCompactMinIntervalMs();
+    if (!(minIntervalMs > 0)) return undefined;
+    const cmState = getCmState(ctx);
+    if (
+      cmState.compactionRetryActive === true ||
+      cmState.overflowRetryActive === true ||
+      cmState.pendingSummaryCapRecovery !== undefined
+    ) {
+      return undefined;
+    }
+    const nowMs = options?.nowMs ?? Date.now();
+    const branch =
+      typeof ctx.sessionManager?.getBranch === "function"
+        ? (ctx.sessionManager.getBranch() ?? [])
+        : [];
+    let lastCompactionTs = -1;
+    for (let i = branch.length - 1; i >= 0; i--) {
+      const entry = branch[i] as { type?: string; timestamp?: unknown };
+      if (entry?.type === "compaction" && typeof entry.timestamp === "string") {
+        const ts = Date.parse(entry.timestamp);
+        if (Number.isFinite(ts)) {
+          lastCompactionTs = ts;
+          break;
+        }
+      }
+    }
+    if (lastCompactionTs < 0) return undefined;
+    const elapsed = nowMs - lastCompactionTs;
+    if (elapsed < 0 || elapsed >= minIntervalMs) return undefined;
+    let usagePercent = Number.NaN;
+    try {
+      const direct =
+        typeof ctx.getContextUsage === "function" ? ctx.getContextUsage()?.percent : undefined;
+      if (typeof direct === "number" && Number.isFinite(direct)) {
+        usagePercent = direct;
+      } else {
+        usagePercent = analyzeSession(ctx).usage.percent;
+      }
+    } catch {
+      // Without a usage reading, never defer a threshold compaction.
+      return undefined;
+    }
+    if (!(usagePercent < 85)) return undefined;
+    try {
+      getCmState(ctx).cancelSource = "extension";
+    } catch {
+      /* attribution best effort */
+    }
+    log.info(
+      `[context-manager] Threshold compaction cooldown: last compaction ` +
+        `${Math.round(elapsed / 1000)}s ago (< ${Math.round(minIntervalMs / 1000)}s), ` +
+        `usage ${usagePercent.toFixed(1)}% < 85% - deferring cycle`,
+    );
+    return { cancel: true, reason: "threshold compaction cooldown" };
+  } catch {
+    return undefined;
+  }
+}
+
 export function captureCompactionOriginals(ctx: ExtensionContext, prep: any): void {
   // Capture the RAW originals for the recovery
   // archive. Placed AFTER the fingerprint block (which may cancel) and

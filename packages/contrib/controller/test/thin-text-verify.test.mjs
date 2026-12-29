@@ -207,3 +207,23 @@ test("visual_change base reason also routes through thin OCR verifier", async ()
   assert.equal(result.verified, true);
   assert.equal(result.reason, "ocr_text_match");
 });
+
+test("DOSBox prompt OCR text matches typed command after Enter with default verify settings", async () => {
+  const exec = createExecutor({
+    verifyThinText: async ({ targetText }) => {
+      assert.equal(targetText, "cd DUNE2");
+      return { ok: true, text: "C:\\>cd DUNE2\nC:\\DUNE2>" };
+    },
+  });
+  const result = await exec.verifyEffect(
+    typeRecord({
+      text: "cd DUNE2",
+      params: { text: "cd DUNE2", afterKey: "enter" },
+      afterKey: { chord: "enter", executed: true },
+    }),
+    PREV,
+    NEXT_VISUAL,
+  );
+  assert.equal(result.verified, true);
+  assert.equal(result.reason, "ocr_text_match");
+});

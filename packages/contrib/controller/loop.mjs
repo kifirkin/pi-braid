@@ -219,6 +219,8 @@ export function createControllerLoop({
   sleepImpl = null,
   cursorPosition = null,
   userTakeoverPx = 15,
+  maxPauseMs = 0,
+  maxPauseAutoResumes = 3,
   overlay = null,
 } = {}) {
   if (typeof perceive !== "function") {
@@ -350,6 +352,7 @@ export function createControllerLoop({
   const recentActSteps = [];
   let lastObservedCursor = null;
   let lastActionMovedCursor = false;
+  let pauseAutoResumes = 0;
   const guidanceNotes = normalizeOwnerNotes(guidance);
   let abortReason = null;
   let executingConfirmed = false;
@@ -874,11 +877,24 @@ export function createControllerLoop({
       ...recentActions,
       {
         attemptSeq,
+        action: record?.kind ?? record?.action ?? step.action ?? null,
         kind: record?.kind ?? record?.action ?? step.action ?? null,
         target: step.target ?? null,
         label: record?.params?.label ?? record?.label ?? null,
         name: record?.params?.name ?? null,
         title: record?.params?.title ?? null,
+        ...(typeof record?.params?.text === "string"
+          ? { text: record.params.text.slice(0, 200) }
+          : {}),
+        ...(typeof record?.params?.chord === "string"
+          ? { chord: record.params.chord.slice(0, 40) }
+          : {}),
+        ...(typeof record?.params?.afterKey === "string"
+          ? { afterKey: record.params.afterKey.slice(0, 20) }
+          : {}),
+        ...(typeof record?.params?.command === "string"
+          ? { command: record.params.command.slice(0, 200) }
+          : {}),
         status:
           record?.status ?? (record?.refused === true ? "refused" : "done"),
         ...(record?.refused === true ||
@@ -1962,7 +1978,42 @@ export function createControllerLoop({
         break;
       }
       if (status === "paused") {
-        await waitForResume();
+        if (!(Number.isFinite(maxPauseMs) && maxPauseMs > 0)) {
+          await waitForResume();
+          continue;
+        }
+        const pausedFor = reason;
+        let timer = null;
+        const waited = await Promise.race([
+          waitForResume().then(() => true),
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve(false), maxPauseMs);
+            if (typeof timer.unref === "function") timer.unref();
+          }),
+        ]).finally(() => {
+          if (timer) clearTimeout(timer);
+        });
+        if (abortReason) continue;
+        if (status === "paused" && waited === false) {
+          const limitResumes =
+            Number.isInteger(maxPauseAutoResumes) && maxPauseAutoResumes >= 0
+              ? maxPauseAutoResumes
+              : 3;
+          if (pauseAutoResumes < limitResumes) {
+            pauseAutoResumes += 1;
+            auditEntry({
+              at: now(),
+              type: "pause",
+              reason: "pause_timeout_auto_resume",
+              pauseReason: pausedFor ?? null,
+              auto: true,
+            });
+            resume();
+          } else {
+            finish("needs_owner", "pause_timeout");
+            break;
+          }
+        }
         continue;
       }
       if (status === "running") {

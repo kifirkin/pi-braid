@@ -236,7 +236,18 @@ export function createPlannerAssistRouter({
         executionFailureStreak,
       });
       if (verdict.useAssist) {
-        if (!thinAx && consecutiveAssistDecisions >= maxAssistStreakOnRichAx) {
+        // Rich-AX streak budget curbs VLM loops on screens where JEV works.
+        // Immediate failure reasons (transport_error, missing params, grid
+        // fallback) mean JEV did not produce a usable step, so never hand a
+        // known-broken call back to JEV just because the streak budget hit.
+        const forceFailureAssist =
+          verdict.reason === "jev_reason_transport_error" ||
+          verdict.reason === "jev_reason_transport_empty_result";
+        if (
+          !thinAx &&
+          consecutiveAssistDecisions >= maxAssistStreakOnRichAx &&
+          !forceFailureAssist
+        ) {
           return { mode: "jev", reason: "assist_streak_budget_reached" };
         }
         assistSourceActive = true;

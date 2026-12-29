@@ -400,9 +400,20 @@ async function requestOnce({ url, key, body, timeoutMs, fetchImpl }) {
   }
   const latencyMs = Math.round(performance.now() - started);
   if (!response.ok) {
+    let detail = "";
+    try {
+      const rawText = await response.text();
+      detail = String(rawText ?? "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 240);
+    } catch {
+      detail = "";
+    }
     const err = new Error(
-      `decision: HTTP ${response.status} after ${latencyMs} ms`,
+      `decision: HTTP ${response.status} after ${latencyMs} ms${detail ? `: ${detail}` : ""}`,
     );
+    if (detail) err.detail = detail;
     err.status = response.status;
     err.latencyMs = latencyMs;
     err.retryable = response.status === 429 || response.status >= 500;

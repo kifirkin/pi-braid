@@ -1605,3 +1605,94 @@ test("verifyEffect accepts a state change after an executed afterKey when the fi
     { verified: false, reason: "text_missing" },
   );
 });
+
+test("type_text text_present never matches a window title label alone", () => {
+  const record = {
+    ok: true,
+    status: "executed",
+    kind: "type_text",
+    params: { text: "DUNE2" },
+  };
+  const prev = {
+    app: "dosbox-x",
+    window_title: "DOSBox-X: COMMAND",
+    elements: [{ id: "e1", role: "window", label: "DOSBox-X: COMMAND" }],
+  };
+  const next = {
+    app: "dosbox-x",
+    window_title: "DOSBox-X: DUNE2",
+    elements: [{ id: "e1", role: "window", label: "DOSBox-X: DUNE2" }],
+  };
+  const r = verifyEffect(record, prev, next);
+  assert.notEqual(
+    r.reason,
+    "text_present",
+    `window title must not prove typed text, got ${JSON.stringify(r)}`,
+  );
+});
+
+test("live type_text scopes target pid and focusIfNeeded and click_element allows coordinate fallback", async () => {
+  const sent = [];
+  const exec = createExecutor({
+    sender: (intent) => {
+      sent.push(intent);
+      return { ok: true };
+    },
+    safety: compileSafety(defaultConfig().safety),
+  });
+  const frame = {
+    seq: 1,
+    state: {
+      app: "dosbox-x",
+      target_pid: 4242,
+      elements: [
+        {
+          id: "e1",
+          role: "window",
+          label: "DOSBox",
+          bbox: [100, 100, 800, 600],
+        },
+      ],
+    },
+    elementRefs: { e1: { pid: 4242, axPath: "0.0" } },
+  };
+  const typed = await exec.execute({
+    decision: {
+      outcome: "act",
+      action: "type_text",
+      target: "e1",
+      text: "cd DUNE2",
+      afterKey: "enter",
+      frameSeq: 1,
+    },
+    frame,
+  });
+  assert.equal(typed.status, "executed");
+  assert.equal(sent[0].kind, "type_text");
+  assert.equal(sent[0].params.pid, 4242);
+  assert.equal(sent[0].params.focusIfNeeded, true);
+
+  const clicked = await exec.execute({
+    decision: {
+      outcome: "act",
+      action: "click_element",
+      target: "e1",
+      frameSeq: 1,
+    },
+    frame,
+  });
+  assert.equal(clicked.status, "executed");
+  assert.equal(sent[1].kind, "key", "afterKey enter dispatches a key intent");
+  assert.equal(sent[2].kind, "click_element");
+  assert.equal(sent[2].params.allowCoordinateFallback, true);
+
+  const keyDel = await exec.execute({
+    decision: { outcome: "act", action: "key", key: "backspace", frameSeq: 1 },
+    frame,
+  });
+  assert.equal(
+    keyDel.status,
+    "executed",
+    "backspace key name is not the forbidden word delete",
+  );
+});

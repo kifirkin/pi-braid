@@ -705,3 +705,28 @@ test("an invalid asset refuses before any gateway call", async () => {
   );
   assert.equal(calls, 0);
 });
+
+test("decideDirect includes bounded response body detail on HTTP 400", async () => {
+  const { decideDirect } = await import("../decision-client.mjs");
+  let caught = null;
+  try {
+    await decideDirect(
+      { state: { goal_text: "g" }, questions: { action: { type: "choice" } } },
+      {
+        key: "test-key",
+        fetchImpl: async () => ({
+          ok: false,
+          status: 400,
+          text: async () => '{"error":"Invalid request parameters"}',
+        }),
+      },
+    );
+  } catch (err) {
+    caught = err;
+  }
+  assert.ok(caught);
+  assert.equal(caught.status, 400);
+  assert.equal(caught.retryable, false);
+  assert.match(caught.message, /Invalid request parameters/);
+  assert.equal(typeof caught.detail, "string");
+});

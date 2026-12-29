@@ -782,14 +782,9 @@ case "click_point":
         outcome.exitCode = scopeError == "target_not_frontmost" ? 7 : 2
         break
     }
-    if let target = prevalidatedAxTarget {
-        let resolved = resolveAxElement(pid: target.pid, segments: target.segments)
-        guard resolved.0 != nil else {
-            outcome.error = resolved.1 ?? "ax_stale_element"
-            outcome.exitCode = 4
-            break
-        }
-    }
+    // click_point is a coordinate action: prevalidated axTarget only supplies
+    // the target pid and result provenance. A stale axPath must not block a
+    // point click when ensureTargetFrontmost already scoped the click to pid.
     if !clickAt(CGPoint(x: x, y: y)) {
         outcome.error = "event_post_failed"
         outcome.exitCode = 1
@@ -823,6 +818,22 @@ case "click_element":
     if let target = prevalidatedAxTarget {
         let resolved = resolveAxElement(pid: target.pid, segments: target.segments)
         if resolved.0 == nil {
+            // AX tree re-rendered between perception and action (e.g. SwiftUI
+            // Calculator keypad). When the caller allowed coordinate fallback
+            // and supplied a fresh-frame bbox center, click that point instead
+            // of failing ax_stale_element.
+            if target.allowCoordinateFallback, let fallbackPoint = point {
+                if !clickAt(fallbackPoint) {
+                    outcome.error = "event_post_failed"
+                    outcome.exitCode = 1
+                } else {
+                    outcome.extra = [
+                        "method": "coordinate_fallback",
+                        "reason": resolved.1 ?? "ax_stale_element",
+                    ]
+                }
+                break
+            }
             outcome.error = resolved.1 ?? "ax_stale_element"
             outcome.exitCode = 4
             break

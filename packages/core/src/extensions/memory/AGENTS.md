@@ -16,6 +16,21 @@ never an unsummarized drop. Three mechanisms carry that contract
   `threshold`/`overflow` compactions land summaries instead of cancelling to
   manual retry compactions. All manual `ctx.compact()` dispatches go through the
   shared idle-safe scheduler so retry timers never abort a live turn.
+- **Threshold cooldown and summarizer switch hygiene** - `skipThresholdCompactionInCooldown`
+  (`compaction-before-stages.ts`) defers a `threshold` cycle that lands less than
+  `BRAID_AUTO_COMPACT_MIN_INTERVAL_MS` (default 5 minutes; 0 disables) after the last
+  landed compaction while usage is below 85% and no retry cycle is active. It marks
+  `cancelSource = "extension"` (a deliberate skip, never counted by the no-progress
+  fail-safe) and never touches `manual`, `overflow`, retry or critical cycles.
+  When a cycle hands its span to pi-core's summarizer, `switchThinkingLevelForSummarizer`
+  (`compaction-state.ts`) sets `agent.state.thinkingLevel` to `off` and restores it at
+  outcome without appending `thinking_level_change` entries to the session transcript.
+- **Offload retention** - `registerOffloadRetentionSweep` (`handlers/offload-retention.ts`)
+  runs an unref'd post-start sweep at most once per 6 hours (stamp file inside
+  `offloadDir()`): removes `*.txt` regular files older than `BRAID_OFFLOAD_TTL_DAYS`
+  (default 14 days; 0 disables) inside immediate session subdirectories, never follows
+  symlinks, never runs recursive deletes, and skips any file named in the live branch
+  or in session JSONL files modified in the last 7 days (bounded scan budget).
 - **Guard release** - `compactionRetryActive` / `overflowRetryActive` are released by
   the cycle OUTCOME, whichever it is. Releasing them only on success left the first
   failed retry guarding the session forever, and every later dispatch then reset the

@@ -17,8 +17,8 @@ Actions (exact shapes):
 
 Operating rules:
 1. Prefer click_element with a real matching element_id from elements. Use click_point on canvas, game, or custom-drawn surfaces, or when an element has no AX action and bbox guides the point.
-2. Type a whole string in ONE type_text with after_key "enter" to submit commands in a DOS prompt, terminal, or search box. Never type one command character by character. After cd FOLDER, let the prompt change before typing the next command unless bundling a deterministic short command.
-3. Read recent_actions before acting. Never repeat an action that failed, was refused, or produced "Bad command or filename". Change strategy on repeated failure and state what you changed via a different action.
+2. Type a whole string in ONE type_text with after_key "enter" to submit commands in a DOS prompt, terminal, or search box. Never type one command character by character. Calculator math: prefer one type_text of the expression (e.g. 380000*1.15) with after_key "enter" after one key "escape" clear over many click_element digits.
+3. Read recent_actions before acting: each entry names action and text/label. Never repeat a type_text whose text already ran, nor an action that failed or produced "Bad command or filename". Once "cd DUNE2" typed and prompt became C:\\DUNE2>, run the next command. Change strategy on repeated failure.
 4. Splash screens, publisher logos, title cards, and loading animations are not menus, not gameplay, and not task completion. Press enter or space once, or wait ~1000ms once if an animation is still running, to advance. Claim done only when the requested end state is visibly on screen, with concrete evidence; a splash, logo, or wrong window is rejected by the verifier.
 5. For game movement use key with hold_ms (150..800ms for movement holds, short holds for taps) or a short sequence for timed bursts. Use arrows when requested, otherwise appropriate a/d/w/s keys.
 6. For CLI tools listed in host_tools without an .app, prefer launch_binary with binary and args array.
@@ -82,14 +82,31 @@ function compactRecentActions(recentActions, maxRecentActions) {
   for (const item of list) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const entry = {};
-    if (typeof item.action === "string")
-      entry.action = cleanText(item.action, 60);
+    const action = item.action ?? item.kind;
+    if (typeof action === "string") entry.action = cleanText(action, 60);
     if (typeof item.target === "string")
       entry.target = cleanText(item.target, 80);
+    if (typeof item.label === "string" && item.label) {
+      entry.label = cleanText(item.label, 60);
+    }
+    if (typeof item.text === "string") entry.text = cleanText(item.text, 120);
+    if (typeof item.chord === "string") entry.chord = cleanText(item.chord, 40);
+    if (typeof item.afterKey === "string") {
+      entry.afterKey = cleanText(item.afterKey, 20);
+    }
+    if (typeof item.command === "string") {
+      entry.command = cleanText(item.command, 120);
+    }
+    if (typeof item.status === "string") {
+      entry.status = cleanText(item.status, 30);
+    }
     if (typeof item.ok === "boolean") entry.ok = item.ok;
     if (typeof item.verified === "boolean") entry.verified = item.verified;
     if (typeof item.reason === "string")
       entry.reason = cleanText(item.reason, 160);
+    if (typeof item.verification === "string") {
+      entry.verification = cleanText(item.verification, 60);
+    }
     if (typeof item.outcome === "string")
       entry.outcome = cleanText(item.outcome, 60);
     if (typeof item.observed === "string") {

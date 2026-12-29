@@ -712,3 +712,41 @@ test("prompt: system prompt dense, bounded and free of em dashes", () => {
     assert.ok(PLANNER_SYSTEM_PROMPT.includes(`"${action}"`), action);
   }
 });
+
+test("prompt: recent_actions preserve action kind, label and typed text from loop records", () => {
+  const content = buildPlannerUserContent({
+    goal: "Start Dune II",
+    state: { app: "dosbox-x", elements: ELEMENTS },
+    recentActions: [
+      { kind: "type_text", text: "cd DUNE2", target: "e1", status: "executed" },
+      {
+        kind: "key",
+        key: "x",
+        label: undefined,
+        chord: "enter",
+        status: "executed",
+        verified: true,
+      },
+      {
+        kind: "click_element",
+        target: "e2",
+        label: "0",
+        status: "failed",
+        verified: false,
+        reason: "no_change",
+      },
+    ],
+    maxRecentActions: 5,
+  });
+  const payload = JSON.parse(content[0].text);
+  assert.deepEqual(payload.recent_actions[0], {
+    action: "type_text",
+    target: "e1",
+    text: "cd DUNE2",
+    status: "executed",
+  });
+  assert.equal(payload.recent_actions[1].action, "key");
+  assert.equal(payload.recent_actions[1].chord, "enter");
+  assert.equal(payload.recent_actions[2].label, "0");
+  assert.equal(payload.recent_actions[2].verified, false);
+});

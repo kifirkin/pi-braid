@@ -39,6 +39,65 @@ const COMPACT_COOLDOWN_MS = 20000;
 // backstop). Summaries are mechanical merges; xhigh is actively harmful
 // there. Extension-owned chunked calls (range branch, recovery branch) pass
 // reasoning "off" per call and never arm this.
+/**
+ * Switch the live in-memory thinking level without appending a
+ * `thinking_level_change` entry to the session transcript/tree.
+ *
+ * pi-core 1.12.0 `AgentSession.setThinkingLevel` sets
+ * `agent.state.thinkingLevel` synchronously and then calls
+ * `sessionManager.appendThinkingLevelChange(effectiveLevel)` synchronously.
+ * Summarizer thinking-off is an internal per-call parameter, not an operator
+ * preference change: appending it twice per compaction added two branch nodes
+ * per cycle and, if the process died between switch and restore, left the
+ * transcript at `off` so session resume restored `off`. Suppressing the
+ * append for the synchronous call window keeps `this.thinkingLevel` reading
+ * `"off"` when pi-core's `_getSummarizationRequestAuth` runs, while leaving
+ * the persisted branch and leaf pointer untouched.
+ */
+export function switchThinkingLevelForSummarizer(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  level: ThinkingLevel,
+): void {
+  const sm = ctx.sessionManager as unknown as Record<string, unknown> | undefined;
+  if (
+    !sm ||
+    typeof sm.appendThinkingLevelChange !== "function" ||
+    Object.isFrozen(sm) ||
+    Object.isSealed(sm)
+  ) {
+    pi.setThinkingLevel(level);
+    return;
+  }
+  const hasOwn = Object.prototype.hasOwnProperty.call(sm, "appendThinkingLevelChange");
+  const ownDescriptor = hasOwn
+    ? Object.getOwnPropertyDescriptor(sm, "appendThinkingLevelChange")
+    : undefined;
+  const noop = (): void => {};
+  let installed: boolean;
+  try {
+    sm.appendThinkingLevelChange = noop;
+    installed = sm.appendThinkingLevelChange === noop;
+  } catch {
+    installed = false;
+  }
+  try {
+    pi.setThinkingLevel(level);
+  } finally {
+    if (installed) {
+      try {
+        if (ownDescriptor) {
+          Object.defineProperty(sm, "appendThinkingLevelChange", ownDescriptor);
+        } else {
+          delete sm.appendThinkingLevelChange;
+        }
+      } catch {
+        // Restoration is best effort; prototype method still untouched.
+      }
+    }
+  }
+}
+
 export function armSummarizerThinkingOff(pi: ExtensionAPI, ctx: ExtensionContext): void {
   try {
     const cmState = getCmState(ctx);
@@ -52,7 +111,7 @@ export function armSummarizerThinkingOff(pi: ExtensionAPI, ctx: ExtensionContext
     // the model's lowest level or disables thinking), but the public union
     // doesn't list it yet — same boundary cast callLlm centralizes for its
     // reasoning option.
-    pi.setThinkingLevel("off" as unknown as ThinkingLevel);
+    switchThinkingLevelForSummarizer(pi, ctx, "off" as unknown as ThinkingLevel);
     log.info(
       `[context-manager] Summarizer thinking off: level ${previous} -> off for the ` +
         `summarization call (restored at cycle outcome)`,
@@ -71,7 +130,7 @@ export function restoreSummarizerThinkingLevel(pi: ExtensionAPI, ctx: ExtensionC
     const previous = cmState.pendingSummarizerThinkingLevel;
     if (previous === undefined) return;
     cmState.pendingSummarizerThinkingLevel = undefined;
-    pi.setThinkingLevel(previous as ThinkingLevel);
+    switchThinkingLevelForSummarizer(pi, ctx, previous as ThinkingLevel);
     log.info(`[context-manager] Summarizer thinking restored: level ${previous}`);
   } catch (e) {
     log.warn("[context-manager] thinking restore failed - level may stay switched:", e);

@@ -2024,6 +2024,7 @@ async function runLiveLoop(options, config, deps) {
       mkdtempSync(join(tmpdir(), "jev-controller-live-")));
   let boundaries;
   let persistentRunner = null;
+  let typingOcrRunner = null;
   const injectedBoundaries =
     typeof deps.perceive === "function" &&
     typeof deps.decide === "function" &&
@@ -2113,6 +2114,42 @@ async function runLiveLoop(options, config, deps) {
       holdQuestion: config.holdQuestion === true,
       runShellEnabled: config.tools?.runShell?.enabled === true,
       stringHelper,
+      // DOS/terminal surfaces have no AX text content, so give string-helper
+      // OCR lines from the captured window to read the current prompt and
+      // errors (Bad command or filename) before choosing what to type next.
+      ocrTextProvider: async (imagePath) => {
+        if (typeof imagePath !== "string" || !imagePath) return null;
+        try {
+          if (!typingOcrRunner) {
+            typingOcrRunner = persistentRunner ?? createPersistentOcrRunner({});
+          }
+          let timer = null;
+          const items = await Promise.race([
+            typingOcrRunner.run([imagePath], {
+              fast: config.ocr?.mode === "fast",
+              languages: config.ocr?.languages,
+            }),
+            new Promise((resolve) => {
+              timer = setTimeout(() => resolve(null), 5000);
+              if (typeof timer.unref === "function") timer.unref();
+            }),
+          ]).finally(() => {
+            if (timer) clearTimeout(timer);
+          });
+          const item = Array.isArray(items) ? items[0] : null;
+          if (!item || item.ok !== true || !Array.isArray(item.lines)) {
+            return null;
+          }
+          const text = item.lines
+            .map((l) => (typeof l === "string" ? l : String(l?.text ?? "")))
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .join("\n");
+          return text ? text.slice(-1600) : null;
+        } catch {
+          return null;
+        }
+      },
     });
     const jevDecide = ({ goal: goalText, state, frame, ownerNotes }) =>
       controller({
@@ -2228,6 +2265,10 @@ async function runLiveLoop(options, config, deps) {
     },
     confirmationChannel: channel,
     cursorPosition,
+    // Standalone CLI runs have no voice/daemon owner channel to call resume()
+    // after a takeover pause: bound pause waits so a false-positive takeover
+    // never leaves a non-interactive run frozen forever.
+    maxPauseMs: 8000,
     ...(overlayEmitter ? { overlay: overlayEmitter } : {}),
     ...(Number.isFinite(config.live?.userTakeoverPx)
       ? { userTakeoverPx: config.live.userTakeoverPx }
@@ -2263,6 +2304,9 @@ async function runLiveLoop(options, config, deps) {
       },
     });
   } finally {
+    if (typingOcrRunner && typingOcrRunner !== persistentRunner) {
+      await typingOcrRunner.close();
+    }
     if (persistentRunner) await persistentRunner.close();
     if (overlayEmitter && typeof overlayEmitter.close === "function") {
       await overlayEmitter.close();

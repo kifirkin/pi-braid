@@ -2133,3 +2133,45 @@ test("config check prints the loop section", async (t) => {
   });
   assert.deepEqual(capture.json().config.loop, summary.config.loop);
 });
+
+test("loop with maxPauseMs auto-resumes a paused run instead of hanging forever", async () => {
+  let seq = 0;
+  let calls = 0;
+  const loop = createControllerLoop({
+    goal: "bounded pause test",
+    perceive: () => ({
+      state: { app: "Calculator", elements: [] },
+      frame: { seq: ++seq, stateHash: `s${seq}` },
+    }),
+    decide: ({ frame }) =>
+      ++calls === 1
+        ? { outcome: "act", action: "key", key: "escape", frameSeq: frame.seq }
+        : {
+            outcome: "stop",
+            action: "stop",
+            reason: "goal_reached",
+            frameSeq: frame.seq,
+          },
+    executor: {
+      execute: async (r) => ({
+        ok: true,
+        status: "executed",
+        kind: "key",
+        params: { chord: r?.decision?.key },
+        intent: { params: {} },
+      }),
+      verifyEffect: () => ({ verified: true, reason: "state_changed" }),
+    },
+    limits: { maxSteps: 4 },
+    cursorPosition: null,
+    maxPauseMs: 30,
+    maxPauseAutoResumes: 2,
+  });
+  loop.pause("owner_pause");
+  const snap = await loop.run();
+  assert.equal(
+    snap.status,
+    "done",
+    `expected done after bounded auto-resumes, got ${snap.status} (${snap.reason})`,
+  );
+});

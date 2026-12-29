@@ -76,6 +76,11 @@ export const DEFAULT_SAFETY_WORDS = [
   "Стереть",
 ];
 
+function positivePid(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 1 ? n : null;
+}
+
 export const DEFAULT_SAFETY_TEXT_PATTERNS = [
   "rm\\s+-rf",
   "sudo\\s",
@@ -495,21 +500,34 @@ function resolveAxTargetFor(intent, frame) {
   return { axTarget: { pid, axPath: ref.axPath } };
 }
 
+function isWindowRole(role) {
+  return (
+    String(role ?? "")
+      .trim()
+      .toLowerCase()
+      .replace(/^ax/, "") === "window"
+  );
+}
+
 function textCandidates(state, target, record) {
   const out = [];
   const push = (value) => {
     if (typeof value === "string" && value) out.push(value);
     else if (typeof value === "number") out.push(String(value));
   };
+  // Window titles are chrome (e.g. "DOSBox-X ...: DUNE2 - ..."): matching a
+  // window's label made typing "DUNE2" into a game verify as text_present
+  // without anything typed reaching the surface. Use values and non-window
+  // labels only.
   const focused = state.focused;
   if (isObject(focused)) {
     push(focused.value);
-    push(focused.label);
+    if (!isWindowRole(focused.role)) push(focused.label);
   } else if (typeof focused === "string") {
     const el = findElement(state, focused);
     if (el) {
       push(el.value);
-      push(el.label);
+      if (!isWindowRole(el.role)) push(el.label);
     }
   }
   const recordTarget =
@@ -518,14 +536,14 @@ function textCandidates(state, target, record) {
     const el = findElement(state, recordTarget);
     if (el) {
       push(el.value);
-      push(el.label);
+      if (!isWindowRole(el.role)) push(el.label);
     }
   }
   if (Array.isArray(state.elements)) {
     for (const el of state.elements) {
       if (!isObject(el)) continue;
       push(el.value);
-      push(el.label);
+      if (!isWindowRole(el.role)) push(el.label);
     }
   }
   return out;
@@ -765,7 +783,7 @@ export function createExecutor({
   runShell = null,
   resolveAppName = null,
   verifyThinText = null,
-  thinTextVerifyTimeoutMs = 2500,
+  thinTextVerifyTimeoutMs = 6000,
 } = {}) {
   const patterns = resolveSafety(safety);
   const now = () =>
@@ -1131,11 +1149,35 @@ export function createExecutor({
           label = element.label ?? label;
         }
       }
+      if (intent.kind === "type_text") {
+        if (intent.params.focusIfNeeded !== false) {
+          intent.params.focusIfNeeded = true;
+        }
+        if (positivePid(intent.params.pid) === null) {
+          const refPid =
+            intent.target != null &&
+            isObject(frameElementRefs(frame)?.[intent.target])
+              ? positivePid(frameElementRefs(frame)[intent.target].pid)
+              : null;
+          const scopePid =
+            refPid ??
+            positivePid(frame?.state?.target_pid) ??
+            positivePid(frame?.state?.windowPid) ??
+            positivePid(frame?.state?.pid);
+          if (scopePid !== null) intent.params.pid = scopePid;
+        }
+      }
     }
     if (intent.kind === "click_element") {
       const resolvedAx = resolveAxTargetFor(intent, frame);
       if (resolvedAx.error) return refusal(intent, resolvedAx.error, at);
       if (resolvedAx.axTarget) intent.params.axTarget = resolvedAx.axTarget;
+      if (
+        Array.isArray(intent.params.bbox) &&
+        intent.params.bbox.length === 4
+      ) {
+        intent.params.allowCoordinateFallback = true;
+      }
     }
 
     if (intent.kind === "open_app") {
@@ -1293,6 +1335,7 @@ export function createExecutor({
           ...intent.params,
           x: center.x,
           y: center.y,
+          focusIfNeeded: true,
         };
         if (
           (!Number.isInteger(pointParams.pid) || pointParams.pid <= 1) &&
@@ -1497,7 +1540,7 @@ export function createExecutor({
         : Number.isFinite(thinTextVerifyTimeoutMs) &&
             thinTextVerifyTimeoutMs > 0
           ? thinTextVerifyTimeoutMs
-          : 2500;
+          : 6000;
 
     let timer = null;
     const timeoutPromise = new Promise((_, reject) => {

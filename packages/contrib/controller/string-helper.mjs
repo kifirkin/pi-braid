@@ -206,7 +206,14 @@ function recentActionLines(context) {
       const action = entry.action ?? entry.kind ?? "action";
       const status = entry.status != null ? String(entry.status) : "";
       const label =
-        entry.label ?? entry.name ?? entry.title ?? entry.target ?? "";
+        (typeof entry.text === "string" && entry.text !== ""
+          ? `typed ${JSON.stringify(String(entry.text).slice(0, 80))}`
+          : null) ??
+        entry.label ??
+        entry.name ??
+        entry.title ??
+        entry.target ??
+        "";
       const reason = entry.reason
         ? `, ${String(entry.reason).slice(0, 40)}`
         : "";
@@ -233,6 +240,17 @@ function contextLines(context) {
     shell.stdout.trim()
   ) {
     lines.push(`Last shell stdout (tail): ${shell.stdout.trim().slice(-600)}`);
+  }
+  const ocrText = context?.state?.ocrText;
+  if (typeof ocrText === "string" && ocrText.trim()) {
+    const tail = ocrText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(-10)
+      .join("\n")
+      .slice(-900);
+    lines.push("Current screen OCR text (latest lines):", tail);
   }
   const screen = screenLines(context);
   if (screen.length > 0) {
@@ -372,7 +390,7 @@ export function createStringHelper(options = {}) {
   function typedRequestLines(context) {
     const lines = contextLines(context);
     lines.push(
-      'Produce the exact literal string to type into the focused app or field to advance the goal. Reply with one compact JSON object {"text": "<exact string>", "after_key": "<key or null>"} and nothing else. Set "after_key" to "enter" only when submitting or applying the typed string is clearly part of the current step, for example a command line in a terminal prompt, a search box, or a calculator expression the goal asks to enter or evaluate. Use "tab" when the next step is the next field of a multi-field form and "escape" to dismiss a completion or picker. Otherwise use null. Allowed values are "enter", "tab", "escape", or null. Never invent enter on a multi-field form that needs tab.',
+      'Produce the exact literal string to type into the focused app or field to advance the goal. Output only the characters to type (digits and operators for arithmetic, the command itself for a DOS or shell prompt), never instructions like "type" or "press". Check Recent actions and the prompt on screen: do not type a string that was just typed on an earlier step (after "cd DUNE2" advanced the DOS prompt to C:\\DUNE2>, type the program name such as "DUNE2", not "cd DUNE2" again), and when the goal requires entering a folder before running a program and the prompt is not in that folder yet (C:\\> for folder DUNE2), type the folder-change command first ("cd DUNE2"), not the program name. Reply with one compact JSON object {"text": "<exact string>", "after_key": "<key or null>"} and nothing else. Set "after_key" to "enter" when submitting or applying the typed string is part of the step: a DOS or shell command line, a search box, or a calculator expression the goal asks to evaluate (for a DOS command cd FOLDER or a game name, always use "enter"). Use "tab" when the next step is the next field of a multi-field form and "escape" to dismiss a completion or picker. Otherwise use null. Allowed values are "enter", "tab", "escape", or null. Never invent enter on a multi-field form that needs tab.',
     );
     return lines;
   }

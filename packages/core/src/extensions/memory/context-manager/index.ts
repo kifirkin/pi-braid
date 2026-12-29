@@ -46,6 +46,7 @@ import { registerRotationHandlers, registerSessionShutdownHandler } from "./hand
 import { registerStaleToolResultOffloader } from "./handlers/offload.js";
 import { registerContextEmergencyOffloader } from "./handlers/context-emergency.js";
 import { registerToolResultCaptureCap } from "./handlers/toolresult-capture-cap.js";
+import { registerOffloadRetentionSweep } from "./handlers/offload-retention.js";
 
 export default function contextManagerExtension(pi: ExtensionAPI): void {
   // Compaction reserve: owned by applyCompactionReserveTokens in the polyfill
@@ -105,6 +106,7 @@ export default function contextManagerExtension(pi: ExtensionAPI): void {
   // Capture-time toolResult size cap (default ON) — oversized
   // results are flushed to disk BEFORE they enter the session.
   registerToolResultCaptureCap(pi);
+  registerOffloadRetentionSweep(pi);
   registerRotationHandlers(pi);
   registerSessionShutdownHandler(pi);
 

@@ -43,6 +43,7 @@ import {
   runUtilityModelCommand,
 } from "./model-role.js";
 import { patchSessionManagerMethods } from "./session-manager.js";
+import { applyHttpConnectTimeout } from "./http-connect-timeout.js";
 import { setCompletionCtx } from "./state.js";
 
 const log = createLogger("polyfill");
@@ -81,6 +82,11 @@ export default function polyfillExtension(pi: ExtensionAPI) {
     // compact from its own `compaction.reserveTokens` (a fixed token count),
     // so the window alone would leave the trigger at an arbitrary share.
     applyCompactionReserveTokens(ctx);
+    // pi-core leaves undici connect.timeout at its 10s default; apply 25s on
+    // session_start (runs after pi-core's own configureHttpDispatcher on
+    // startup, and covers /reload which rebuilds extensions without
+    // re-running configureHttpDispatcher). Fire-and-forget, never throws.
+    void applyHttpConnectTimeout().catch(() => {});
   });
 
   // Re-apply the configured window whenever the model changes. A rotation or

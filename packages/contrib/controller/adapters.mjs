@@ -1109,7 +1109,9 @@ function roundMs(value) {
 }
 
 function applyInputScope(payload, params, intent) {
-  const scopePid = finiteNumber(params.pid ?? params.targetPid ?? intent.pid);
+  const scopePid = finiteNumber(
+    params.pid ?? params.targetPid ?? intent.pid ?? params.axTarget?.pid,
+  );
   if (scopePid !== null && Number.isInteger(scopePid) && scopePid > 1) {
     payload.pid = scopePid;
     if (params.focusIfNeeded === true || intent.focusIfNeeded === true) {
@@ -1573,7 +1575,7 @@ export function createThinTextVerifier({
   ocrRunner = null,
   runOcr = null,
   maxEdge = 1280,
-  timeoutMs = 2000,
+  timeoutMs = 6000,
   languages = DEFAULT_LANGUAGES,
   fast = false,
 } = {}) {
@@ -1581,7 +1583,7 @@ export function createThinTextVerifier({
   let lazyCapture = null;
   const edge = Number.isFinite(maxEdge) && maxEdge > 0 ? maxEdge : 1280;
   const limitMs =
-    Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : 2000;
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : 6000;
 
   async function runOnce(context, workDir) {
     const outPath = join(workDir, "capture.jpg");

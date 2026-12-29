@@ -12,6 +12,7 @@ import {
   beginBeforeCompactCycle,
   landArmedFailsafeCut,
   skipUnchangedCompactionInput,
+  skipThresholdCompactionInCooldown,
   captureCompactionOriginals,
   resolveOperatorSlide,
 } from "./compaction-before-stages.js";
@@ -106,6 +107,9 @@ export function registerBeforeCompactHandler(pi: ExtensionAPI): void {
 
       const unchanged = skipUnchangedCompactionInput(ctx, event, prep, sessionId, leafId);
       if (unchanged) return unchanged;
+
+      const cooldownSkip = skipThresholdCompactionInCooldown(ctx, event, prep);
+      if (cooldownSkip) return cooldownSkip;
 
       captureCompactionOriginals(ctx, prep);
 

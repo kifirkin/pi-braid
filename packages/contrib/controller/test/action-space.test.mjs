@@ -991,3 +991,64 @@ test("planted tamper: dropping each new guard reddens its check", async (t) => {
   assert.equal(baseline.deriveFocusTitle("focus the Safari window"), "Safari");
   assert.equal(focusMutant.deriveFocusTitle("focus the Safari window"), null);
 });
+
+test("buildQuestions keeps every instructions string under JEV 428-char gateway limit", async () => {
+  const { MAX_QUESTION_INSTRUCTIONS_CHARS } = await import("../controller.mjs");
+  const gateway = buildGatewayState(
+    "Start Dune II",
+    {
+      app: "dosbox-x",
+      window_title: "DOSBox-X 2026.08.02: DUNE2 - 3000 cycles/ms",
+      focused: { id: "e1", role: "window", label: "DOSBox" },
+      elements: Array.from({ length: 20 }, (_, i) => ({
+        id: `e${i + 1}`,
+        role: i % 2 === 0 ? "button" : "text",
+        label: `Element ${i + 1} with a long-ish label`,
+      })),
+      windows: [
+        {
+          title: "DOSBox-X 2026.08.02: DUNE2 - 3000 cycles/ms",
+          app: "dosbox-x",
+        },
+      ],
+      recentActions: [
+        {
+          kind: "type_text",
+          status: "executed",
+          text: "cd DUNE2",
+          label: null,
+        },
+        {
+          kind: "key",
+          status: "failed",
+          reason: "text_missing",
+          label: "Enter",
+        },
+      ],
+    },
+    {
+      imageAsset: "screen",
+      hostTools: [
+        { kind: "cli", token: "dosbox-x", path: "/usr/local/bin/dosbox-x" },
+        { kind: "app", token: "IINA", name: "IINA" },
+      ],
+    },
+  );
+  const q = buildQuestions(gateway, {
+    textQuestion: true,
+    runShellEnabled: true,
+    holdQuestion: true,
+  });
+  for (const [name, item] of Object.entries(q)) {
+    assert.ok(
+      item.instructions.length <= MAX_QUESTION_INSTRUCTIONS_CHARS,
+      `${name} instructions ${item.instructions.length} > ${MAX_QUESTION_INSTRUCTIONS_CHARS}`,
+    );
+    assert.ok(
+      item.instructions.length <= 428,
+      `${name} exceeds gateway 428 limit`,
+    );
+  }
+  assert.match(q.action.instructions, /asset "screen"/);
+  assert.match(q.action.instructions, /recent_actions/);
+});
