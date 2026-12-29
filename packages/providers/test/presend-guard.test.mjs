@@ -23,7 +23,7 @@
  * count, and never alters the payload; a throwing flush keeps the string.
  *
  * Harness: same as fallback-policy.test.mjs — the REAL presend-guard module is
- * compiled with the package's own local tsc (CJS emit) into <repoRoot>/.race-build/
+ * compiled with the package's own local tsc (CJS emit) into <repoRoot>/.race-build-presend/
  * and driven with no network and no pi-ai import. HOME is redirected to an
  * isolated temp dir so settings reads and flushes never touch the real ~/.pi.
  */
@@ -38,7 +38,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(here, "..");
 const repoRoot = resolve(pkgRoot, "..", "..");
 const tscBin = join(pkgRoot, "node_modules", "typescript", "bin", "tsc");
-const buildDir = join(repoRoot, ".race-build");
+const buildDir = join(repoRoot, ".race-build-presend");
 const FAKE_HOME = mkdtempSync(join(tmpdir(), "presend-"));
 
 let failures = 0;

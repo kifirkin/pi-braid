@@ -20,7 +20,7 @@
  *      promise transparency, and reset() re-arming the episode.
  *
  * Harness: the REAL ring-lifecycle module is compiled with the package's own
- * local tsc (CJS emit) into <repoRoot>/.race-build/ and driven with no network
+ * local tsc (CJS emit) into <repoRoot>/.race-build-fallback/ and driven with no network
  * and no pi-ai import. HOME is redirected to an isolated temp dir so the
  * settings reader never touches the real ~/.pi/agent.
  */
@@ -35,7 +35,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(here, "..");
 const repoRoot = resolve(pkgRoot, "..", "..");
 const tscBin = join(pkgRoot, "node_modules", "typescript", "bin", "tsc");
-const buildDir = join(repoRoot, ".race-build");
+const buildDir = join(repoRoot, ".race-build-fallback");
 
 let failures = 0;
 const checks = [];

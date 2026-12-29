@@ -271,6 +271,9 @@ probe, `guard.ts` dispatch gating, `types.ts` state and interface types,
   on a real `message_end` 401, `pi-commandcode-provider` defer + env bridge,
   `venice` route id and `baseUrl` overrides/validation, userland override and
   malformed-file fallback).
+- Parallel-pool isolation: `test/run-tests.mjs` runs files concurrently, so each
+  compiling fixture must compile into its own `repoRoot` directory name (never
+  share one like `.race-build`); `test/build-dir-uniqueness.test.mjs` enforces it.
 - Manual: load pi with this extension, switch the model (`/model`), confirm the new entry is registered.
 
 ## Migration status

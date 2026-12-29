@@ -27,7 +27,7 @@
  * against the fixed module it PASSES.
  *
  * Runtime: no npm install, no network. The handler module is compiled with the
- * package's own local tsc (CJS emit) into <repoRoot>/.race-build/ (inside the
+ * package's own local tsc (CJS emit) into <repoRoot>/.race-build-provider/ (inside the
  * repo so @earendil-works types resolve; the module itself has no pi-ai runtime
  * import, so no ESM-only package is loaded). HOME is redirected to an isolated
  * temp dir so key-ring persistence never touches the real ~/.pi/agent.
@@ -47,7 +47,7 @@ const tscBin = join(pkgRoot, "node_modules", "typescript", "bin", "tsc");
 // package.json has "type": "module" (which would make emitted .js load as ESM
 // and break CJS "exports"), while the repo root has no "type" (CJS default).
 // The dir is transient and cleaned after every run.
-const buildDir = join(repoRoot, ".race-build");
+const buildDir = join(repoRoot, ".race-build-provider");
 
 const VENICE_MODEL = "deepseek-v4-pro-0813";
 // Test-local synthetic provider routes (registerRoute seam) — three rings in
