@@ -6,7 +6,7 @@
  * Split out of index.ts; the entry point re-exports `toModels` and
  * `createOutputCeilingReporter` as its public surface.
  */
-import type { Model } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ChatModelConfig } from "./venice-catalog.js";
 
 /**
@@ -65,11 +65,11 @@ export function toModels(
   configs: readonly ChatModelConfig[],
   maxOutputTokens?: number,
   reportOutputCeiling?: OutputCeilingReporter,
-): Model<"openai-completions">[] {
+): Model<Api>[] {
   return configs.map((c) => ({
     id: c.id,
     name: c.name,
-    api: (c.api ?? "openai-completions") as "openai-completions",
+    api: (c.api ?? "openai-completions") as Api,
     provider: providerId,
     baseUrl: c.baseUrl ?? baseUrl,
     reasoning: c.reasoning,
@@ -85,6 +85,6 @@ export function toModels(
       reportOutputCeiling,
     ),
     headers: c.headers,
-    compat: c.compat as Model<"openai-completions">["compat"],
+    compat: c.compat as Model<Api>["compat"],
   }));
 }

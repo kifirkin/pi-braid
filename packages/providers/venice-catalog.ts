@@ -1,19 +1,22 @@
-// venice-catalog.ts — userland venice catalog seam.
+// venice-catalog.ts — Venice model catalog seam (bundled default + userland override).
 //
-// The agent-zero provider's model catalog (Venice's models, 93 entries incl. pricing)
-// and its
-// private gateway base URL are owner-private and must NOT ship in the public
-// repo. The provider registers only when the userland catalog file exists.
-// Resolution order: $VENICE_CATALOG_FILE, else ~/.pi/agent/venice-models.json.
-// Absent or malformed -> null (provider not registered; the key-ring
-// plumbing is unaffected). The file is owner-controlled (chmod 600)
-// and loaded at extension load; a wrong shape degrades to "no provider"
-// rather than crashing the session.
+// A Venice model catalog snapshot (generated from Venice's public /models API
+// by scripts/generate-model-snapshots.mjs, with family compat overlays) ships
+// inside this package, so both Venice-backed routes (`agent-zero` and
+// `venice-direct`) register out of the box with no userland file.
+//
+// An optional userland catalog file ($VENICE_CATALOG_FILE, else
+// ~/.pi/agent/venice-models.json) overrides the bundled model list when it
+// exists and is well-formed. `loadVeniceCatalog` is the strict file reader
+// (null on absent/malformed); `resolveVeniceCatalog` is the runtime resolver
+// that falls back to the bundled catalog and reports a diagnostic when a
+// present userland file is malformed, never skipping registration silently.
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
+import { VENICE_MODELS_SNAPSHOT } from "./venice-models-snapshot";
 
 // The SDK's ProviderModelConfig is a discriminated union (chat | image |
 // classifier). The catalog holds chat models, and that is the variant whose
@@ -58,4 +61,75 @@ export function loadVeniceCatalog(filePath?: string): VeniceCatalog | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Public Agent Zero LLM gateway base URL. Reachable without credentials
+ * (`GET /v1/models` returns 200); overridden per route, by `AGENT_ZERO_BASE_URL`,
+ * or by a userland `venice-models.json` `baseUrl`.
+ */
+export const AGENT_ZERO_DEFAULT_BASE_URL = "https://llm.agent-zero.ai/v1";
+
+export interface ResolvedVeniceCatalog {
+  catalog: VeniceCatalog;
+  source: "userland" | "bundled";
+  /** Set when a present userland file could not be used and bundled models took over. */
+  diagnostic?: string;
+}
+
+/**
+ * The catalog both Venice-backed providers serve: userland file when present
+ * and valid, otherwise the bundled snapshot. Never returns an empty model
+ * list, so a fresh install always has Venice models to register.
+ */
+export function resolveVeniceCatalog(): ResolvedVeniceCatalog {
+  const p = defaultVeniceCatalogPath();
+  if (existsSync(p)) {
+    const loaded = loadVeniceCatalog(p);
+    if (loaded) return { catalog: loaded, source: "userland" };
+    return {
+      catalog: {
+        baseUrl: AGENT_ZERO_DEFAULT_BASE_URL,
+        models: VENICE_MODELS_SNAPSHOT,
+      },
+      source: "bundled",
+      diagnostic:
+        `venice catalog file ${p} is missing a valid https baseUrl or non-empty models list; ` +
+        `using the bundled Venice model catalog instead`,
+    };
+  }
+  return {
+    catalog: {
+      baseUrl: AGENT_ZERO_DEFAULT_BASE_URL,
+      models: VENICE_MODELS_SNAPSHOT,
+    },
+    source: "bundled",
+  };
+}
+
+function trimBaseUrl(value: string): string {
+  return value.trim().replace(/\/+$/, "");
+}
+
+/**
+ * Effective gateway base URL for the `agent-zero` route, first match wins:
+ * `route.baseUrl` > `AGENT_ZERO_BASE_URL` env > userland `venice-models.json`
+ * `baseUrl` (only when `userlandGatewayBaseUrl` is supplied, i.e. from a valid
+ * userland catalog) > `AGENT_ZERO_DEFAULT_BASE_URL`.
+ */
+export function resolveAgentZeroBaseUrl(
+  routeBaseUrl?: string,
+  userlandGatewayBaseUrl?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  for (const candidate of [
+    routeBaseUrl,
+    env.AGENT_ZERO_BASE_URL,
+    userlandGatewayBaseUrl,
+  ]) {
+    if (typeof candidate === "string" && candidate.trim()) {
+      return trimBaseUrl(candidate);
+    }
+  }
+  return AGENT_ZERO_DEFAULT_BASE_URL;
 }

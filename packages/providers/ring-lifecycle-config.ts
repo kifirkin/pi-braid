@@ -104,6 +104,14 @@ export interface RouteConfig {
   maxOutputTokens?: number;
   /** Absent ⇒ no probe is ever run for this route. */
   probe?: RouteProbe;
+  /**
+   * Optional endpoint base URL override for routes this package builds itself
+   * (`agent-zero`, `venice-direct`, `venice`, `commandcode`). Absent ⇒ the
+   * route's own env override, then its built-in public default. Must be an
+   * `http://` or `https://` URL; invalid entries are skipped with a named
+   * diagnostic.
+   */
+  baseUrl?: string;
 }
 
 export interface RoutesConfig {
@@ -119,8 +127,9 @@ export interface RoutesConfig {
  * within the array, `models` (when present) must map non-empty model ids to
  * non-empty strings, `modelIds` (when present) must be an array of non-empty
  * strings, `venicePayload` (when present) must be a boolean, `maxOutputTokens`
- * (when present) must be a positive integer, and `probe` (when present) must
- * carry a non-empty `url` and, if given, a non-empty `authHeader`.
+ * (when present) must be a positive integer, `baseUrl` (when present) must be
+ * an http(s) URL string, and `probe` (when present) must carry a non-empty
+ * `url` and, if given, a non-empty `authHeader`.
  * A route whose ceiling is rejected is skipped whole rather than registered
  * without it: a route that silently lost its ceiling fails every request the
  * ceiling existed to make succeed. Any invalid entry is SKIPPED with a
@@ -289,6 +298,32 @@ export function resolveRoutesConfig(raw: unknown): RoutesConfig {
       }
       probe = routeProbe;
     }
+    let baseUrl: string | undefined;
+    if (rec.baseUrl !== undefined) {
+      if (typeof rec.baseUrl !== "string" || !rec.baseUrl.trim()) {
+        diagnostics.push(
+          `routes[${index}].baseUrl: must be an http(s) URL string`,
+        );
+        return;
+      }
+      const candidate = rec.baseUrl.trim();
+      let parsed: URL;
+      try {
+        parsed = new URL(candidate);
+      } catch {
+        diagnostics.push(
+          `routes[${index}].baseUrl: must be an http:// or https:// URL`,
+        );
+        return;
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        diagnostics.push(
+          `routes[${index}].baseUrl: must be an http:// or https:// URL`,
+        );
+        return;
+      }
+      baseUrl = candidate;
+    }
     seen.add(provider);
     // Field order is load-bearing: an entry without the optional fields must
     // resolve to exactly the same object shape every time.
@@ -298,6 +333,7 @@ export function resolveRoutesConfig(raw: unknown): RoutesConfig {
     if (venicePayload !== undefined) route.venicePayload = venicePayload;
     if (maxOutputTokens !== undefined) route.maxOutputTokens = maxOutputTokens;
     if (probe) route.probe = probe;
+    if (baseUrl !== undefined) route.baseUrl = baseUrl;
     routes.push(route);
   });
   return { routes, diagnostics };

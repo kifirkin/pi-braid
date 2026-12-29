@@ -39,6 +39,17 @@ export default [
     ],
     rules: { "no-console": "off" },
   },
+  {
+    // Generated catalog data modules, rewritten whole by
+    // packages/providers/scripts/generate-model-snapshots.mjs and never hand-edited:
+    // their line count tracks how many models upstream serves, not code complexity.
+    // Prettier still checks their formatting through prettier/prettier.
+    files: [
+      "packages/providers/venice-models-snapshot.ts",
+      "packages/providers/commandcode-models-snapshot.ts",
+    ],
+    rules: { "max-lines": "off" },
+  },
   ...(Object.keys(lineBudgetAllowlist).length > 0
     ? [
         {

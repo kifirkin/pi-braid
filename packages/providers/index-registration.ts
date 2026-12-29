@@ -9,8 +9,12 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createProvider } from "@earendil-works/pi-ai";
-import type { Provider } from "@earendil-works/pi-ai";
-import { openAICompletionsApi } from "@earendil-works/pi-ai/compat";
+import type { Api, Provider } from "@earendil-works/pi-ai";
+import {
+  anthropicMessagesApi,
+  openAICompletionsApi,
+  openAIResponsesApi,
+} from "@earendil-works/pi-ai/compat";
 import {
   AGENT_ZERO_ID,
   AGENT_ZERO_KEY_PREFIX,
@@ -26,14 +30,27 @@ import {
   type RouteProbe,
 } from "./ring-lifecycle";
 import {
+  VENICE_ID,
   VENICE_DIRECT_ID,
   VENICE_DIRECT_KEY_PREFIX,
   VENICE_DIRECT_BASE_URL,
   veniceDirectKeyRing,
   directModelConfigs,
 } from "./venice-direct";
-import { loadVeniceCatalog } from "./venice-catalog.js";
+import {
+  resolveVeniceCatalog,
+  resolveAgentZeroBaseUrl,
+} from "./venice-catalog.js";
 import type { VeniceCatalog } from "./venice-catalog.js";
+import {
+  COMMAND_CODE_ID,
+  COMMAND_CODE_KEY_PREFIX,
+  resolveCommandCodeBaseUrl,
+  commandCodeModelConfigs,
+  hasExternalCommandCodePackage,
+  readSettingsPackages,
+} from "./commandcode-provider";
+import { COMMAND_CODE_MODELS_SNAPSHOT } from "./commandcode-models-snapshot";
 import { keyRingAuth, withKeyRingAuth } from "./ring-provider";
 import { bridgeForeignRouteKey } from "./foreign-route-key";
 import { probeRoute } from "./probe.js";
@@ -50,12 +67,16 @@ import { createOutputCeilingReporter, toModels } from "./index-models";
 import { loadBuiltinProviderCatalog } from "./index-glue";
 import { registerRingHealthTool } from "./index-ring-health-tool";
 
-// The route table when settings carry no `routes` key: today's pair (the agent-zero
-// gateway and the venice-direct route), in that order. A configured `routes`
-// array supersedes it entirely.
+// The route table when settings carry no `routes` key: the agent-zero gateway
+// and venice-direct in their historical order, then built-in commandcode.
+// Providers whose key ring has no keys and no stored credential fail pi's
+// auth check and stay out of /model, so naming a route here never puts an
+// unauthenticated provider into the selector. A configured `routes` array
+// supersedes this table entirely.
 const DEFAULT_ROUTES: readonly RouteConfig[] = [
   { provider: AGENT_ZERO_ID, keys: AGENT_ZERO_KEY_PREFIX },
   { provider: VENICE_DIRECT_ID, keys: VENICE_DIRECT_KEY_PREFIX },
+  { provider: COMMAND_CODE_ID, keys: COMMAND_CODE_KEY_PREFIX },
 ];
 
 /** The load-time state the registration phase hands the rest of the factory. */
@@ -89,15 +110,34 @@ export async function registerRoutesAndProviders(
   // registerNativeProvider, which uses the provider's auth resolution directly.
   // The key ring (veniceKeyRing) lives in ring-lifecycle.ts.
 
-  // Venice (userland catalog seam)
-  // The venice model catalog + gateway URL are owner-private and live in the
-  // userland catalog file (see venice-catalog.ts). Without the file the
-  // provider is not registered — the key-ring plumbing still attributes any
-  // venice model ids that appear in events, which is all it needs.
-  const veniceCatalog = loadVeniceCatalog();
-  // Route registration is settings-driven. With no `routes` key, today's pair
-  // is the default (byte-identical to a build without routes); a configured
-  // array supersedes it, in array order.
+  // Venice model catalog: bundled snapshot by default, optional userland file
+  // ($VENICE_CATALOG_FILE or ~/.pi/agent/venice-models.json) as an override.
+  // Never null, so Venice-backed routes register on a fresh install.
+  const veniceResolution = resolveVeniceCatalog();
+  const veniceCatalog = veniceResolution.catalog;
+  // Command Code is built in here unless the user explicitly installed the
+  // standalone pi-commandcode-provider extension, which owns that provider id.
+  const externalCommandCode = hasExternalCommandCodePackage(
+    readSettingsPackages(),
+  );
+  const isBuiltInVeniceRoute = (id: string): boolean =>
+    id === VENICE_DIRECT_ID || id === VENICE_ID;
+  const isBuiltInRoute = (id: string): boolean =>
+    id === AGENT_ZERO_ID ||
+    isBuiltInVeniceRoute(id) ||
+    (id === COMMAND_CODE_ID && !externalCommandCode);
+  const veniceDirectBaseUrl = (route: RouteConfig): string =>
+    (route.baseUrl?.trim() || VENICE_DIRECT_BASE_URL).replace(/\/+$/, "");
+  const agentZeroBaseUrl = (route: RouteConfig): string =>
+    resolveAgentZeroBaseUrl(
+      route.baseUrl,
+      veniceResolution.source === "userland"
+        ? veniceCatalog.baseUrl
+        : undefined,
+    );
+
+  // Route registration is settings-driven: a configured `routes` array is the
+  // whole route table in array order; absent `routes` falls back to DEFAULT_ROUTES.
   const providersSettings = readProvidersSettingsFromSettings();
   const routes: readonly RouteConfig[] = providersSettings.routesConfigured
     ? providersSettings.routes
@@ -105,14 +145,16 @@ export async function registerRoutesAndProviders(
   // The built-in gateway entry is a fallback, not a constant: with an explicit
   // route table the registration table is rebuilt from the configured routes
   // alone, so a route the table does not name is neither attributed nor rotated
-  // to. Without one the fallback is (re)installed — the default pair's
-  // behavior.
+  // to. Without one the fallback is (re)installed.
   if (providersSettings.routesConfigured) clearRouteRegistry();
   else installDefaultGatewayRoute();
   // A configured route opts into the Venice payload tweak through its own
-  // descriptor; the default pair IS the Venice pair, so it keeps the tweak.
+  // descriptor; with no `routes` key the two Venice routes keep their tweak.
   const defaultVenicePayload = !providersSettings.routesConfigured;
-  const catalogModelIds = (veniceCatalog?.models ?? []).map((m) => m.id);
+  const catalogModelIds = veniceCatalog.models.map((m) => m.id);
+  const commandCodeCatalogModelIds = COMMAND_CODE_MODELS_SNAPSHOT.map(
+    (m) => m.id,
+  );
 
   // A route whose provider is built from the Venice catalog (agent-zero, venice-direct)
   // registers its provider here. A route for any other provider is
@@ -127,17 +169,16 @@ export async function registerRoutesAndProviders(
   // the payload tweak follow the owning route's descriptor; no route is
   // recognized by a built-in model-id literal.
   //
-  // The venice-direct route is registered whenever the catalog exists; without
-  // a VENICE_API_KEY credential its auth resolver stays unconfigured and an
-  // engage degrades to the one-shot inert notice.
+  // Without a VENICE_API_KEY or AGENT_ZERO_API_KEY credential a Venice route's
+  // auth resolver stays unconfigured and an engage degrades to the one-shot
+  // inert notice.
   //
   // The pi-ai catalog is fetched only when a route actually needs it (a route
-  // this package does not build itself); the default pair pays nothing for it.
-  // A route pi-ai does not ship either is left exactly as it was: another
-  // extension may own that provider, and this package has nothing to re-point.
+  // this package does not build itself); tables naming only built-in routes
+  // pay nothing for it. A route pi-ai does not ship either is left to its
+  // owning extension (or bridged via its bare env key) as before.
   const needsBuiltinCatalog = routes.some(
-    (route) =>
-      route.provider !== AGENT_ZERO_ID && route.provider !== VENICE_DIRECT_ID,
+    (route) => !isBuiltInRoute(route.provider),
   );
   const builtinCatalog = needsBuiltinCatalog
     ? await loadBuiltinProviderCatalog()
@@ -154,19 +195,24 @@ export async function registerRoutesAndProviders(
   const outageTargets: OutageRouteTarget[] = [];
   for (const route of routes) {
     if (route.provider === AGENT_ZERO_ID) {
-      if (veniceCatalog)
-        outageTargets.push({
-          providerId: AGENT_ZERO_ID,
-          url: veniceCatalog.baseUrl,
-        });
+      outageTargets.push({
+        providerId: AGENT_ZERO_ID,
+        url: agentZeroBaseUrl(route),
+      });
       continue;
     }
-    if (route.provider === VENICE_DIRECT_ID) {
-      if (veniceCatalog)
-        outageTargets.push({
-          providerId: VENICE_DIRECT_ID,
-          url: VENICE_DIRECT_BASE_URL,
-        });
+    if (isBuiltInVeniceRoute(route.provider)) {
+      outageTargets.push({
+        providerId: route.provider,
+        url: veniceDirectBaseUrl(route),
+      });
+      continue;
+    }
+    if (isBuiltInRoute(route.provider)) {
+      outageTargets.push({
+        providerId: route.provider,
+        url: resolveCommandCodeBaseUrl(route.baseUrl),
+      });
       continue;
     }
     const builtin = builtinCatalog.get(route.provider);
@@ -180,6 +226,9 @@ export async function registerRoutesAndProviders(
   // Diagnostics that need the notify sink, which only exists from the first
   // session_start (the same channel the settings and router diagnostics use).
   const ringProviderDiagnostics: string[] = [];
+  if (veniceResolution.diagnostic) {
+    ringProviderDiagnostics.push(veniceResolution.diagnostic);
+  }
   // The same channel for output-budget corrections: a route whose endpoint
   // takes less output than its catalogue claims is a fact the owner should
   // hear once, and quietly, rather than read out of a failed request.
@@ -198,16 +247,16 @@ export async function registerRoutesAndProviders(
 
   for (const route of routes) {
     if (route.provider === AGENT_ZERO_ID) {
-      if (!veniceCatalog) continue; // no catalog ⇒ nothing to register (the fallback entry stands).
+      const baseUrl = agentZeroBaseUrl(route);
       pi.registerProvider(
-        createProvider({
+        createProvider<Api>({
           id: AGENT_ZERO_ID,
           name: "Venice (agent-zero proxy)",
-          baseUrl: veniceCatalog.baseUrl,
+          baseUrl,
           auth: { apiKey: keyRingAuth("Venice API key", veniceKeyRing) },
           models: toModels(
             AGENT_ZERO_ID,
-            veniceCatalog.baseUrl,
+            baseUrl,
             veniceCatalog.models,
             route.maxOutputTokens,
             reportOutputCeiling,
@@ -233,26 +282,26 @@ export async function registerRoutesAndProviders(
       }
       continue;
     }
-    if (route.provider === VENICE_DIRECT_ID) {
-      if (!veniceCatalog) continue;
+    if (isBuiltInVeniceRoute(route.provider)) {
+      const baseUrl = veniceDirectBaseUrl(route);
       pi.registerProvider(
-        createProvider({
-          id: VENICE_DIRECT_ID,
-          name: "Venice (direct)",
-          baseUrl: VENICE_DIRECT_BASE_URL,
+        createProvider<Api>({
+          id: route.provider,
+          name: route.provider === VENICE_ID ? "Venice" : "Venice (direct)",
+          baseUrl,
           auth: {
             apiKey: keyRingAuth("Venice API key", veniceDirectKeyRing),
           },
           models: toModels(
-            VENICE_DIRECT_ID,
-            VENICE_DIRECT_BASE_URL,
+            route.provider,
+            baseUrl,
             directModelConfigs(veniceCatalog.models),
             route.maxOutputTokens,
             reportOutputCeiling,
           ),
           api: withBreakerStreams(
             openAICompletionsApi(),
-            outage.guard(VENICE_DIRECT_ID),
+            outage.guard(route.provider),
           ),
         }),
       );
@@ -267,6 +316,51 @@ export async function registerRoutesAndProviders(
           providerId: route.provider,
           descriptor: route.probe,
           ring: veniceDirectKeyRing,
+        });
+      }
+      continue;
+    }
+    if (route.provider === COMMAND_CODE_ID && !externalCommandCode) {
+      const apiBase = resolveCommandCodeBaseUrl(route.baseUrl);
+      const ring = createRouteRing(route);
+      const guard = outage.guard(route.provider);
+      pi.registerProvider(
+        createProvider<Api>({
+          id: route.provider,
+          name: "Command Code",
+          baseUrl: apiBase,
+          auth: { apiKey: keyRingAuth("Command Code API key", ring) },
+          models: toModels(
+            route.provider,
+            apiBase,
+            commandCodeModelConfigs(COMMAND_CODE_MODELS_SNAPSHOT, apiBase),
+            route.maxOutputTokens,
+            reportOutputCeiling,
+          ),
+          api: {
+            "openai-completions": withBreakerStreams(
+              openAICompletionsApi(),
+              guard,
+            ),
+            "openai-responses": withBreakerStreams(openAIResponsesApi(), guard),
+            "anthropic-messages": withBreakerStreams(
+              anthropicMessagesApi(),
+              guard,
+            ),
+          },
+        }),
+      );
+      registerCatalogRoute(
+        route,
+        commandCodeCatalogModelIds,
+        ring,
+        route.venicePayload ?? false,
+      );
+      if (route.probe) {
+        probeJobs.push({
+          providerId: route.provider,
+          descriptor: route.probe,
+          ring,
         });
       }
       continue;

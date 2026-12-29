@@ -1,13 +1,13 @@
 /**
  * Direct-Venice route.
  *
- * The `agent-zero` provider serves Venice's models through the owner's agent-zero gateway
- * (baseUrl from the userland catalog, keys from the AGENT_ZERO_API_KEY ring).
- * The same models are also reachable through a second, independent route:
- * Venice's own API (https://api.venice.ai/api/v1) with the owner's direct
+ * The `agent-zero` provider serves Venice's models through the agent-zero
+ * gateway (baseUrl from route/env/userland override or the public default,
+ * keys from the AGENT_ZERO_API_KEY ring). The same models are also reachable
+ * through Venice's own API (https://api.venice.ai/api/v1) with the owner's
  * VENICE_API_KEY. This module contributes that route's constants, its key ring
- * and its model configs; index.ts registers the provider, and the route table
- * decides the rotation order.
+ * and its model configs; index-registration.ts registers the provider, and
+ * the route table decides the rotation order.
  *
  * Layering: constants, key ring and model configs live here — no pi-ai import,
  * so the module compiles and unit-tests like ring-lifecycle.ts (CJS, no
@@ -24,6 +24,16 @@ import { createKeyRing } from "./key-ring";
 
 /** Registered provider id for the direct route. */
 export const VENICE_DIRECT_ID = "venice-direct";
+
+/**
+ * Alternate route id for the exact same Venice-own-API provider: configuring
+ * `{ "provider": "venice", "keys": "VENICE_API_KEY" }` in
+ * `braid.providers.routes` registers under `venice` instead of `venice-direct`
+ * so user configs that name `venice` work without an alias map. Never added to
+ * the default routes alongside `venice-direct`, so `VENICE_API_KEY` never
+ * produces two identical model lists.
+ */
+export const VENICE_ID = "venice";
 
 /** Env prefix of the direct route's credential namespace (a route's `keys`). */
 export const VENICE_DIRECT_KEY_PREFIX = "VENICE_API_KEY";
@@ -45,12 +55,11 @@ export const veniceDirectKeyRing = createKeyRing({
 });
 
 /**
- * Model configs for the direct route, derived from the userland catalog (the
- * same data source the gateway provider uses). Gateway model ids and Venice's
+ * Model configs for the direct route, derived from the Venice catalog (the
+ * same model list the gateway provider uses). Gateway model ids and Venice's
  * own ids are identical — the gateway proxies Venice — so no mapping table is
  * needed. Per-model `baseUrl` overrides are stripped so the provider's
- * direct base URL applies to every model (a catalog entry pinning the gateway
- * URL would otherwise leak into this route).
+ * direct base URL applies to every model.
  */
 export function directModelConfigs(
   models: readonly ChatModelConfig[],
