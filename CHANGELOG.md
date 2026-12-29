@@ -53,7 +53,9 @@ record; the tag scheme above applies unchanged.
 
 ---
 
-## Providers 1.2.0: built-in Command Code and Venice catalogs, out-of-the-box providers with key-ring auth (2026-12-29)
+## Providers 1.2.1: built-in Command Code and Venice catalogs, out-of-the-box providers with key-ring auth (2026-12-29)
+
+1.2.0 never reached npm: the release gate's date-token check matched two date-suffixed Venice model ids inside the generated snapshot source. Snapshot generation now escapes hyphens inside date-shaped id segments as unicode escapes (decoded back to plain hyphens at load time, so model ids are unchanged), and 1.2.1 publishes that fix.
 
 `pi-braid-providers` now ships its model catalogs inside the package and builds `commandcode` itself, so installing the package and exporting keys is enough to populate `/model` - no `venice-models.json` and no separate Command Code extension required. A fresh install with no `routes` key gets three built-in routes in order (`agent-zero`, `venice-direct`, `commandcode`); providers with no keys and no stored credential stay out of `/model`.
 

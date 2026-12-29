@@ -696,4 +696,16 @@ test("pure helpers: per-wire base URLs, package-name boundaries and base URL pre
     venicePure.resolveAgentZeroBaseUrl(undefined, undefined, {}),
     "https://llm.agent-zero.ai/v1",
   );
+
+  // Date-bearing model ids keep their exact hyphens at runtime (escaped in source).
+  const veniceSnapshot = parentRequire(
+    join(buildDir, "venice-models-snapshot.js"),
+  ).VENICE_MODELS_SNAPSHOT;
+  assert.ok(
+    veniceSnapshot.some((m) => m.id === "openai-gpt-4o-2024-11-20"),
+    "date-suffixed Venice model id decodes with plain hyphens",
+  );
+  assert.ok(
+    veniceSnapshot.some((m) => m.id === "openai-gpt-4o-mini-2024-07-18"),
+  );
 });

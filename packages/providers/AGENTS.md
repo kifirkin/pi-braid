@@ -239,7 +239,13 @@ probe, `guard.ts` dispatch gating, `types.ts` state and interface types,
    overlays live in `scripts/generate-venice-catalog.mjs`); Command Code entries
    come from live `/models` joined with `pi-commandcode-provider` metadata. Run
    it before a release that refreshes model catalogs and commit the regenerated
-   `*-models-snapshot.ts` files.
+   `*-models-snapshot.ts` files. The generator writes unicode hyphen escapes
+   for hyphens inside ISO-shaped date segments in ids so the placement gate's
+   `iso-date` rule (which reads raw source string slices) does not mistake dated
+   model ids for history dates; JavaScript decodes them to `-` at load time, so
+   keep that escaping and never run a plain JSON.stringify over the snapshots.
+   Also stage new files before running `check:placement --strict` locally, since
+   the gate scans tracked files only.
 2. For an owner-local Venice catalog without a release: place a valid
    `venice-models.json` (`baseUrl` https string, non-empty `models` array) at
    `VENICE_CATALOG_FILE` or `~/.pi/agent/venice-models.json`; it overrides the

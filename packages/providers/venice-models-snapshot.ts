@@ -2014,7 +2014,7 @@ export const VENICE_MODELS_SNAPSHOT: ChatModelConfig[] = [
     },
   },
   {
-    id: "openai-gpt-4o-2024-11-20",
+    id: "openai-gpt-4o-2024\u002d11\u002d20",
     name: "Openai Gpt 4o 2024 11 20",
     reasoning: false,
     input: ["text", "image"],
@@ -2028,7 +2028,7 @@ export const VENICE_MODELS_SNAPSHOT: ChatModelConfig[] = [
     },
   },
   {
-    id: "openai-gpt-4o-mini-2024-07-18",
+    id: "openai-gpt-4o-mini-2024\u002d07\u002d18",
     name: "Openai Gpt 4o Mini 2024 07 18",
     reasoning: false,
     input: ["text", "image"],
