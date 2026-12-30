@@ -29,6 +29,7 @@ import {
   DISCOVERY,
   WORK_ETHIC,
   REPAIR_DISCIPLINE,
+  DELEGATION,
   SELF_MANAGEMENT,
   COMMUNICATION,
   EPISTEMIC_STANCE,
@@ -123,7 +124,14 @@ import { getSessionIdSafe } from "../../../lib/state/extension-state.js";
 export function identitySection(): PromptSection {
   return simpleSection(
     "identity",
-    [IDENTITY_INTRO, WORK_ETHIC, REPAIR_DISCIPLINE, SELF_MANAGEMENT, COMMUNICATION].join("\n\n"),
+    [
+      IDENTITY_INTRO,
+      WORK_ETHIC,
+      REPAIR_DISCIPLINE,
+      DELEGATION,
+      SELF_MANAGEMENT,
+      COMMUNICATION,
+    ].join("\n\n"),
   );
 }
 

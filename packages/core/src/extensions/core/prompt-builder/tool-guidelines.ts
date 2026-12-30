@@ -117,7 +117,9 @@ export const TOOL_GUIDELINES: Record<string, string> = {
 
   // ── orchestrator (default-enabled) ──
   orchestrate:
-    "when: parallel workers share a tree — declare their files so edits don't collide; a worker books any file outside its booked files with orchestrate action=lock-files and does not edit a file the request refused; args: action register-worker/spawn-worker/check-worker/update-worker/list-workers/close-worker/verify-and-merge/lock-files + files",
+    "when: parallel workers share a tree — declare their files so edits don't collide; a worker books any file outside its booked files with orchestrate action=lock-files and does not edit a file the request refused; when-not: default one-shot or background delegation (use subagent); args: action register-worker/spawn-worker/check-worker/update-worker/list-workers/close-worker/verify-and-merge/lock-files + files",
+  subagent:
+    "when: a self-contained read/search/research/review/test task can run in an isolated context, or independent work should run in parallel or background to keep the seat context small; when-not: parallel writers on one git tree (orchestrate); args: task for a new subagent or task_id to query/wait, optional cwd/model/tools/thinking/background/wait_ms/timeout_ms/full_extensions; caveat: returns only distilled final text, background returns a taskId then wakes with a bounded report",
 
   // ── latent-activator (default-enabled) ──
   behavior:

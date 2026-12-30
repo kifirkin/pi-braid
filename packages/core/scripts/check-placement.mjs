@@ -196,6 +196,12 @@ const EXCLUSIONS = [
     reason: "extension registry — wires every extension by id, as check-deps.mjs exempts it",
   },
   {
+    path: "packages/core/src/extensions/core/subagent/",
+    classes: ["domain-literal"],
+    reason:
+      "the `subagent` tool surface launches an isolated child in the non-seat role; its launch-marker prose is the same fact the orchestrator owns",
+  },
+  {
     path: "packages/core/src/extensions/core/prompt-builder/tool-guidelines.ts",
     classes: ["domain-literal"],
     reason: "tool reflection text; must mirror TOOLS.md entries, orchestrate included",
@@ -311,7 +317,7 @@ const EXCLUSIONS = [
 // ratchet: strict mode fails when the list exceeds it. Raising the number is
 // a deliberate edit to this constant, visible in review, never a side effect
 // of adding an entry.
-const EXCLUSION_BUDGET = 25;
+const EXCLUSION_BUDGET = 26;
 
 // ── File collection ──────────────────────────────────────────────────────────────────────
 

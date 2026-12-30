@@ -21,6 +21,7 @@ import coreAgentEnvFn from "./core/agent-environment/index.js";
 import coreBashCwdFn from "./core/bash-cwd/index.js";
 import coreFileToolShapeFn from "./core/file-tool-shape/index.js";
 import coreRunToolFn from "./core/run-tool/index.js";
+import coreSubagentFn from "./core/subagent/index.js";
 import coreFilterToolFn from "./core/filter/index.js";
 import coreSinkToolFn from "./core/sink/index.js";
 import coreFeedToolFn from "./core/feed/index.js";
@@ -134,6 +135,11 @@ export const MANIFEST: ManifestEntry[] = [
     id: "feed",
     fn: coreFeedToolFn,
     desc: "feed tool - one program's stdout as another program's stdin",
+  },
+  {
+    id: "subagent",
+    fn: coreSubagentFn,
+    desc: "subagent tool - one-call isolated subagent execution (foreground or background)",
   },
   {
     id: "bash-cwd",
