@@ -5,6 +5,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { SettingsManager, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { createLogger } from "../../../lib/core/logger.js";
 import { sendTrackedMessage } from "../../../lib/utils/injection-tracker.js";
 import { getExtensionState } from "../../../lib/state/extension-state.js";
@@ -32,6 +33,20 @@ import { queueProposal } from "./proposal-gate.js";
 import { emitTickProposals, mergedSiblingsOf, type AdmittedProposal } from "./tick-merge.js";
 
 const log = createLogger("context-lifecycle");
+
+/**
+ * Whether pi-core native compaction owns automatic compaction. Defaults to
+ * true on a read failure, mirroring pi's own default: when the mode is
+ * unknown, native compaction owns the loop.
+ */
+export function nativeCompactionEnabled(ctx: ExtensionContext): boolean {
+  try {
+    const cwd = (ctx as { cwd?: string }).cwd || process.cwd();
+    return SettingsManager.create(cwd, getAgentDir()).getCompactionEnabled();
+  } catch {
+    return true;
+  }
+}
 
 // Re-entrancy guard for before_agent_start. Per-session so a stale
 // 'true' from a crashed previous turn can't poison the next session.
@@ -239,13 +254,19 @@ export function registerBeforeAgentStart(pi: ExtensionAPI): void {
             state(ctx).compactNudgeEscalationSteps >= COMPACT_ESCALATION_THRESHOLD &&
             usage >= COMPACT_ESCALATION_USAGE
           ) {
-            log.warn(
-              `Escalating: auto-compacting (${state(ctx).compactNudgeEscalationSteps} steps with no context tool, ` +
-                `usage=${usage.toFixed(0)}%)`,
-            );
-            await executeAutoCompact(pi, ctx);
-            state(ctx).compactNudgeEscalationSteps = 0;
-            state(ctx).compactNudgeActive = false;
+            if (nativeCompactionEnabled(ctx)) {
+              log.debug("Escalation skipped: pi compaction.enabled=true owns automatic compaction");
+              state(ctx).compactNudgeEscalationSteps = 0;
+              state(ctx).compactNudgeActive = false;
+            } else {
+              log.warn(
+                `Escalating: auto-compacting (${state(ctx).compactNudgeEscalationSteps} steps with no context tool, ` +
+                  `usage=${usage.toFixed(0)}%)`,
+              );
+              await executeAutoCompact(pi, ctx);
+              state(ctx).compactNudgeEscalationSteps = 0;
+              state(ctx).compactNudgeActive = false;
+            }
           } else {
             // Normal: send compact nudge
             sendCompactNudge(pi, ev, usage, contextTokens);

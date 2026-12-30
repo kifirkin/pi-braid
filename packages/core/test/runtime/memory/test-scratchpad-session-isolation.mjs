@@ -353,7 +353,7 @@ await test("(b2) session_compact emits no Persist-them-now whisper for foreign l
     const body = bodyOf(entry);
     assert.doesNotMatch(
       body,
-      /not yet persisted|Persist them now/,
+      /not yet persisted|Persist them now|remain in scratchpad/,
       `compact must not announce foreign learnings:\n${body}`,
     );
   }
@@ -380,7 +380,7 @@ await test("(b2) session_compact emits no Persist-them-now whisper for foreign l
       const body = bodyOf(entry);
       assert.doesNotMatch(
         body,
-        /not yet persisted|Persist them now/,
+        /not yet persisted|Persist them now|remain in scratchpad/,
         `compact must skip a pad not bound to this session:\n${body}`,
       );
     }
@@ -431,9 +431,15 @@ await test("(c) session A reloads its own learnings and whispers its own unpersi
 
   const after = await emitCompact(pi, ctxA2);
   const bodies = after.map(bodyOf);
+  const learningWhisper = bodies.find((b) => b.includes("own unpersisted learning"));
   assert.ok(
-    bodies.some((b) => b.includes("own unpersisted learning") && b.includes("Persist them now")),
-    `session A must be told to persist its own unpersisted learning; got:\n${bodies.join("\n---\n")}`,
+    learningWhisper && learningWhisper.includes("remain in scratchpad"),
+    `session A must be told its own unpersisted learning remains in scratchpad; got:\n${bodies.join("\n---\n")}`,
+  );
+  assert.ok(
+    !learningWhisper.includes('tags=["pattern", "session"]') &&
+      !learningWhisper.includes('memory_store(content='),
+    "compact must not instruct a long-term memory_store call with a session tag",
   );
   assert.ok(
     bodies.some((b) => b.includes("Re-orient")),

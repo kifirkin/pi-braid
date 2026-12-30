@@ -65,7 +65,9 @@ export function buildCompactionInstructions(audit: any): string[] {
 
   // 5. Memory hint
   instructions.push(
-    "After compaction: consider storing key learnings in memory for cross-session continuity.",
+    "After compaction: keep session-local state in scratchpad (goal, plan, notes); " +
+      "store in memory only reusable cross-session facts and patterns, and pass " +
+      "supersedes when replacing an existing memory.",
   );
 
   return instructions;

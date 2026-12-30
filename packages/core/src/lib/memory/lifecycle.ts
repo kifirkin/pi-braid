@@ -16,6 +16,11 @@
 import type { CognitiveMemoryEntry, CognitiveMemoryType, CognitiveMemoryStore } from "./types.js";
 import { jaccardSimilarity } from "./utils.js";
 import { getMemoryReservedProvenance } from "../config/braid-settings.js";
+import {
+  classifySemanticMemory,
+  hasExplicitDurability,
+  type SemanticMemoryGateOptions,
+} from "./semantic-gate.js";
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -51,7 +56,10 @@ export function findExactDuplicate(
  * Decide whether a new memory should be stored, given existing memories.
  *
  * Rules:
- *   - error/goal memories are always stored (high-signal types)
+ *   - the semantic gate decides ephemeral content: session-local status/goal
+ *     logs, transient provider errors and unscoped goals are rejected unless
+ *     the caller supplied explicit durability (ttl or a standing/owner-directive
+ *     tag); durable error memories with a reusable mechanism still store;
  *   - auto-captured enforcement memories are rejected (generic noise)
  *   - memories shorter than 20 chars are rejected
  *   - duplicate detection via jaccard similarity (60% for same type,
@@ -61,10 +69,16 @@ export function shouldStore(
   content: string,
   type: CognitiveMemoryType,
   existingMemories: CognitiveMemoryEntry[],
+  options?: SemanticMemoryGateOptions,
 ): boolean {
-  if (type === "error" || type === "goal") return true;
-  if (GENERIC_CONTENT_PATTERNS.some((p) => p.test(content))) return false;
-  if (content.trim().length < 20) return false;
+  const gate = classifySemanticMemory(content, type, {
+    ...options,
+    existingMemories,
+  });
+  if (!gate.allowed) return false;
+  const explicitDurable = hasExplicitDurability(options);
+  if (!explicitDurable && GENERIC_CONTENT_PATTERNS.some((p) => p.test(content))) return false;
+  if (!explicitDurable && content.trim().length < 20) return false;
 
   const SIMILARITY_THRESHOLD = 0.6;
   const duplicate = existingMemories.find((m) => {

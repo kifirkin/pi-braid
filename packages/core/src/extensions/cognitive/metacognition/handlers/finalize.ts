@@ -214,12 +214,15 @@ Run \`verify()\` again after fixing the issues, or set \`completed: true\` to fi
       }
 
       if (persistedCount > 0) {
-        messages.push(`\n📚 **${persistedCount} learning(s) auto-persisted to memory.**`);
-      } else if (unpersistedLearnings) {
         messages.push(
-          `\n📚 **${unpersistedLearnings} learning(s) could not be auto-persisted.** ` +
-            `Call \`memory_store(content=..., memoryType=..., tags=...)\` ` +
-            `manually, or the next finalize will retry.`,
+          `\n📚 **${persistedCount} durable learning(s) auto-persisted to long-term memory.**`,
+        );
+      }
+      if (unpersistedLearnings) {
+        messages.push(
+          `\n📝 **${unpersistedLearnings} learning(s) kept in scratchpad (session-local).** ` +
+            `Only learnings tagged durable, cross-session, or standing auto-persist; ` +
+            `use memory_store for reusable cross-session knowledge.`,
         );
       }
 

@@ -95,7 +95,13 @@ export class CognitiveMemoryCore extends CognitiveMemoryBase {
       if (!supersededEntries.includes(target)) supersededEntries.push(target);
     }
 
-    if (!shouldStore(content, type, this.memoryStore.memories)) {
+    if (
+      !shouldStore(content, type, this.memoryStore.memories, {
+        tags: options?.tags,
+        ttl: options?.ttl,
+        supersedes: options?.supersedes,
+      })
+    ) {
       throw new Error("Duplicate or low-utility content");
     }
 

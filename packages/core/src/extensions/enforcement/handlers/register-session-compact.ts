@@ -212,20 +212,18 @@ export function registerSessionCompactHandler(pi: ExtensionAPI): void {
                 pi,
                 ctx,
                 `Context compacted at turn ${compactTurn}. ` +
-                  `${unpersisted.length} key learning(s) not yet persisted:\n\n` +
-                  unpersisted
-                    .map(
-                      (l: any) =>
-                        `- memory_store(content="${l.content}", memoryType="insight", tags=["${l.category}", "session"])`,
-                    )
-                    .join("\n") +
-                  `\n\nPersist them now.`,
+                  `${unpersisted.length} key learning(s) remain in scratchpad (session-local):\n\n` +
+                  unpersisted.map((l: any) => `- [${l.category}] ${l.content}`).join("\n") +
+                  `\n\nKeep session-local learnings in scratchpad ` +
+                  `(scratchpad action="add_note" or action="add_learning"). ` +
+                  `Call memory_store only for durable cross-session knowledge, ` +
+                  `and never tag a long-term memory "session".`,
                 false,
                 { deliverAs: "nextTurn" },
               );
               enforcementSignals[SIGNAL_KEYS.unpersisted_learnings] = {
                 turn: getState(ctx).currentTurn,
-                text: `${unpersisted.length} key learning(s) not yet persisted`,
+                text: `${unpersisted.length} key learning(s) remain in scratchpad`,
                 acted: false,
               };
               eventBus.emit({

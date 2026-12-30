@@ -118,16 +118,30 @@ export function getCodemodeCompactEnabled(): boolean {
 }
 
 // ── prompt prefix trims (braid.prompt.catalogFirstSentence / toolsGuidanceCompact) ──
-// Two opt-in size levers over the seat prefix, both shipped OFF. Only the
-// literal boolean true enables a lever: a string "true" is a typo, not a
-// decision, and a typo must never move prompt text.
+// Two size levers over the seat prefix, both shipped ON: the skills catalog is
+// nearly half the prompt and the tools inventory a further quarter. Only a
+// literal boolean decides a lever; an absent key or any other value keeps the
+// default, and an explicit false restores the uncompacted rendering.
+
+export const CATALOG_FIRST_SENTENCE_DEFAULT = true;
+export const TOOLS_GUIDANCE_COMPACT_DEFAULT = true;
+
+/** Pure resolver for braid.prompt.catalogFirstSentence. */
+export function resolveCatalogFirstSentence(raw: unknown): boolean {
+  return typeof raw === "boolean" ? raw : CATALOG_FIRST_SENTENCE_DEFAULT;
+}
+
+/** Pure resolver for braid.prompt.toolsGuidanceCompact. */
+export function resolveToolsGuidanceCompact(raw: unknown): boolean {
+  return typeof raw === "boolean" ? raw : TOOLS_GUIDANCE_COMPACT_DEFAULT;
+}
 
 /** Whether the skills catalog renders each row's first sentence only. */
 export function getCatalogFirstSentence(): boolean {
-  return readSettings().braid?.prompt?.catalogFirstSentence === true;
+  return resolveCatalogFirstSentence(readSettings().braid?.prompt?.catalogFirstSentence);
 }
 
 /** Whether the Available tools inventory renders each row at half length. */
 export function getToolsGuidanceCompact(): boolean {
-  return readSettings().braid?.prompt?.toolsGuidanceCompact === true;
+  return resolveToolsGuidanceCompact(readSettings().braid?.prompt?.toolsGuidanceCompact);
 }
