@@ -370,6 +370,7 @@ export function createApiHandler({
   deskDir = DEFAULT_DESK_DIR,
   bodyLimitBytes = MAX_BODY_BYTES,
   conversation = null,
+  game = null,
   now = Date.now,
 } = {}) {
   if (!daemon) throw new Error("api: daemon surface is required");
@@ -558,6 +559,24 @@ export function createApiHandler({
         if (!requestAuthorized(req, token)) {
           sendJson(res, 401, { ok: false, reason: "unauthorized" });
           return;
+        }
+        if (
+          game &&
+          typeof game.handleGame === "function" &&
+          pathname.startsWith("/v1/game/")
+        ) {
+          const handled = await game.handleGame({
+            req,
+            res,
+            pathname,
+            url,
+            readJsonBody,
+            sendJson,
+            isJsonContentType,
+            bodyLimitBytes,
+            sendTooLarge,
+          });
+          if (handled) return;
         }
         if (pathname === "/v1/snapshot" && req.method === "GET") {
           sendJson(res, 200, daemon.snapshot());

@@ -2012,6 +2012,13 @@ export function createControllerLoop({
         await noteCursorAfterAction(normalized.action ?? decision.action);
       }
       captureShellResult(record);
+      if (
+        (normalized.action === "game_skill" ||
+          normalized.action === "stop_game_skill") &&
+        record?.effect?.handle
+      ) {
+        entry.skillHandle = String(record.effect.handle);
+      }
       const result = recordAttempt(record, entry, frame, state, at, {
         actionAttempt: true,
       });

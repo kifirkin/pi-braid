@@ -28,6 +28,7 @@ import { resolveNonPressableClickPoint } from "./executor.mjs";
 import { validateLaunchBinaryParams } from "./launch-intent.mjs";
 import { createLaunchBinaryAdapter } from "./launch-adapter.mjs";
 import { createRunShellTool } from "./tools.mjs";
+import { createGameApi } from "./game-api.mjs";
 import {
   DEFAULT_LANGUAGES,
   buildState,
@@ -1168,8 +1169,10 @@ export function createLiveSender({
   launchBinary = null,
   async: asyncSender = false,
   signal = null,
+  game = null,
 } = {}) {
   const patterns = resolveSafetyPatterns(safety);
+  let resolvedGame = game;
   const invoke = makeRunner("input", {
     run,
     binary,
@@ -1178,6 +1181,11 @@ export function createLiveSender({
     timeoutMs,
   });
   let resolvedLaunch = null;
+
+  function gameApiImpl() {
+    if (!resolvedGame) resolvedGame = createGameApi({});
+    return resolvedGame;
+  }
 
   function launchImpl() {
     if (!resolvedLaunch) {
@@ -1275,6 +1283,56 @@ export function createLiveSender({
         safetyViolation: refusal !== "confirmation_required",
         reason: refusal,
       };
+    }
+    if (kind === "game_skill" || kind === "stop_game_skill") {
+      try {
+        const engine = gameApiImpl().getSkills();
+        if (kind === "game_skill") {
+          const result = engine.startSkill({
+            kind: params.kind,
+            params: params.params,
+            profile: params.profile ?? null,
+          });
+          if (result.status === "rejected") {
+            return {
+              ok: false,
+              refused: false,
+              reason: result.error ?? "game_skill_rejected",
+            };
+          }
+          return {
+            ok: true,
+            kind,
+            effect: {
+              kind: "game_skill",
+              handle: result.handle,
+              skillKind: result.kind,
+            },
+            handle: result.handle,
+            status: result.status,
+          };
+        }
+        const handle = typeof params.handle === "string" ? params.handle : null;
+        const stopped = handle
+          ? engine.stopSkill(handle, "planner_stop")
+          : engine.stopAllSkills("planner_stop");
+        return Promise.resolve(stopped).then((res) => ({
+          ok: true,
+          kind,
+          effect: {
+            kind: "stop_game_skill",
+            handle: handle ?? "all",
+            stopped: res,
+          },
+        }));
+      } catch (err) {
+        return {
+          ok: false,
+          refused: false,
+          reason: "game_skill_error",
+          error: String(err?.message ?? err).slice(0, 200),
+        };
+      }
     }
     if (kind === "launch_binary") {
       if (patterns.mode === "yolo") {

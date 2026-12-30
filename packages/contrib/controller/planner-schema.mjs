@@ -1,3 +1,5 @@
+import { SKILL_KINDS } from "./game-skills.mjs";
+
 export const PLANNER_ACTION_TYPES = Object.freeze([
   "type_text",
   "key",
@@ -10,8 +12,27 @@ export const PLANNER_ACTION_TYPES = Object.freeze([
   "focus_window",
   "wait",
   "sequence",
+  "game_skill",
+  "stop_game_skill",
   "ask",
   "done",
+]);
+
+export const GAME_SKILL_FORBIDDEN_KEYS = Object.freeze([
+  "bash",
+  "shell",
+  "command",
+  "cmd",
+  "exec",
+  "execute",
+  "spawn",
+  "binary",
+  "script",
+  "eval",
+  "run",
+  "args",
+  "cwd",
+  "env",
 ]);
 
 const MODIFIER_ORDER = ["cmd", "ctrl", "alt", "shift"];
@@ -219,6 +240,109 @@ function normalizeKeyStep(raw) {
       holdMs,
     },
   };
+}
+
+function cleanBoundedObject(value, { maxBytes, maxDepth, forbiddenKeys }) {
+  const forbidden = new Set(forbiddenKeys);
+  let nodes = 0;
+  function walk(raw, depth) {
+    if (nodes > 2000) return { ok: false };
+    nodes += 1;
+    if (depth > maxDepth) return { ok: false };
+    if (raw === null || raw === undefined) return { ok: true, value: null };
+    if (typeof raw === "string") {
+      if (raw.length > 2000 || raw.includes("\0")) return { ok: false };
+      return { ok: true, value: raw };
+    }
+    if (typeof raw === "number") {
+      if (!Number.isFinite(raw)) return { ok: false };
+      return { ok: true, value: raw };
+    }
+    if (typeof raw === "boolean") return { ok: true, value: raw };
+    if (Array.isArray(raw)) {
+      if (raw.length > 200) return { ok: false };
+      const out = [];
+      for (const item of raw) {
+        const cleaned = walk(item, depth + 1);
+        if (!cleaned.ok) return { ok: false };
+        out.push(cleaned.value);
+      }
+      return { ok: true, value: out };
+    }
+    if (isPlainObject(raw)) {
+      const keys = Object.keys(raw);
+      if (keys.length > 64) return { ok: false };
+      const out = {};
+      for (const key of keys) {
+        if (forbidden.has(key.toLowerCase())) return { ok: false };
+        if (key.length > 64) return { ok: false };
+        const cleaned = walk(raw[key], depth + 1);
+        if (!cleaned.ok) return { ok: false };
+        out[key] = cleaned.value;
+      }
+      return { ok: true, value: out };
+    }
+    return { ok: false };
+  }
+  const walked = walk(value, 0);
+  if (!walked.ok) return { ok: false };
+  let encoded;
+  try {
+    encoded = JSON.stringify(walked.value);
+  } catch {
+    return { ok: false };
+  }
+  if (typeof encoded !== "string" || encoded.length > maxBytes) {
+    return { ok: false };
+  }
+  return { ok: true, value: walked.value };
+}
+
+/** Validate a game_skill action spec (shared by planner validation and the
+ *  executor). Params are a bounded plain object with no shell/command fields. */
+export function normalizeGameSkill(raw) {
+  if (!isPlainObject(raw)) return fail("not_object");
+  const kindRaw = raw.kind ?? raw.skill;
+  if (typeof kindRaw !== "string" || !SKILL_KINDS.includes(kindRaw.trim())) {
+    return fail("invalid_skill_kind");
+  }
+  const kind = kindRaw.trim();
+  const paramsRaw = raw.params === undefined ? {} : raw.params;
+  if (!isPlainObject(paramsRaw)) return fail("invalid_skill_params");
+  const params = cleanBoundedObject(paramsRaw, {
+    maxBytes: 4096,
+    maxDepth: 4,
+    forbiddenKeys: GAME_SKILL_FORBIDDEN_KEYS,
+  });
+  if (!params.ok) return fail("invalid_skill_params");
+  const proposal = { action: "game_skill", kind, params: params.value };
+  if (raw.profile !== undefined && raw.profile !== null) {
+    if (!isPlainObject(raw.profile)) return fail("invalid_skill_profile");
+    const profile = cleanBoundedObject(raw.profile, {
+      maxBytes: 2048,
+      maxDepth: 4,
+      forbiddenKeys: GAME_SKILL_FORBIDDEN_KEYS,
+    });
+    if (!profile.ok) return fail("invalid_skill_profile");
+    proposal.profile = profile.value;
+  }
+  return { ok: true, proposal };
+}
+
+export function normalizeStopGameSkill(raw) {
+  if (!isPlainObject(raw)) return fail("not_object");
+  const handleRaw = raw.handle ?? raw.id;
+  if (handleRaw === undefined || handleRaw === null || handleRaw === "") {
+    return { ok: true, proposal: { action: "stop_game_skill" } };
+  }
+  if (typeof handleRaw !== "string" || handleRaw.length > 80) {
+    return fail("invalid_skill_handle");
+  }
+  const handle = handleRaw.trim();
+  if (!/^[a-zA-Z0-9._-]+$/.test(handle)) {
+    return fail("invalid_skill_handle");
+  }
+  return { ok: true, proposal: { action: "stop_game_skill", handle } };
 }
 
 function validateSequence(raw, context, maxSequenceSteps) {
@@ -506,6 +630,16 @@ function validateInner(raw, context) {
           estimatedDurationMs: seq.total,
         },
       };
+    }
+    case "game_skill": {
+      const normalized = normalizeGameSkill(raw);
+      if (!normalized.ok) return normalized;
+      return { proposal: normalized.proposal };
+    }
+    case "stop_game_skill": {
+      const normalized = normalizeStopGameSkill(raw);
+      if (!normalized.ok) return normalized;
+      return { proposal: normalized.proposal };
     }
     case "ask": {
       if (typeof raw.question !== "string") return fail("invalid_question");

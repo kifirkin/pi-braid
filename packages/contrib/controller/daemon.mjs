@@ -21,6 +21,7 @@ import { connect } from "node:net";
 import { join, resolve } from "node:path";
 
 import { createApiHandler, loadOrCreateDaemonToken } from "./api.mjs";
+import { createGameApi } from "./game-api.mjs";
 import { startCapsuleBridge } from "./capsule/capsule-bridge.mjs";
 import { createChatBrain } from "./chat-brain.mjs";
 import { createConversation } from "./conversation.mjs";
@@ -410,6 +411,7 @@ export function createControllerDaemon({
   let server = null;
   let events = null;
   let apiHandle = null;
+  let gameApi = null;
   let tokenInfo = null;
   let confirmTimer = null;
   let announcedConfirmId = null;
@@ -1249,6 +1251,7 @@ export function createControllerDaemon({
         now: clock,
       });
       recoverOnStartup();
+      gameApi = createGameApi({ config: effectiveConfig.game });
       apiHandle = createApiHandler({
         daemon: surface,
         conversation: {
@@ -1260,6 +1263,7 @@ export function createControllerDaemon({
         heartbeatMs: effectiveConfig.events?.heartbeatMs,
         clientQueue: effectiveConfig.events?.clientQueue,
         deskDir,
+        game: gameApi,
         now: clock,
       });
       server = createServer(apiHandle.handle);
@@ -1378,6 +1382,14 @@ export function createControllerDaemon({
       } catch {
         // Closing a client that went away needs no retry.
       }
+    }
+    if (gameApi) {
+      try {
+        await gameApi.close();
+      } catch {
+        // Closing an idle game helper needs no retry.
+      }
+      gameApi = null;
     }
     const active = supervisor.activeRun();
     if (active) {

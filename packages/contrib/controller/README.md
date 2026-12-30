@@ -27,6 +27,7 @@ a pi extension.
 | `vision-transport.mjs`                                                                                                                                                               | System One and vision-chat transports for the vision arm (image data URI path)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `perception/perception.mjs`, `perception/ocr.swift`, `perception/ocr-helper.mjs`                                                                                                     | Vision OCR helper wrapper (single image, warm `--batch` and framed request protocol, resident runner), and `buildState` compaction from AX nodes and OCR lines                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `adapters.mjs`, `adapters/*.swift`                                                                                                                                                   | live capture, accessibility tree (frontmost or targeted `--pid`/`--app`, with `axPath`/`pressable`) and input helpers compiled with `swiftc`, adapters, the gated live sender and `perceiveLive`                                                                                                                                                                                                                                                                                                                                                                                |
+| `adapters/game-agent.swift`, `game-helper.mjs`, `game-skills.mjs`, `game-api.mjs`                                                                                                    | persistent NDJSON game agent (cached window frames, luma/JPEG/RGBA encoding, held keys, drag, relative deltas, watchdog and panic release), lazy Node client, fire-and-forget reflex skill engine (`hold_drive`, `tile_sequence`, `key_macro`, `box_drag_select`) and `/v1/game/*` routes for target, frames, MJPEG, skills and panic release                                                                                                                                                                                                                                   |
 | `cli.mjs`                                                                                                                                                                            | one CLI entry: `perceive`, `decide`, `replay`, `run`, `confirm`, `voice`, `chat`, `bench`, `status`, `config check`, `probe`, `daemon start`, `daemon status`                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `conversation.mjs`, `chat-brain.mjs`                                                                                                                                                 | text conversation lane: `createConversation` auto/chat/new/steer routing into `run` supervisor or chat model (`chat-brain.mjs` shared with voice), clause-level `classifyTextInput` intent routing (bare app mentions and how-to questions stay in chat), `needsScreenContext` read-only screen questions (`perceiveScreen` injection, live-disabled short-circuit and prompt-injection delimiters), `goalStatus`/`pendingConfirm` status context, `POST`/`GET /v1/chat`, and terminal chat (`cli.mjs chat` or `node conversation.mjs`, `--standalone` for non-live local loop) |
 | `status.mjs`                                                                                                                                                                         | `buildControllerStatus` snapshot over the effective config, provider key presence, runs dir counts, helper availability and the confirm mailbox pending state; `writeControllerStatusFile` atomic `status.json` writer                                                                                                                                                                                                                                                                                                                                                          |
@@ -66,6 +67,12 @@ a pi extension.
   escalates `command_missing` rather than inventing a command. Key intents
   carry `holdMs` (0..3000; directional arrows default to 120 ms, other single
   keys to 30 ms). `buildQuestions` also accepts `{ runShellEnabled: true }`.
+- `game-helper.mjs`: `createGameHelper`, `ensureGameBinary`, `gameBinaryPath`,
+  `GameLineBuffer`, `parseResponseLine`, `GameHelperError`, `GAME_AGENT_SOURCE`.
+- `game-skills.mjs`: `createSkillEngine`, `SKILL_KINDS`, `decodeLuma`, `roiMean`,
+  `darknessCentroid`, `DEFAULT_STREAM_FPS`, `DEFAULT_MAX_CONCURRENT_SKILLS`.
+- `game-api.mjs`: `createGameApi`, `mountGameRoutes`, `DEFAULT_GAME_CONFIG`,
+  `MAX_MJPEG_CLIENTS`.
 - `config.mjs`: `loadConfig`, `validateConfig`, `applyEnvOverrides`, `defaultConfig`,
   `compileSafety`, `defaultConfigPath`, `resolveConfigPath`, `resolveAuditDir`,
   `resolveConfirmStateDir`, `braidRoot`, `DEFAULT_CONFIRM`, `DEFAULT_TOOLS`,
@@ -512,8 +519,10 @@ section (`enabled false`, `pollMs 800`, `position "top-center"`, `theme "system"
 `host "127.0.0.1"`, `port 8792`, `tokenFile null`; `host` accepts only
 `127.0.0.1` or `::1` and every other host fails validation) and the `events`
 section (`ring 2000`, `maxBytes 4194304`, `clientQueue 256`, `heartbeatMs`
-15000). A legacy `games` section in an existing config file is ignored and
-stripped silently rather than rejected. Unknown keys warn;
+15000), and the `game` section (`enabled true`, `streamFps 8`,
+`keyWatchdogMs 3000`, `maxConcurrentSkills 2`; `enabled false` returns 503
+from `/v1/game/*`). A legacy `games` section in an existing config file is
+ignored and stripped silently rather than rejected. Unknown keys warn;
 wrong types or out-of-range values fail naming the key path. `JEV_CONTROLLER_*`
 environment variables override thresholds, timeouts, OCR mode/languages/persistent, the
 provider pin, `JEV_CONTROLLER_LIVE_ENABLED`, `JEV_CONTROLLER_LOOP_MAX_STEPS`,
@@ -521,6 +530,29 @@ provider pin, `JEV_CONTROLLER_LIVE_ENABLED`, `JEV_CONTROLLER_LOOP_MAX_STEPS`,
 `JEV_CONTROLLER_DAEMON_PORT`, `JEV_CONTROLLER_DAEMON_TOKEN_FILE` and the
 `JEV_CONTROLLER_EVENTS_RING` / `_MAX_BYTES` / `_CLIENT_QUEUE` / `_HEARTBEAT_MS`
 fields. See `DESIGN.md` for the full table.
+
+## Game infrastructure
+
+`game-agent.swift` is one long-lived NDJSON process per controller: it captures
+the target window on a background timer (default 100 ms, minimum 50 ms), caches
+one RGBA buffer, and answers `frame` with luma, JPEG or RGBA bytes in-process
+and without spawning Swift helpers per call. Input ops cover `key_down`,
+`key_up`, `key_tap`, `mouse_down`, `mouse_up`, `move_to`, `relative_move`
+(sets cursor delta and mouse event delta fields) and interpolated `drag`. Held
+keys are tracked and released on `stop_stream`, `panic_release`, stdin EOF and
+an input-silence watchdog (default 3000 ms).
+
+`game-skills.mjs` runs fire-and-forget skills (`key_macro`, `hold_drive`,
+`tile_sequence`, `box_drag_select`) asynchronously with bounded concurrency
+(default 2), cancellation, progress and telemetry. Game offsets come from the
+caller profile, never hardcoded coordinates.
+
+Daemon routes under `/v1/game/*` (same loopback origin and bearer/cookie auth
+as the rest of `/v1`): `POST /v1/game/target`, `GET /v1/game/frame` (JSON
+base64), `GET /v1/game/frame.jpg` (binary JPEG with `X-Width`, `X-Height` and
+`X-Bounds`), `GET /v1/game/frames.mjpeg` (at most 3 concurrent clients),
+`POST /v1/game/skill`, `GET /v1/game/skill?id=...`, `POST /v1/game/skill/stop`,
+`GET /v1/game/skills` and `POST /v1/game/release`.
 
 ## Tests
 
