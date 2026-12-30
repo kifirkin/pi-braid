@@ -75,7 +75,7 @@ const profileMod = await import(
   `file://${join(REPO_DIST, "extensions", "context-management", "index.js")}`
 );
 
-const { PROFILES, PROFILE_NAMES, applyProfile, ensureDiscoveryTool } = profileMod;
+const { PROFILES, PROFILE_NAMES, ROLE_FAMILY, applyProfile, ensureDiscoveryTool } = profileMod;
 const MODEL = getModel("anthropic", "claude-sonnet-4-5");
 
 /** The discovery tool every braid session has to carry. */
@@ -149,9 +149,10 @@ const NOT_REGISTERED_HERE = new Map([
 ]);
 
 /**
- * The seat's role family: deferred at registration, declared again by the seat
- * profile at session start. A worker never carries them, so each is one
- * search away instead of a permanent declaration.
+ * The seat's deferred role family: deferred at registration, declared again by
+ * the seat profile at session start. A worker never carries them, so each is
+ * one search away instead of a permanent declaration. The born-visible
+ * `subagent` member of `ROLE_FAMILY.seat` is asserted separately below.
  */
 const SEAT_FAMILY = [
   "health_maintenance",
@@ -385,6 +386,8 @@ await test("the seat profile declares the seat family", async () => {
     assert.equal(tool.exposure, "deferred", `${name} is deferred at registration`);
     assert.ok(boot.active.includes(name), `${name} must be declared in a seat session`);
   }
+  assert.ok(ROLE_FAMILY.seat.includes("subagent"), "the seat role family names subagent");
+  assert.ok(boot.active.includes("subagent"), "subagent must be declared in a seat session");
 });
 
 await test("a worker session comes up without the seat family", async () => {

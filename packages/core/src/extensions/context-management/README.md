@@ -36,10 +36,10 @@ removing one would remove the capability instead of deferring it.
 The **role defaults** are applied at session start and selected by the launch
 marker, not by name:
 
-| Role     | Declares                                                        |
-| -------- | --------------------------------------------------------------- |
-| `seat`   | The seat family: dispatch, reasoning, self-observation, waiting |
-| `worker` | Nothing beyond the registration-born set                        |
+| Role     | Declares                                                                    |
+| -------- | --------------------------------------------------------------------------- |
+| `seat`   | The seat family: dispatch, delegation, reasoning, self-observation, waiting |
+| `worker` | Nothing beyond the registration-born set                                    |
 
 `set_tool_profile` switches among the **named profiles**:
 
@@ -52,8 +52,10 @@ marker, not by name:
 | `browser`   | Web browsing, UI testing             |
 | `deep`      | Deep code analysis, dependency graph |
 
-The role family is a list of deferred tools keyed by role; the named profiles
-are exact sets. See `PROFILES` and `ROLE_FAMILY` in `profiles.ts`.
+The role family lists the seat's protocol tools keyed by role: deferred tools
+plus the born-visible `subagent`, which the additive assertion restores if a
+sibling's `setActiveTools` call drops it. The named profiles are exact sets.
+See `PROFILES` and `ROLE_FAMILY` in `profiles.ts`.
 
 ## How It Works
 
@@ -119,8 +121,9 @@ const PROFILES: Record<string, string[]> = {
 - **`set_tool_profile` is in every named profile** (see the `PROFILES` table in
   `profiles.ts`), so a profile switch can never lock the agent out of switching
   to another profile. It stays registered whether or not it is active.
-- **The role default only activates deferred tools.** A direct tool stays
-  active; the profile has no authority to remove one.
+- **The role default is additive.** It only adds missing names (deferred seat
+  tools and the born-visible `subagent`); a direct tool stays active and the
+  role default never removes one.
 - **Narrowing beyond the role default is never automatic.** The extension
   asserts only a profile the session asked for; with none asked for, the active
   set belongs to pi-core, to the operator's saved list, and to the sibling

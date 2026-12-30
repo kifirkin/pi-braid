@@ -161,25 +161,30 @@ const PROFILES: Record<string, string[]> = {
 const PROFILE_NAMES = Object.keys(PROFILES);
 
 /**
- * The role default: the deferred tools each role declares at session start.
+ * The role default: the tools each role declares at session start.
  *
- * Only a tool registered `deferred` may appear here. The role profile is
- * additive - it declares the role's family on top of the born set and never
- * removes a direct tool, because `tool_search` filters its candidates by
- * exposure and cannot find a direct tool again once it is inactive.
+ * The role profile is additive - it declares the role's family on top of the
+ * born set and never removes a tool, because `tool_search` filters its
+ * candidates by exposure and cannot find a direct tool again once it is
+ * inactive.
  *
- * The lists are read from the toolset adoption census over real sessions, not
- * chosen: a name under `seat` is a tool the seat called and the dispatched
- * role never did, so the dispatched role keeps it one search away instead of
- * carrying its declaration on every request. There is no entry for the other
- * role on purpose - every tool it called is declared by its registration, and
- * it needs no deferred family to start work. The role itself is published by
- * the layer that owns the launch marker; absent means the default role.
+ * Deferred tools are the bulk of the family: the lists are read from the
+ * toolset adoption census over real sessions, not chosen, so a name under
+ * `seat` is a tool the seat called and the dispatched role never did. The
+ * dispatched role keeps those one search away instead of carrying their
+ * declarations on every request. Born-visible tools whose contract must
+ * survive a sibling's `setActiveTools` call (`subagent`) are listed too, so
+ * the additive assertion restores them. There is no entry for the other role
+ * on purpose - every tool it called is declared by its registration, and it
+ * needs no deferred family to start work. The role itself is published by the
+ * layer that owns the launch marker; absent means the default role.
  */
 const ROLE_FAMILY: Record<string, string[]> = {
   seat: [
     // dispatch: the seat's own protocol
     "orchestrate",
+    // delegation: born-visible, re-asserted so no narrowed sibling set hides it
+    "subagent",
     // reasoning and verification the seat runs on
     "think",
     "verify",
