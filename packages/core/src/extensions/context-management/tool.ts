@@ -13,7 +13,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Static } from "typebox";
-import { PROFILE_NAMES, applyFullProfile, applyProfile } from "./profiles.js";
+import { FULL_PROFILE, PROFILE_NAMES, applyFullProfile, applyProfile } from "./profiles.js";
 
 /**
  * Result shape of `set_tool_profile`: the payload its text content
@@ -59,13 +59,13 @@ export function createSetToolProfileTool(pi: ExtensionAPI): ToolDefinition<any, 
   return {
     name: "set_tool_profile",
     label: "Set Tool Profile",
-    promptSnippet: `Switch tool profiles: ${[...PROFILE_NAMES, "full"].join(", ")}`,
+    promptSnippet: `Switch tool profiles: ${[...PROFILE_NAMES, FULL_PROFILE].join(", ")}`,
     description:
       "Switch between curated tool profiles that cut the active tool set to ~12, or the full registered set; takes effect immediately, prompt rebuilt.",
     directCallError: setToolProfileDirectCallError,
     parameters: Type.Object({
       profile: Type.Union(
-        [...PROFILE_NAMES, "full"].map((name) => Type.Literal(name)),
+        [...PROFILE_NAMES, FULL_PROFILE].map((name) => Type.Literal(name)),
         {
           description: "Tool profile to activate",
         },
@@ -80,7 +80,7 @@ export function createSetToolProfileTool(pi: ExtensionAPI): ToolDefinition<any, 
       _ctx: ExtensionContext | undefined,
     ) => {
       const profile = params.profile as string;
-      const tools = profile === "full" ? applyFullProfile(pi) : applyProfile(pi, profile);
+      const tools = profile === FULL_PROFILE ? applyFullProfile(pi) : applyProfile(pi, profile);
       // The text content is this object serialised, and the same object is what
       // a script receives; the model's text cannot drift from the declaration.
       const payload: Static<typeof setToolProfileOutputSchema> = {

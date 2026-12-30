@@ -101,6 +101,7 @@ export default function contextManagementExtension(pi: ExtensionAPI): void {
 export {
   PROFILES,
   PROFILE_NAMES,
+  FULL_PROFILE,
   ROLE_FAMILY,
   applyProfile,
   applyRole,
