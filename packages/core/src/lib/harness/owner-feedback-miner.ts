@@ -144,7 +144,8 @@ export function extractUserMessageText(entry: unknown): string | null {
         : null;
   if (!message || typeof message !== "object") return null;
   if (message.role !== "user") return null;
-  if (record.type && record.type !== "message" && record.type !== "custom_message") return null;
+  if (record.type && record.type !== "message") return null;
+  if (!record.type && record.customType) return null;
 
   const content = message.content;
   if (typeof content === "string") return content;
@@ -280,9 +281,13 @@ export function extractCandidates(entries: unknown, sessionFile: string): Extrac
           (entry as Record<string, any>).message?.timestamp ??
           "")
         : "";
+    const explicitLine =
+      entry && typeof entry === "object" && typeof (entry as Record<string, any>).__line === "number"
+        ? ((entry as Record<string, any>).__line as number)
+        : null;
     candidates.push({
       sessionFile,
-      line: i + 1,
+      line: explicitLine ?? i + 1,
       timestamp: String(timestamp ?? ""),
       ...candidate,
     });
@@ -364,7 +369,10 @@ function candidatesForSession(session: SessionInput): ExtractedCandidate[] {
   return extractCandidates(session.entries, session.sessionFile);
 }
 
-export function mineOwnerFeedbackFromCandidates(sessions: SessionInput[]): MineResult {
+export function mineOwnerFeedbackFromCandidates(
+  sessions: SessionInput[],
+  minSessions = 2,
+): MineResult {
   const allCandidates: ExtractedCandidate[] = [];
   for (const session of sessions) {
     allCandidates.push(...candidatesForSession(session));
@@ -399,7 +407,7 @@ export function mineOwnerFeedbackFromCandidates(sessions: SessionInput[]): MineR
   let observations = 0;
   for (const cluster of clusters) {
     const sessionsSeen = [...new Set(cluster.members.map((member) => member.sessionFile))];
-    if (sessionsSeen.length < 2) {
+    if (sessionsSeen.length < minSessions) {
       observations += 1;
       continue;
     }

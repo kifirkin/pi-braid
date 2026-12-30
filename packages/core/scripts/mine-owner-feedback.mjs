@@ -215,6 +215,25 @@ function writeJsonAtomic(file, value) {
   renameSync(tmp, file);
 }
 
+function countNewlinesBefore(file, byteOffset) {
+  if (byteOffset <= 0) return 1;
+  const fd = openSync(file, "r");
+  let count = 1;
+  try {
+    const scanBuf = Buffer.allocUnsafe(65536);
+    let scanOff = 0;
+    while (scanOff < byteOffset) {
+      const n = readSync(fd, scanBuf, 0, Math.min(scanBuf.length, byteOffset - scanOff), scanOff);
+      if (n <= 0) break;
+      for (let k = 0; k < n; k += 1) if (scanBuf[k] === 0x0a) count += 1;
+      scanOff += n;
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return count;
+}
+
 function readChunk(file, startOffset, endOffset, maxBytes) {
   const length = Math.min(Math.max(0, maxBytes), Math.max(0, endOffset - startOffset));
   if (length === 0) return { entries: [], nextOffset: startOffset, truncated: false };
@@ -238,15 +257,25 @@ function readChunk(file, startOffset, endOffset, maxBytes) {
   const lastNewline = slice.lastIndexOf(0x0a);
   if (lastNewline < begin) return { entries: [], nextOffset: position + begin, truncated: true };
   const complete = slice.subarray(begin, lastNewline + 1);
-  const text = complete.toString("utf8");
-  const entries = text.split(/\r?\n/).map((line) => {
-    if (!line.trim()) return null;
+  const startLine = countNewlinesBefore(file, position + begin);
+  const rawLines = complete.toString("utf8").split("\n");
+  const entries = [];
+  for (let idx = 0; idx < rawLines.length; idx += 1) {
+    const line = rawLines[idx].replace(/\r$/, "");
+    if (!line.trim()) continue;
     try {
-      return JSON.parse(line);
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === "object") {
+        Object.defineProperty(parsed, "__line", {
+          value: startLine + idx,
+          enumerable: false,
+        });
+      }
+      entries.push(parsed);
     } catch {
-      return null;
+      // Skip malformed transcript lines.
     }
-  });
+  }
   return { entries, nextOffset: position + lastNewline + 1, truncated: length < endOffset - startOffset };
 }
 
@@ -332,6 +361,7 @@ export function runCli(argv = process.argv.slice(2), io = process.stdout, now = 
   let result;
   let state = incremental ? readState(args.state) : null;
   let nextSessions = null;
+  let collectedSessions = null;
   let processed;
   let deadlineReached = false;
 
@@ -340,6 +370,7 @@ export function runCli(argv = process.argv.slice(2), io = process.stdout, now = 
     const collected = collectIncremental(args, selected, state);
     result = mineOwnerFeedbackFromCandidates(collected.sessions);
     nextSessions = collected.nextSessions;
+    collectedSessions = collected.sessions;
     processed = collected.processed;
     deadlineReached = collected.deadlineReached;
   } else {
@@ -363,7 +394,10 @@ export function runCli(argv = process.argv.slice(2), io = process.stdout, now = 
   if (!dryRun && outPath) {
     mkdirSync(dirname(outPath), { recursive: true });
     if (incremental) {
-      const records = result.proposals.map((proposal) => toCandidateRecord(proposal, minedAt));
+      // Export theme clusters down to single-session support for digest metrics;
+      // self-review.mjs still gates proposal-ledger emission on >=3 sessions.
+      const digestClusters = mineOwnerFeedbackFromCandidates(collectedSessions || [], 1).proposals;
+      const records = digestClusters.map((proposal) => toCandidateRecord(proposal, minedAt));
       if (args.selfReviewStore) rotateCandidateFile(outPath);
       const emitted = { ...(state?.emitted || {}) };
       const toAppend = [];

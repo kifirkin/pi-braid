@@ -80,3 +80,44 @@ test("incremental CLI appends only changed candidate records and tracks watermar
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("incremental feed exports singleton themes, skips custom_message, and keeps file line numbers", () => {
+  const dir = mkdtempSync(join(tmpdir(), "feedback-miner-line-"));
+  try {
+    const sessions = join(dir, "sessions");
+    mkdirSync(sessions, { recursive: true });
+    const correction = "why you keep doing everything manually instead of delegating";
+    const noise = "why you keep breaking things custom note noise";
+    const assistantLine = `${JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "reply" }] } })}\n`;
+    const customLine = `${JSON.stringify({ type: "custom_message", customType: "orchestrator-note", message: { role: "user", content: [{ type: "text", text: noise }] } })}\n`;
+    const body = assistantLine + assistantLine + customLine + assistantLine + userLine(correction);
+    const sessionFile = join(sessions, "solo.jsonl");
+    writeFileSync(sessionFile, body);
+    // Second session with different wording so neither cluster has 2 sessions
+    writeFileSync(join(sessions, "other.jsonl"), userLine("stop spamming desktop notices on every exit code"));
+    const store = join(dir, "store");
+
+    const res = spawnSync(
+      process.execPath,
+      [SCRIPT, "--sessions", sessions, "--self-review-store", store, "--max-age-hours", "24"],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const out = join(store, "feedback-candidates.jsonl");
+    const recs = readFileSync(out, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.ok(recs.length >= 2, `expected singleton clusters in digest feed, got ${recs.length}`);
+    assert.ok(recs.some((r) => r.sessions === 1), "singleton theme must be exported for digest metrics");
+    const rec = recs.find((r) => r.evidence?.[0]?.sessionFile === sessionFile);
+    assert.ok(rec, "session singleton record present");
+    assert.equal(rec.evidence[0].line, 5);
+    const fifth = JSON.parse(body.split("\n")[4]);
+    assert.equal(fifth.message.content[0].text, correction);
+    for (const r of recs) {
+      assert.equal(typeof r.theme, "string");
+      assert.ok(r.theme.length > 0);
+      for (const ev of r.evidence) assert.ok(!ev.quote.includes(noise));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
