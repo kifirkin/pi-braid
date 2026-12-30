@@ -7,6 +7,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Episode } from "../../../lib/types/episode-types.js";
 import type { HeuristicRule } from "../../memory/three-memory-stores/index.js";
+import type { RecallDedupeState } from "../../../lib/memory/recall-dedupe.js";
 
 export interface MemoryStoresState {
   episodes: Episode[];
@@ -21,6 +22,8 @@ export interface MemoryStoresState {
   lastRecallTime: number;
   lastSemanticRecallHashes: string[];
   lastEpisodeRecallSignature: string;
+  recallDedupe?: RecallDedupeState;
+  assistantTurns?: number;
   lastSemanticRecallTime: number;
 }
 

@@ -5,6 +5,10 @@
  */
 
 import { ERROR_TRACKING_NUDGE_COOLDOWN_MS } from "../../../lib/constants/session-thresholds.js";
+import {
+  createErrorNoticeLatchState,
+  type ErrorNoticeLatchState,
+} from "../../../lib/detection/error-notice-latch.js";
 
 export interface ErrorTrackingState {
   consecutiveErrorTurns: number;
@@ -15,6 +19,7 @@ export interface ErrorTrackingState {
   lastNudgeTime: number;
   nudgeCooldownMs: number;
   nudgeSuppressedCount: number;
+  errorNoticeLatch: ErrorNoticeLatchState;
 }
 
 export function createErrorTrackingState(): ErrorTrackingState {
@@ -27,6 +32,7 @@ export function createErrorTrackingState(): ErrorTrackingState {
     lastNudgeTime: 0,
     nudgeCooldownMs: ERROR_TRACKING_NUDGE_COOLDOWN_MS,
     nudgeSuppressedCount: 0,
+    errorNoticeLatch: createErrorNoticeLatchState(),
   };
 }
 
@@ -38,6 +44,7 @@ export function resetErrorTrackingState(s: ErrorTrackingState): void {
   s.escalationCounts = {};
   s.lastNudgeTime = 0;
   s.nudgeSuppressedCount = 0;
+  s.errorNoticeLatch = createErrorNoticeLatchState();
 }
 
 export function isErrorBurst(s: ErrorTrackingState): boolean {

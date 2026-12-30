@@ -50,6 +50,14 @@ const HARNESS_FAILURE_PATTERNS: readonly RegExp[] = [
 ];
 
 const NONZERO_EXIT_LINE_RE = /^Command exited with code (\d+)\s*$/m;
+const ARGV_TOOLS = new Set(["bash", "powershell", "run", "filter", "sink", "feed"]);
+const ARGV_HARNESS_START_PATTERNS: readonly RegExp[] = [
+  /^timed out after \d+ms: killed/,
+  /^aborted: killed after \d+ms/,
+  /^killed by \S+ after \d+ms/,
+  /^could not start .+: /,
+];
+const ARGV_NONZERO_EXIT_LINE_RE = /^exit (\d+) \u00b7/m;
 
 /**
  * Classify one tool execution outcome. Structured exit codes win first;
@@ -61,28 +69,48 @@ export function classifyToolOutcome(input: ToolOutcomeInput): ToolOutcomeClass {
   if (!input.isError) return "ok";
   const name = String(input.toolName ?? "").toLowerCase();
 
-  if (name === "bash" || name === "powershell") {
+  if (ARGV_TOOLS.has(name)) {
+    const text = typeof input.text === "string" ? input.text : "";
     const sc =
       input.structuredContent && typeof input.structuredContent === "object"
         ? (input.structuredContent as { exit_code?: unknown })
         : undefined;
     const det =
       input.details && typeof input.details === "object"
-        ? (input.details as { exit_code?: unknown; exitCode?: unknown })
+        ? (input.details as {
+            exit_code?: unknown;
+            exitCode?: unknown;
+            timed_out?: unknown;
+            aborted?: unknown;
+            signal?: unknown;
+            spawn_error?: unknown;
+          })
         : undefined;
+    if (det) {
+      if (
+        det.timed_out === true ||
+        det.aborted === true ||
+        (det.signal !== null && det.signal !== undefined && String(det.signal).length > 0) ||
+        typeof det.spawn_error === "string"
+      ) {
+        return "tool_system_error";
+      }
+    }
+    if (ARGV_HARNESS_START_PATTERNS.some((re) => re.test(text))) {
+      return "tool_system_error";
+    }
     const rawCode = sc?.exit_code ?? det?.exit_code ?? det?.exitCode;
     if (typeof rawCode === "number" && Number.isInteger(rawCode)) {
       return rawCode === 0 ? "ok" : "expected_exit_nonzero";
     }
 
-    const text = typeof input.text === "string" ? input.text : "";
     for (const re of HARNESS_FAILURE_PATTERNS) {
       if (re.test(text)) return "tool_system_error";
     }
     if (/Command auto-denied:/i.test(text) || /Command denied by (?:policy|guard)/i.test(text)) {
       return "policy_denied";
     }
-    const m = NONZERO_EXIT_LINE_RE.exec(text);
+    const m = NONZERO_EXIT_LINE_RE.exec(text) ?? ARGV_NONZERO_EXIT_LINE_RE.exec(text);
     if (m) {
       const code = Number(m[1]);
       return code === 0 ? "ok" : "expected_exit_nonzero";

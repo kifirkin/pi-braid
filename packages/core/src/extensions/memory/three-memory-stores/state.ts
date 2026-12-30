@@ -9,6 +9,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getExtensionState } from "../../../lib/state/extension-state.js";
 import type { MemoryStoresState } from "./types.js";
+import { createRecallDedupeState } from "../../../lib/memory/recall-dedupe.js";
 
 export function createMemoryStoresState(): MemoryStoresState {
   return {
@@ -24,6 +25,8 @@ export function createMemoryStoresState(): MemoryStoresState {
     lastRecallTime: 0,
     lastSemanticRecallHashes: [],
     lastEpisodeRecallSignature: "",
+    recallDedupe: createRecallDedupeState(),
+    assistantTurns: 0,
     lastSemanticRecallTime: 0,
     lastTurnSubject: [],
   };

@@ -7,6 +7,7 @@
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getExtensionState } from "../../../lib/state/extension-state.js";
+import { createRecallDedupeState } from "../../../lib/memory/recall-dedupe.js";
 import type { HeartbeatState, HeartbeatConfig, MemoryStoresState } from "./types.js";
 
 export const DEFAULT_CONFIG: HeartbeatConfig = {
@@ -84,6 +85,8 @@ export function getMemoryState(ctx: ExtensionContext): MemoryStoresState | null 
       lastRecallTime: 0,
       lastSemanticRecallHashes: [],
       lastEpisodeRecallSignature: "",
+      recallDedupe: createRecallDedupeState(),
+      assistantTurns: 0,
       lastSemanticRecallTime: 0,
     }));
   } catch {

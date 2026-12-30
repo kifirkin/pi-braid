@@ -23,6 +23,12 @@ import { sendTrackedMessage } from "../../../../lib/utils/injection-tracker.js";
 import { fenceMemoryContext } from "../../../../lib/utils/memory-fence.js";
 import { emitSignal } from "../../../../lib/reasoning/belief-policy-engine.js";
 import { solutionLabel } from "../episodes.js";
+import {
+  createRecallDedupeState,
+  filterRecallBatch,
+  recordRecallInjections,
+  type RecallItem,
+} from "../../../../lib/memory/recall-dedupe.js";
 
 const AUTO_RECALL_ENABLED = true;
 const RECALL_COOLDOWN_MS = 120_000;
@@ -68,14 +74,27 @@ export function whisperRecall(
 
   const now = Date.now();
   if (now - state.lastRecallTime < RECALL_COOLDOWN_MS) return;
-  state.lastRecallTime = now;
-
   const signature = `${title}|${filtered
     .slice(0, 2)
     .map((ep: Episode) => ep.id)
     .join("|")}`;
   if (signature === state.lastEpisodeRecallSignature) return;
+
+  const dedupe = (state.recallDedupe ??= createRecallDedupeState());
+  const turn = state.assistantTurns ?? 0;
+  const batch: Array<RecallItem & { episode: Episode }> = filtered.map((ep) => ({
+    id: ep.id,
+    content: `${ep.task}\n${ep.solution}`,
+    episode: ep,
+  }));
+  const decision = filterRecallBatch(dedupe, batch, now, turn);
+  if (decision.skipped) return;
+  filtered = decision.items.map((item) => item.episode);
+
+  state.lastRecallTime = now;
   state.lastEpisodeRecallSignature = signature;
+  // Only the rendered items were actually injected into context.
+  recordRecallInjections(dedupe, decision.items.slice(0, 2), now, turn);
 
   const crossSession = filtered.filter((ep) => (ep as RichEpisode)._crossSession);
   // Only emit contamination signal for repeated cross-session - batch per session
