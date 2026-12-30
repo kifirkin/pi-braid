@@ -158,7 +158,7 @@ CSS/HTML then uses `color: var(--text)` and `padding: var(--space-md)` only. A r
    design_audit(target: "<url-or-file>", design_md: "<DESIGN.md>", widths: [320, 390, 768, 1440])
    ```
 
-   `design_audit` reads colors, typography (including fontFamily), spacing, rounded and components; token-family parsing is being extended alongside this skill, so report a family your installed version does not inspect as unverified rather than green. `inventory.*[].inTokens: false` is drift; `null` means no comparable section. Compare token values against rendered inventory to find tokens nothing paints.
+   `design_audit` reads colors, typography (including fontFamily), spacing, rounded and components; token-family parsing is being extended alongside this skill, so report a family your installed version does not inspect as unverified rather than green. `inventory.*[].inTokens: false` is drift; `null` means no comparable section. Read `inventory.fontSizes` and `findings.offGrid` (off-grid inventory values, not element alignment) at every width, and check every `inTokens` flag. Compare token values against rendered inventory to find tokens nothing paints.
 
 5. Compare the rendered screen with the baseline from `visual-validator` at all
    widths; green token lint over an unmeasured page proves nothing.

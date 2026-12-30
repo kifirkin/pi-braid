@@ -24,7 +24,7 @@ governs:
 
 Evidence-based critique for a visual that already exists. `visual-creator` chooses values; `design-system` owns the token file; this skill owns the measure-decide-build-remeasure-compare loop and the report.
 
-## The loop
+## The loop (owned here)
 
 1. **Measure before anything changes.** Run `design_audit` at 320, 390, 768 and 1440. Pass `design_md:` when the project keeps tokens away from the target;
    pass `screenshot_dir:` to relocate full-page PNGs. Keep JSON and PNGs.

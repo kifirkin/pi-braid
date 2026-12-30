@@ -1,6 +1,6 @@
 ---
 name: visual-creator
-description: "Use when building or restyling any UI, screen, or visual asset, when palette, type scale, spacing rhythm, layout, or interaction states are still undecided, or when a surface reads generic, flat, or machine-made. Chooses exact tokens, layout recipes, mobile constraints and state contracts before code is written. Not for judging a finished render (visual-validator), not for maintaining the token file (design-system), and not for landing-page mechanics (landing-page)."
+description: "Use when building or restyling a page, screen, game UI or marketing asset that looks generic, flat, cheap or dated, or when palette, type scale, spacing rhythm or hierarchy is undecided and everything is the same size and weight. Chooses exact tokens, layout recipes, mobile constraints and state contracts before code is written. Not for judging a finished render (visual-validator), not for maintaining the token file (design-system), and not for landing-page mechanics (landing-page)."
 validated: 2026-12-30
 verdict: IMPROVE
 governs:
