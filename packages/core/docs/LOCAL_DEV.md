@@ -66,6 +66,9 @@ and the command that derives it from the tree - and `npm run check:source-claims
 re-runs every command and fails on a disagreement. A count no command re-derives
 is not enrolled: a measurement (a duration, a load average) belongs to the run
 that produced it, and a figure in a released changelog belongs to that release.
+Volatile corpus-population counts (how many fixtures exist, how many import
+`node:test`) are not enrolled either: they change on routine test-adding PRs, so
+state them qualitatively and point at the listing command for the live census.
 
 The core runtime suite runs its files in a bounded pool: the machine's own
 parallelism, capped at eight. The width is a flag, so the
@@ -111,6 +114,21 @@ small config/settings sanity set. Pass explicit files to skip the mapping:
 npm run test:fast
 npm run test:fast -- test/runtime/core/test-role-setting-settings.mjs
 ```
+
+For a fast push gate, install the tracked hook once per checkout or worktree:
+
+```bash
+node scripts/install-git-hooks.mjs
+```
+
+It sets `core.hooksPath` to `.githooks`; the `pre-push` hook runs
+`node scripts/pre-push-preflight.mjs`, which compares against `origin/main` (or
+the upstream default branch) and checks only the changed files: Prettier,
+ESLint, the fast TypeScript check for each changed package, and the changed
+test files directly. It never runs the full suite. Pass `--base <ref>` to
+compare against another ref, repeat `--changed-file <path>` to supply the list
+by hand, `--all-files` to widen the static checks to every tracked file
+(without running tests), or `--no-color` for plain output.
 
 ### Fixtures and process groups
 
@@ -160,8 +178,9 @@ before and after a full run. A non-zero delta is the leak this rule prevents.
 ### New fixtures: use `node:test`
 
 A new fixture is written on `node:test`. The runner does not care which style a
-file uses - 224 of the core suite's 470 fixtures already use `node:test` - so the
-reason is the failure the other style produces. A hand-rolled helper that calls
+file uses - most counted core fixtures already use `node:test`, and
+`node packages/core/scripts/run-tests.mjs --list` prints the live census - so
+the reason is the failure the other style produces. A hand-rolled helper that calls
 `fn()` without awaiting it discards the case's promise, so an `async` case runs
 detached and the file can print its green tally before that case settles, with
 the exit code computed from a counter the case never reached. `node:test` cannot
