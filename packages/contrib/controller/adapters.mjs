@@ -1014,6 +1014,8 @@ function buildInputPayload(kind, intent, params) {
       const y = finiteNumber(params.y ?? intent.y);
       if (x === null || y === null) return { error: "invalid_point" };
       const payload = applyInputScope({ kind, x, y }, params, intent);
+      const clickError = applyClickOptions(payload, params, intent);
+      if (clickError) return { error: clickError };
       const rawAx = params.axTarget ?? intent.axTarget ?? null;
       if (rawAx && typeof rawAx === "object" && !Array.isArray(rawAx)) {
         const axPid = Number(rawAx.pid);
@@ -1061,6 +1063,8 @@ function buildInputPayload(kind, intent, params) {
           const payload = { kind: "click_point", x: center.x, y: center.y };
           if (axTarget) payload.axTarget = axTarget;
           applyInputScope(payload, params, intent);
+          const clickError = applyClickOptions(payload, params, intent);
+          if (clickError) return { error: clickError };
           return { payload, via: center.via };
         }
       }
@@ -1087,15 +1091,23 @@ function buildInputPayload(kind, intent, params) {
         if (params.allowCoordinateFallback === true) {
           payload.allowCoordinateFallback = true;
         }
+        const clickError = applyClickOptions(payload, params, intent);
+        if (clickError) return { error: clickError };
         return { payload };
       }
       if (bbox) {
-        return {
-          payload: { kind, x: point.x, y: point.y, bbox },
-        };
+        const payload = { kind, x: point.x, y: point.y, bbox };
+        const clickError = applyClickOptions(payload, params, intent);
+        if (clickError) return { error: clickError };
+        return { payload };
       }
       if (!point) return { error: "bbox_missing" };
-      return { payload: { kind, x: point.x, y: point.y } };
+      {
+        const payload = { kind, x: point.x, y: point.y };
+        const clickError = applyClickOptions(payload, params, intent);
+        if (clickError) return { error: clickError };
+        return { payload };
+      }
     }
     case "type_text": {
       if (typeof params.text !== "string") return { error: "invalid_text" };
@@ -1462,6 +1474,21 @@ export function createLiveSender({
 
 function roundMs(value) {
   return Math.round(value * 100) / 100;
+}
+
+function applyClickOptions(payload, params, intent) {
+  const rawHold = params.holdMs ?? intent.holdMs;
+  if (rawHold !== undefined && rawHold !== null) {
+    const hold = Number(rawHold);
+    if (!Number.isFinite(hold)) return "invalid_hold_ms";
+    payload.holdMs = Math.min(1000, Math.max(60, hold));
+  }
+  const rawDouble = params.doubleClick ?? intent.doubleClick;
+  if (rawDouble !== undefined && rawDouble !== null) {
+    if (typeof rawDouble !== "boolean") return "invalid_double_click";
+    if (rawDouble) payload.doubleClick = true;
+  }
+  return null;
 }
 
 function applyInputScope(payload, params, intent) {

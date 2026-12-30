@@ -1035,18 +1035,41 @@ func mousePoint(_ request: [String: Any], xKey: String = "x", yKey: String = "y"
     return CGPoint(x: x, y: y)
 }
 
+func mouseEventSource() -> CGEventSource? {
+    CGEventSource(stateID: .hidSystemState)
+        ?? CGEventSource(stateID: .combinedSessionState)
+}
+
 func postMouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton = .left,
-    deltaX: Int64 = 0, deltaY: Int64 = 0) -> Bool {
+    deltaX: Int64? = nil, deltaY: Int64? = nil, clickState: Int64 = 1) -> Bool {
+    let source = mouseEventSource()
     guard
         let event = CGEvent(
-            mouseEventSource: nil, mouseType: type, mouseCursorPosition: point,
+            mouseEventSource: source, mouseType: type, mouseCursorPosition: point,
             mouseButton: button)
     else { return false }
-    if deltaX != 0 || deltaY != 0 {
-        event.setIntegerValueField(.mouseEventDeltaX, value: deltaX)
-        event.setIntegerValueField(.mouseEventDeltaY, value: deltaY)
+    var dx = deltaX
+    var dy = deltaY
+    if (type == .mouseMoved || type == .leftMouseDragged || type == .rightMouseDragged
+        || type == .otherMouseDragged), dx == nil || dy == nil
+    {
+        // SDL/DOSBox-X derive NSEvent.deltaX/Y from these fields and use them
+        // to place their internal software cursor, so every move carries them.
+        let current = CGEvent(source: nil)?.location ?? point
+        dx = Int64((point.x - current.x).rounded())
+        dy = Int64((point.y - current.y).rounded())
     }
+    if let dx = dx { event.setIntegerValueField(.mouseEventDeltaX, value: dx) }
+    if let dy = dy { event.setIntegerValueField(.mouseEventDeltaY, value: dy) }
+    event.setIntegerValueField(.mouseEventClickState, value: clickState)
     return postEvent(event)
+}
+
+func postMouseMove(_ point: CGPoint) -> Bool {
+    let current = CGEvent(source: nil)?.location ?? point
+    let dx = Int64((point.x - current.x).rounded())
+    let dy = Int64((point.y - current.y).rounded())
+    return postMouse(.mouseMoved, at: point, deltaX: dx, deltaY: dy)
 }
 
 func opMouseDown(_ request: [String: Any]) -> [String: Any] {
@@ -1057,11 +1080,11 @@ func opMouseDown(_ request: [String: Any]) -> [String: Any] {
     noteInput()
     state.inputLock.lock()
     defer { state.inputLock.unlock() }
-    guard postMouse(.mouseMoved, at: point) else {
+    guard postMouseMove(point) else {
         return ["ok": false, "error": "event_post_failed"]
     }
-    usleep(4_000)
-    guard postMouse(.leftMouseDown, at: point) else {
+    usleep(30_000)
+    guard postMouse(.leftMouseDown, at: point, clickState: 1) else {
         return ["ok": false, "error": "event_post_failed"]
     }
     return ["ok": true, "x": round2(point.x), "y": round2(point.y)]
@@ -1075,7 +1098,14 @@ func opMouseUp(_ request: [String: Any]) -> [String: Any] {
     noteInput()
     state.inputLock.lock()
     defer { state.inputLock.unlock() }
-    guard postMouse(.leftMouseUp, at: point) else {
+    let current = CGEvent(source: nil)?.location ?? point
+    if abs(point.x - current.x) > 0.5 || abs(point.y - current.y) > 0.5 {
+        guard postMouseMove(point) else {
+            return ["ok": false, "error": "event_post_failed"]
+        }
+        usleep(10_000)
+    }
+    guard postMouse(.leftMouseUp, at: point, clickState: 1) else {
         return ["ok": false, "error": "event_post_failed"]
     }
     return ["ok": true, "x": round2(point.x), "y": round2(point.y)]
@@ -1087,7 +1117,7 @@ func opMoveTo(_ request: [String: Any]) -> [String: Any] {
         return ["ok": false, "error": "invalid_point"]
     }
     noteInput()
-    guard postMouse(.mouseMoved, at: point) else {
+    guard postMouseMove(point) else {
         return ["ok": false, "error": "event_post_failed"]
     }
     return ["ok": true, "x": round2(point.x), "y": round2(point.y)]
@@ -1139,11 +1169,11 @@ func opDrag(_ request: [String: Any]) -> [String: Any] {
     state.inputLock.lock()
     defer { state.inputLock.unlock() }
     let start = CGPoint(x: x0, y: y0)
-    guard postMouse(.mouseMoved, at: start) else {
+    guard postMouseMove(start) else {
         return ["ok": false, "error": "event_post_failed"]
     }
-    usleep(4_000)
-    guard postMouse(.leftMouseDown, at: start) else {
+    usleep(30_000)
+    guard postMouse(.leftMouseDown, at: start, clickState: 1) else {
         return ["ok": false, "error": "event_post_failed"]
     }
     let started = nowMs()
@@ -1165,7 +1195,8 @@ func opDrag(_ request: [String: Any]) -> [String: Any] {
         state.lastInputMs = nowMs()
     }
     let end = CGPoint(x: x1, y: y1)
-    guard postMouse(.leftMouseUp, at: end) else {
+    usleep(10_000)
+    guard postMouse(.leftMouseUp, at: end, clickState: 1) else {
         return ["ok": false, "error": "event_post_failed"]
     }
     return [

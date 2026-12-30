@@ -212,23 +212,79 @@ func postEvent(_ event: CGEvent?) -> Bool {
     return true
 }
 
-func clickAt(_ point: CGPoint) -> Bool {
+// SDL2/DOSBox-X ignore mouse events created with a nil source (source state -1,
+// clickState 0). An explicit HID source plus delta fields and clickState makes
+// the synthetic click look like real hardware input.
+func mouseEventSource() -> CGEventSource? {
+    CGEventSource(stateID: .hidSystemState)
+        ?? CGEventSource(stateID: .combinedSessionState)
+}
+
+let DEFAULT_CLICK_HOLD_MS = 60.0
+let MIN_CLICK_HOLD_MS = 60.0
+let MAX_CLICK_HOLD_MS = 1000.0
+let CLICK_MOVE_SETTLE_MS = 30_000
+let DOUBLE_CLICK_GAP_MS = 90_000
+
+func clickAt(_ point: CGPoint, holdMs: Double = DEFAULT_CLICK_HOLD_MS, clickCount: Int = 1) -> Bool {
+    let source = mouseEventSource()
+    let previous = CGEvent(source: nil)?.location ?? point
+    let dx = Int64((point.x - previous.x).rounded())
+    let dy = Int64((point.y - previous.y).rounded())
     let moved = CGEvent(
-        mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point,
+        mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point,
         mouseButton: .left)
+    guard let moved = moved else { return false }
+    moved.setIntegerValueField(.mouseEventDeltaX, value: dx)
+    moved.setIntegerValueField(.mouseEventDeltaY, value: dy)
+    moved.setIntegerValueField(.mouseEventClickState, value: 0)
     guard postEvent(moved) else { return false }
-    usleep(10_000)
-    let down = CGEvent(
-        mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point,
-        mouseButton: .left)
-    let up = CGEvent(
-        mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point,
-        mouseButton: .left)
-    guard postEvent(down) else { return false }
-    usleep(10_000)
-    guard postEvent(up) else { return false }
+    usleep(useconds_t(CLICK_MOVE_SETTLE_MS))
+    let clicks = min(max(clickCount, 1), 2)
+    for index in 1...clicks {
+        let state = Int64(index)
+        guard let down = CGEvent(
+            mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point,
+            mouseButton: .left)
+        else { return false }
+        down.setIntegerValueField(.mouseEventClickState, value: state)
+        guard postEvent(down) else { return false }
+        usleep(useconds_t(holdMs * 1000.0))
+        guard let up = CGEvent(
+            mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point,
+            mouseButton: .left)
+        else { return false }
+        up.setIntegerValueField(.mouseEventClickState, value: state)
+        guard postEvent(up) else { return false }
+        if index < clicks { usleep(useconds_t(DOUBLE_CLICK_GAP_MS)) }
+    }
     usleep(5_000)
     return true
+}
+
+func clickOptions(_ request: [String: Any]) -> (holdMs: Double, clickCount: Int, error: String?) {
+    var holdMs = DEFAULT_CLICK_HOLD_MS
+    if let rawHold = request["holdMs"] {
+        guard let parsed = number(rawHold), parsed.isFinite else {
+            return (holdMs, 1, "invalid_hold_ms")
+        }
+        holdMs = min(MAX_CLICK_HOLD_MS, max(MIN_CLICK_HOLD_MS, parsed))
+    }
+    var clickCount = 1
+    if let rawDouble = request["doubleClick"] {
+        guard let doubleClick = rawDouble as? Bool else {
+            return (holdMs, 1, "invalid_double_click")
+        }
+        if doubleClick { clickCount = 2 }
+    }
+    return (holdMs, clickCount, nil)
+}
+
+func clickAtRequest(_ point: CGPoint, request: [String: Any]) -> String? {
+    let options = clickOptions(request)
+    if let error = options.error { return error }
+    return clickAt(point, holdMs: options.holdMs, clickCount: options.clickCount)
+        ? nil : "event_post_failed"
 }
 
 func layoutKeyMapping() -> [String: (CGKeyCode, Bool)] {
@@ -798,9 +854,9 @@ case "click_point":
     // click_point is a coordinate action: prevalidated axTarget only supplies
     // the target pid and result provenance. A stale axPath must not block a
     // point click when ensureTargetFrontmost already scoped the click to pid.
-    if !clickAt(CGPoint(x: x, y: y)) {
-        outcome.error = "event_post_failed"
-        outcome.exitCode = 1
+    if let error = clickAtRequest(CGPoint(x: x, y: y), request: request) {
+        outcome.error = error
+        outcome.exitCode = error == "event_post_failed" ? 1 : 2
     } else if let target = prevalidatedAxTarget {
         outcome.extra = [
             "method": "element_center_point", "pid": Int(target.pid), "axPath": target.axPath,
@@ -836,9 +892,9 @@ case "click_element":
             // and supplied a fresh-frame bbox center, click that point instead
             // of failing ax_stale_element.
             if target.allowCoordinateFallback, let fallbackPoint = point {
-                if !clickAt(fallbackPoint) {
-                    outcome.error = "event_post_failed"
-                    outcome.exitCode = 1
+                if let error = clickAtRequest(fallbackPoint, request: request) {
+                    outcome.error = error
+                    outcome.exitCode = error == "event_post_failed" ? 1 : 2
                 } else {
                     outcome.extra = [
                         "method": "coordinate_fallback",
@@ -878,9 +934,9 @@ case "click_element":
             break
         }
         if target.allowCoordinateFallback, let fallbackPoint = point {
-            if !clickAt(fallbackPoint) {
-                outcome.error = "event_post_failed"
-                outcome.exitCode = 1
+            if let error = clickAtRequest(fallbackPoint, request: request) {
+                outcome.error = error
+                outcome.exitCode = error == "event_post_failed" ? 1 : 2
                 break
             }
             outcome.extra = [
@@ -893,9 +949,9 @@ case "click_element":
         break
     }
     guard let targetPoint = point else { break }
-    if !clickAt(targetPoint) {
-        outcome.error = "event_post_failed"
-        outcome.exitCode = 1
+    if let error = clickAtRequest(targetPoint, request: request) {
+        outcome.error = error
+        outcome.exitCode = error == "event_post_failed" ? 1 : 2
     }
 case "type_text":
     guard let textToType = request["text"] as? String else {
@@ -958,7 +1014,7 @@ case "scroll":
         break
     }
     let event = CGEvent(
-        scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+        scrollWheelEvent2Source: mouseEventSource(), units: .pixel, wheelCount: 2,
         wheel1: clampedInt32(dy), wheel2: clampedInt32(dx), wheel3: 0)
     if !postEvent(event) {
         outcome.error = "event_post_failed"
