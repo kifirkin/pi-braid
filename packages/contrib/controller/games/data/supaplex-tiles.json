@@ -1,0 +1,75 @@
+{
+  "schema": "supaplex-tiles-v1",
+  "game": "supaplex",
+  "tileSize": 16,
+  "frame": "captured-live-level-1-settled",
+  "paletteNote": "threshold bits are brightness-stable",
+  "templates": [
+    {
+      "className": "base",
+      "rawValues": [2],
+      "bitsHex": "fe08801f3ffa601a4ffe581e500c59804ff8618c200c781eeffb6ffa791e0308",
+      "observations": 142
+    },
+    {
+      "className": "zonk",
+      "rawValues": [1],
+      "bitsHex": "07e01ff83ffc7ffe7ffeffffffff0ff00ff0ffffffff7ffe7ffe3ffc1ff807e0",
+      "observations": 17
+    },
+    {
+      "className": "hardware-wall",
+      "rawValues": [6],
+      "bitsHex": "fffffffefffcfff8fff0f010f030f070f1f0f3f0f7f0f000e000c00080000000",
+      "observations": 9
+    },
+    {
+      "className": "ram-chip-fancy-26",
+      "rawValues": [26],
+      "bitsHex": "55555555ffffffffffffffff1fffecfffdffffffffffffffffff000055555555",
+      "observations": 5
+    },
+    {
+      "className": "ram-chip-fancy-27",
+      "rawValues": [27],
+      "bitsHex": "55545554fffffffefffefffefffefcfefdfefffefffefffefffe000055545554",
+      "observations": 5
+    },
+    {
+      "className": "infotron",
+      "rawValues": [4],
+      "bitsHex": "03e006300c10099009900810043004207ffec243818199999999824146433c3c",
+      "observations": 4
+    },
+    {
+      "className": "empty",
+      "rawValues": [0],
+      "bitsHex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "observations": 3
+    },
+    {
+      "className": "orange-disk",
+      "rawValues": [8],
+      "bitsHex": "1ffc1ffc1ffc1ffc1ffc1ffc1ffc0000000000000ff80fc80fc80fc80fc80ff8",
+      "observations": 2
+    },
+    {
+      "className": "snik-snak",
+      "rawValues": [17],
+      "bitsHex": "0380038007c007c007c007c007c007c00280038003803ff837d8238837d83ef8",
+      "observations": 1
+    },
+    {
+      "className": "hardware-fancy-33",
+      "rawValues": [33],
+      "bitsHex": "000000001008710a50027102500a400a400240026ff27ffe6e70000000000000",
+      "observations": 1
+    },
+    {
+      "className": "murphy",
+      "rawValues": [3],
+      "bitsHex": "07e01ff83ffc7ffe7ffef7f7ffffffffffff4ff96bea3bec1c1807e000000000",
+      "observations": 1
+    }
+  ]
+}

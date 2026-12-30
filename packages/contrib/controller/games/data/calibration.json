@@ -1,0 +1,71 @@
+{
+  "schema": "game-calibration-v1",
+  "note": "Measurements taken from live DOSBox-X captures; screenshots live outside the tracked tree.",
+  "supaplex": {
+    "emulator": "dosbox-x 2026.08.02",
+    "windowResolution": "640x400",
+    "cycles": "fixed 2750",
+    "captureImage": {
+      "width": 1280,
+      "height": 856,
+      "titleBarPx": 56,
+      "nativeScale": 4
+    },
+    "nativeFrame": {
+      "width": 320,
+      "height": 200
+    },
+    "tile": {
+      "width": 16,
+      "height": 16
+    },
+    "playfield": {
+      "rows": 10,
+      "fullCols": 19,
+      "partialRightCol": true,
+      "hudTopNativeY": 168
+    },
+    "gridOriginsObserved": [
+      [8, 8],
+      [8, 0]
+    ],
+    "hudOcr": {
+      "infotronCounter": {
+        "roi": [271, 190, 25, 8],
+        "samples": ["019", "018"],
+        "font": "5x7",
+        "oneGlyph": "single vertical stroke"
+      }
+    },
+    "tileTemplatesFile": "supaplex-tiles.json",
+    "spriteCodeSources": {
+      "0": "empty",
+      "1": "zonk",
+      "2": "base",
+      "3": "murphy",
+      "4": "infotron",
+      "6": "hardware-wall",
+      "8": "orange-disk",
+      "17": "snik-snak",
+      "26": "ram-chip-fancy",
+      "27": "ram-chip-fancy",
+      "33": "hardware-fancy"
+    }
+  },
+  "dune2": {
+    "calibrationStatus": "launch-verified-live-hud-seed",
+    "launchVerified": true,
+    "captureSaved": "dune2-01-launch.png (Westwood Studios intro)",
+    "note": "HUD ROIs remain seeds; interactive calibration pending"
+  },
+  "z": {
+    "calibrationStatus": "seed-pending-live-mode-check",
+    "controlsSource": "Z/INSTRUCT.TXT"
+  },
+  "nfs": {
+    "calibrationStatus": "seed-pending-live-mode-check"
+  },
+  "ascendancy": {
+    "calibrationStatus": "seed-pending-live-mode-check"
+  }
+}
