@@ -325,7 +325,19 @@
           <aside class="panel feed-panel" aria-labelledby="feed-heading">
             <div class="panel-head">
               <h2 id="feed-heading">Action &amp; Thought Feed</h2>
-              <span class="caption" id="feed-count">0 events</span>
+              <div class="feed-head-tools">
+                <span class="caption" id="feed-count">0 events</span>
+                <button
+                  type="button"
+                  class="ghost-btn feed-toggle"
+                  id="feed-toggle"
+                  aria-controls="feed-list"
+                  aria-expanded="false"
+                  hidden
+                >
+                  Show all
+                </button>
+              </div>
             </div>
             <div
               class="feed-list"
