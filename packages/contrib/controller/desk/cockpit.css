@@ -1000,7 +1000,57 @@ progress::-moz-progress-bar {
     gap: 6px;
   }
   .ctrl-btn {
-    padding: 8px 9px;
+    padding: 10px 12px;
+  }
+  .ghost-btn,
+  .hud-toggles .ghost-btn {
+    padding: 9px 11px;
+  }
+  .topbar .ghost-btn,
+  .hud-toggles .ghost-btn,
+  .ctrl-btn,
+  .confirm-actions .btn,
+  .login-row .btn,
+  .login-row input,
+  .steer-form input,
+  .mission-form textarea {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .control-row .ctrl-btn,
+  .game-strip .ctrl-btn,
+  .confirm-actions .btn {
+    flex: 0 0 auto;
+  }
+  .confirm-actions {
+    flex-wrap: wrap;
+  }
+  .confirm-head {
+    flex-wrap: wrap;
+  }
+  .mission-title h1 {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+    line-height: 1.25;
+  }
+  .mission-title .eyebrow,
+  .panel-head h2,
+  .viewport-head-left h2,
+  .confirm-title,
+  .confirm-cmd,
+  .confirm-meta,
+  .stage-banner {
+    overflow-wrap: anywhere;
+  }
+  .stage-banner {
+    font-size: 10px;
+    top: 8px;
+    padding: 6px 10px;
+    white-space: normal;
+    max-width: calc(100% - 20px);
+    text-align: center;
   }
   .steer-form {
     flex-wrap: wrap;
@@ -1019,11 +1069,6 @@ progress::-moz-progress-bar {
   }
   .mission-body {
     padding: 10px;
-  }
-  .stage-banner {
-    font-size: 10px;
-    top: 8px;
-    padding: 6px 10px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

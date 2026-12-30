@@ -540,6 +540,74 @@ test("Cockpit markup, CSS and JS are local, CSP-safe and wired to real endpoints
   assert.match(css, /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
 });
 
+test("Cockpit mobile layout enforces 44px tap targets, wraps headings and keeps button contrast", () => {
+  const css = readDesk("cockpit.css");
+  const mobileStart = css.indexOf("@media (max-width: 760px)");
+  assert.ok(mobileStart >= 0, "mobile media query exists");
+  const mobile = css.slice(mobileStart, css.indexOf("\n}", mobileStart) + 2);
+  assert.match(mobile, /min-height:\s*44px/);
+  assert.match(mobile, /min-width:\s*44px/);
+  for (const selector of [
+    ".ghost-btn",
+    ".ctrl-btn",
+    ".confirm-actions .btn",
+    ".login-row input",
+    ".steer-form input",
+  ]) {
+    assert.ok(
+      mobile.includes(selector),
+      `mobile tap-target rule covers ${selector}`,
+    );
+  }
+  assert.match(
+    mobile,
+    /\.mission-title h1\s*\{[^}]*overflow-wrap:\s*anywhere/s,
+  );
+  assert.match(mobile, /\.mission-title h1\s*\{[^}]*white-space:\s*normal/s);
+  assert.match(mobile, /\.mission-title h1\s*\{[^}]*overflow:\s*visible/s);
+  assert.match(mobile, /\.steer-form\s*\{[^}]*flex-wrap:\s*wrap/s);
+  assert.doesNotMatch(css, /\.app\s*\{[^}]*min-width:\s*\d{3,}px/s);
+  assert.doesNotMatch(css, /\.deck\s*\{[^}]*min-width:\s*\d{3,}px/s);
+
+  const hex = (value) => {
+    const n = Number.parseInt(value.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  };
+  const luminance = (value) => {
+    const channels = hex(value).map((channel) => {
+      const c = channel / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+  };
+  const contrast = (a, b) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  const token = (block, name) => {
+    const match = block.match(new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})`));
+    assert.ok(match, `token ${name} exists`);
+    return match[1];
+  };
+  const lightMarker = 'html[data-theme="light"]';
+  const dark = css.slice(0, css.indexOf(lightMarker));
+  const light = css.slice(css.indexOf(lightMarker));
+  for (const [name, block] of [
+    ["dark", dark],
+    ["light", light],
+  ]) {
+    assert.ok(
+      contrast(token(block, "--accent"), token(block, "--ink-on-accent")) >=
+        4.5,
+      `${name} accent button contrast`,
+    );
+    assert.ok(
+      contrast(token(block, "--warn"), token(block, "--ink-on-warn")) >= 4.5,
+      `${name} warn button contrast`,
+    );
+  }
+});
+
 test("daemon wires run events and steer into the desk state and hub", async (t) => {
   const root = tempDir(t);
   const stateDir = join(root, "state");
