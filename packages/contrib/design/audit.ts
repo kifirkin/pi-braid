@@ -17,7 +17,10 @@
  * - text contrast reads the element's own computed colour and direct text, so
  *   a painted decoration behind the glyphs is not modelled;
  * - the inline-text exemption from the 44px pointer-target rule is not
- *   applied: a link box below the minimum is reported.
+ *   applied: a link box below the minimum is reported;
+ * - `offGrid` counts distinct values (font sizes off the type scale, spacing
+ *   not a multiple of the grid step), not element alignment; text overlap is
+ *   not measured.
  *
  * The implementation lives in the sibling `audit/*.ts` modules (`types.ts`
  * the snapshot and report contracts with the width bounds, `helpers.ts` the
@@ -29,22 +32,38 @@
 export type {
   Audit,
   AuditOptions,
+  ClippedTextFinding,
   ColorUse,
   ContrastFailure,
   ContrastReport,
+  ControlsReport,
   FindingsAtWidth,
   FindingsCount,
+  FocusReport,
+  FontLoadFinding,
+  HeadingEntry,
   Inventory,
+  MediaFinding,
+  MediaReport,
   OverflowFinding,
+  ReducedMotionReport,
   Snapshot,
+  SnapshotFocus,
+  SnapshotMedia,
   SnapshotNode,
   SnapshotRect,
+  SnapshotReducedMotion,
   SnapshotStyle,
   TapTarget,
+  TinyTextFinding,
+  UnlabeledControl,
   ValueUse,
   WidthAudit,
 } from "./audit/types.js";
 export {
+  DEFAULT_GRID_STEP,
+  DEFAULT_MIN_FONT_PX,
+  DEFAULT_MIN_TARGET,
   DEFAULT_TYPE_SCALE,
   DEFAULT_WIDTHS,
   MAX_WIDTH,

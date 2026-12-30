@@ -3,21 +3,27 @@
  *
  * The format is YAML: a front-matter block at the top of the file, or fenced
  * `yaml` blocks beside the prose that documents each section. This module reads
- * the scalar leaves of the three token sections an audit can compare with
- * measured CSS values - `typography`, `spacing` and `rounded` - and normalises
- * dimensions to CSS pixels. It is not a YAML parser: block scalars, flow
- * collections and inline comments are skipped, while the `key: value` nests
- * the token format actually uses are read.
+ * the scalar leaves of the token sections an audit can compare with measured
+ * CSS values - `typography` (sizes, weights, line heights and font families),
+ * `spacing`, `rounded`, `colors` and `components` - and normalises dimensions
+ * to CSS pixels and colours to canonical hex. It is not a YAML parser: block
+ * scalars, flow collections and inline comments are skipped, while the
+ * `key: value` nests the token format actually uses are read.
  *
  * Pure: the caller reads the file, this parses the text.
  */
+
+import { canonicalColor } from "./colors.js";
 
 export interface TokenPresence {
   fontSizes: boolean;
   fontWeights: boolean;
   lineHeights: boolean;
+  fontFamilies: boolean;
   spacings: boolean;
   radii: boolean;
+  colors: boolean;
+  components: boolean;
 }
 
 /** Token values in the units the audit compares against: CSS pixels and numbers. */
@@ -28,13 +34,19 @@ export interface DesignTokens {
   fontWeights: number[];
   /** `typography.*.lineHeight`, px (unitless multipliers resolved with the entry's size). */
   lineHeights: number[];
+  /** `typography.*.fontFamily`, normalised family stacks. */
+  fontFamilies: string[];
   /** `spacing.*`, px. */
   spacings: number[];
   /** `rounded.*`, px. Percentage radii are not comparable and are skipped. */
   radii: number[];
+  /** `colors.*` plus literal colours under `components.*`, canonical hex. */
+  colors: string[];
+  /** Top-level component names declared under `components`. */
+  components: string[];
   /** A section is present only when it yielded at least one comparable value. */
   present: TokenPresence;
-  /** Scalar token leaves read from the three sections, for reporting. */
+  /** Scalar token leaves read from the token sections, for reporting. */
   tokenCount: number;
 }
 
@@ -42,17 +54,65 @@ export const NO_TOKENS: DesignTokens = {
   fontSizes: [],
   fontWeights: [],
   lineHeights: [],
+  fontFamilies: [],
   spacings: [],
   radii: [],
+  colors: [],
+  components: [],
   present: {
     fontSizes: false,
     fontWeights: false,
     lineHeights: false,
+    fontFamilies: false,
     spacings: false,
     radii: false,
+    colors: false,
+    components: false,
   },
   tokenCount: 0,
 };
+
+function splitFontStack(value: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  let quote: string | null = null;
+  for (const character of value) {
+    if (quote !== null) {
+      if (character === quote) quote = null;
+      else current += character;
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      continue;
+    }
+    if (character === ",") {
+      out.push(current);
+      current = "";
+      continue;
+    }
+    current += character;
+  }
+  out.push(current);
+  return out
+    .map((part) => part.trim().replace(/\s+/g, " "))
+    .filter((part) => part !== "");
+}
+
+/** Normalise a CSS font-family declaration to a comparable stack string. */
+export function normaliseFontFamily(value: string): string {
+  return splitFontStack(value).join(", ");
+}
+
+/** The primary (first) family of a CSS font-family declaration. */
+export function primaryFontFamily(value: string): string {
+  return splitFontStack(value)[0] ?? "";
+}
+
+/** Case-insensitive comparison key for a font-family stack. */
+export function fontFamilyKey(value: string): string {
+  return normaliseFontFamily(value).toLowerCase();
+}
 
 interface Scalar {
   path: string[];
@@ -229,6 +289,25 @@ function uniqSorted(values: number[]): number[] {
   return [...new Set(values)].sort((a, b) => a - b);
 }
 
+function uniqSortedStrings(values: string[]): string[] {
+  return [...new Set(values)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** Every scalar leaf in a nested tree, in document order. */
+function stringLeaves(section: Tree | null): string[] {
+  if (section === null) return [];
+  const out: string[] = [];
+  const walk = (value: Tree | string): void => {
+    if (typeof value === "string") {
+      out.push(value);
+      return;
+    }
+    for (const child of Object.values(value)) walk(child);
+  };
+  walk(section);
+  return out;
+}
+
 /** Walk one section's entries; leaves may be a flat map or one nesting deeper. */
 function sectionLeaves(
   section: Tree | null,
@@ -267,6 +346,7 @@ export function parseDesignTokens(text: string): DesignTokens {
   const fontSizes: number[] = [];
   const fontWeights: number[] = [];
   const lineHeights: number[] = [];
+  const fontFamilies: string[] = [];
 
   const typography = asTree(tree.typography);
   if (typography !== null) {
@@ -281,6 +361,10 @@ export function parseDesignTokens(text: string): DesignTokens {
         const height = dimensionPx(record.lineHeight, size);
         if (height !== null) lineHeights.push(height);
       }
+      if (typeof record.fontFamily === "string") {
+        const family = normaliseFontFamily(record.fontFamily);
+        if (family !== "") fontFamilies.push(family);
+      }
     }
   }
 
@@ -291,24 +375,46 @@ export function parseDesignTokens(text: string): DesignTokens {
     dimensionPx(value),
   );
 
+  const componentsTree = asTree(tree.components);
+  const components: string[] =
+    componentsTree === null ? [] : Object.keys(componentsTree);
+
+  const colorValues: string[] = [];
+  for (const raw of [
+    ...stringLeaves(asTree(tree.colors)),
+    ...stringLeaves(componentsTree),
+  ]) {
+    const color = canonicalColor(raw);
+    if (color !== null) colorValues.push(color);
+  }
+
   return {
     fontSizes: uniqSorted(fontSizes),
     fontWeights: uniqSorted(fontWeights),
     lineHeights: uniqSorted(lineHeights),
+    fontFamilies: uniqSortedStrings(fontFamilies),
     spacings: uniqSorted(spacings),
     radii: uniqSorted(radii),
+    colors: uniqSortedStrings(colorValues),
+    components: uniqSortedStrings(components),
     present: {
       fontSizes: fontSizes.length > 0,
       fontWeights: fontWeights.length > 0,
       lineHeights: lineHeights.length > 0,
+      fontFamilies: fontFamilies.length > 0,
       spacings: spacings.length > 0,
       radii: radii.length > 0,
+      colors: colorValues.length > 0,
+      components: components.length > 0,
     },
     tokenCount:
       fontSizes.length +
       fontWeights.length +
       lineHeights.length +
+      fontFamilies.length +
       spacings.length +
-      radii.length,
+      radii.length +
+      colorValues.length +
+      components.length,
   };
 }

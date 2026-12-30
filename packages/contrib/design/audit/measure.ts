@@ -13,38 +13,33 @@ import { NO_TOKENS } from "../tokens.js";
 import {
   WHITE,
   assertSnapshot,
-  bump,
-  formatNumber,
   hasText,
   isRendered,
   largeText,
   mergeIntervals,
-  near,
   parseNumber,
   parsePx,
-  pxValue,
   round2,
+  snippet,
   uniqueSorted,
   uncovered,
-  valueUses,
-  verdict,
   type Layer,
-  type ValueBucket,
 } from "./helpers.js";
 import {
   DEFAULT_GRID_STEP,
+  DEFAULT_MIN_FONT_PX,
   DEFAULT_MIN_TARGET,
-  DEFAULT_TYPE_SCALE,
   type AuditOptions,
   type ColorUse,
   type ContrastFailure,
   type FindingsCount,
-  type Inventory,
   type OverflowFinding,
   type Snapshot,
   type TapTarget,
   type WidthAudit,
 } from "./types.js";
+import { measureSnapshotFindings } from "./findings.js";
+import { measureInventory } from "./inventory.js";
 
 /** Measure one snapshot. Throws on a malformed snapshot; never on a weird page. */
 export function auditSnapshot(
@@ -56,6 +51,7 @@ export function auditSnapshot(
   const tokens = options.designTokens ?? NO_TOKENS;
   const minTargetPx = options.minTargetPx ?? DEFAULT_MIN_TARGET;
   const gridStepPx = options.gridStepPx ?? DEFAULT_GRID_STEP;
+  const minimumFontPx = options.minimumFontPx ?? DEFAULT_MIN_FONT_PX;
   const width = snapshot.viewportWidth;
   const height = snapshot.documentHeight;
   const pageArea = width * height;
@@ -125,8 +121,7 @@ export function auditSnapshot(
     if (ratio + 1e-9 < required) {
       failures.push({
         path: node.path,
-        text:
-          node.text.length > 80 ? `${node.text.slice(0, 77)}...` : node.text,
+        text: snippet(node.text),
         foreground: flattenedForeground,
         background: toHex(background),
         ratio: round2(ratio),
@@ -249,105 +244,7 @@ export function auditSnapshot(
     colors.reduce((sum, color) => sum + color.coverage, 0),
   );
 
-  // The value inventory.
-  const fontSizes = new Map<string, ValueBucket>();
-  const fontWeights = new Map<string, ValueBucket>();
-  const lineHeights = new Map<string, ValueBucket>();
-  const spacings = new Map<string, ValueBucket>();
-  const radii = new Map<string, ValueBucket>();
-  const shadows = new Map<string, ValueBucket>();
-
-  for (const node of nodes) {
-    if (!isRendered(node)) continue;
-    if (hasText(node)) {
-      const size = parsePx(node.style.fontSize);
-      if (size !== null) bump(fontSizes, pxValue(size), size);
-      const weight = parseNumber(node.style.fontWeight);
-      if (weight !== null) bump(fontWeights, formatNumber(weight), weight);
-      const heightPx = parsePx(node.style.lineHeight);
-      if (heightPx !== null) {
-        bump(lineHeights, pxValue(heightPx), heightPx);
-      } else if (node.style.lineHeight.trim() !== "") {
-        bump(lineHeights, node.style.lineHeight.trim(), null);
-      }
-    }
-
-    const sides = [
-      node.style.marginTop,
-      node.style.marginRight,
-      node.style.marginBottom,
-      node.style.marginLeft,
-      node.style.paddingTop,
-      node.style.paddingRight,
-      node.style.paddingBottom,
-      node.style.paddingLeft,
-    ];
-    for (const side of sides) {
-      const value = parsePx(side);
-      if (value === null || value === 0) continue;
-      bump(spacings, pxValue(value), value);
-    }
-
-    const radiusTokens = new Set(
-      node.style.borderRadius.split("/")[0].trim().split(/\s+/).filter(Boolean),
-    );
-    for (const token of radiusTokens) {
-      const value = parsePx(token);
-      if (value !== null) {
-        if (value === 0) continue;
-        bump(radii, pxValue(value), value);
-      } else if (/^\d+(?:\.\d+)?%$/.test(token)) {
-        bump(radii, token, null);
-      }
-    }
-
-    const shadow = node.style.boxShadow.trim();
-    if (shadow !== "" && shadow !== "none") {
-      bump(shadows, shadow, null);
-    }
-  }
-
-  const typeScale =
-    tokens.present.fontSizes && tokens.fontSizes.length > 0
-      ? tokens.fontSizes
-      : DEFAULT_TYPE_SCALE;
-
-  const inventory: Inventory = {
-    fontSizes: valueUses(fontSizes, (numeric) => ({
-      onGrid:
-        numeric === null ? null : typeScale.some((size) => near(size, numeric)),
-      inTokens: verdict(numeric, tokens.fontSizes, tokens.present.fontSizes),
-    })),
-    fontWeights: valueUses(fontWeights, (numeric) => ({
-      onGrid: null,
-      inTokens: verdict(
-        numeric,
-        tokens.fontWeights,
-        tokens.present.fontWeights,
-      ),
-    })),
-    lineHeights: valueUses(lineHeights, (numeric) => ({
-      onGrid: null,
-      inTokens: verdict(
-        numeric,
-        tokens.lineHeights,
-        tokens.present.lineHeights,
-      ),
-    })),
-    spacings: valueUses(spacings, (numeric) => ({
-      onGrid:
-        numeric === null
-          ? null
-          : near(numeric % gridStepPx, 0, 0.001) ||
-            near(numeric % gridStepPx, gridStepPx, 0.001),
-      inTokens: verdict(numeric, tokens.spacings, tokens.present.spacings),
-    })),
-    radii: valueUses(radii, (numeric) => ({
-      onGrid: null,
-      inTokens: verdict(numeric, tokens.radii, tokens.present.radii),
-    })),
-    shadows: valueUses(shadows, () => ({ onGrid: null, inTokens: null })),
-  };
+  const inventory = measureInventory(nodes, tokens, gridStepPx);
 
   // Tap targets.
   const tapTargets: TapTarget[] = [];
@@ -395,13 +292,28 @@ export function auditSnapshot(
   }
   overflow.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
+  const {
+    tinyText,
+    clippedText,
+    headings,
+    missingH1,
+    controls,
+    unlabeledControls,
+    media,
+    reducedMotion,
+    focus,
+    fontLoads,
+  } = measureSnapshotFindings(snapshot, minimumFontPx);
+
   const inventoryValues = [
     ...inventory.fontSizes,
     ...inventory.fontWeights,
     ...inventory.lineHeights,
+    ...inventory.fontFamilies,
     ...inventory.spacings,
     ...inventory.radii,
     ...inventory.shadows,
+    ...inventory.colorValues,
   ];
   const offGrid = inventoryValues.filter(
     (value) => value.onGrid === false,
@@ -415,6 +327,13 @@ export function auditSnapshot(
     missingTokens,
     tapTargets: tapTargets.length,
     overflow: overflow.length,
+    tinyText: tinyText.length,
+    clippedText: clippedText.length,
+    unlabeledControls: unlabeledControls.length,
+    missingH1: missingH1 ? 1 : 0,
+    media: media.findings.length,
+    motion: reducedMotion.finding ? 1 : 0,
+    fonts: fontLoads.filter((font) => font.loaded === false).length,
     total: 0,
   };
   findings.total =
@@ -422,7 +341,14 @@ export function auditSnapshot(
     findings.offGrid +
     findings.missingTokens +
     findings.tapTargets +
-    findings.overflow;
+    findings.overflow +
+    findings.tinyText +
+    findings.clippedText +
+    findings.unlabeledControls +
+    findings.missingH1 +
+    findings.media +
+    findings.motion +
+    findings.fonts;
 
   return {
     width,
@@ -438,6 +364,16 @@ export function auditSnapshot(
     inventory,
     tapTargets,
     overflow,
+    tinyText,
+    clippedText,
+    headings,
+    missingH1,
+    controls,
+    unlabeledControls,
+    media,
+    reducedMotion,
+    focus,
+    fontLoads,
     findings,
   };
 }

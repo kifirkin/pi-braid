@@ -32,6 +32,41 @@ export interface SnapshotStyle {
   display: string;
   visibility: string;
   opacity: string;
+  /** Computed font-family stack; absent in older recorded snapshots. */
+  fontFamily?: string;
+  /** Computed border colour when a border is painted; absent otherwise. */
+  borderColor?: string;
+  /** Computed outline colour when an outline is painted; absent otherwise. */
+  outlineColor?: string;
+}
+
+export interface SnapshotMedia {
+  kind: "image" | "video";
+  /** Images: whether the `alt` attribute is present (empty alt is present). */
+  hasAlt?: boolean;
+  alt?: string | null;
+  /** Videos: whether `poster` names a non-empty URL. */
+  hasPoster?: boolean;
+  hasControls?: boolean;
+  /** Images: `complete && naturalWidth === 0`. */
+  broken?: boolean;
+  naturalWidth?: number;
+}
+
+export interface SnapshotReducedMotion {
+  /** Whether `window.matchMedia` exists. */
+  supported: boolean;
+  /** Current `(prefers-reduced-motion: reduce)` match, best effort. */
+  prefersReducedMotion: boolean | null;
+  /** Animations present at capture time (including frozen animations). */
+  activeAnimationCount: number;
+  /** Whether a stylesheet rule mentions `prefers-reduced-motion`. */
+  definesReducedMotion: boolean | null;
+}
+
+export interface SnapshotFocus {
+  /** Static count of stylesheet rules mentioning `:focus` or `:focus-visible`. */
+  focusVisibleRules: number | null;
 }
 
 export interface SnapshotNode {
@@ -50,6 +85,12 @@ export interface SnapshotNode {
   interactive: boolean;
   scrollWidth: number;
   clientWidth: number;
+  /** Trimmed collapsed textContent, recorded for headings. */
+  textContent?: string;
+  /** Accessible name from aria-label/title/textContent, recorded for controls. */
+  accessibleName?: string;
+  /** Media metadata, recorded for img and video elements. */
+  media?: SnapshotMedia;
 }
 
 export interface Snapshot {
@@ -62,6 +103,12 @@ export interface Snapshot {
   /** The opaque colour the browser paints behind the page. */
   canvasColor: string;
   nodes: SnapshotNode[];
+  /** Motion probe metadata; absent in older recorded snapshots. */
+  reducedMotion?: SnapshotReducedMotion;
+  /** Static focus-rule probe; absent in older recorded snapshots. */
+  focus?: SnapshotFocus;
+  /** Primary family -> `document.fonts.check` verdict, best effort. */
+  fontChecks?: Record<string, boolean | null>;
 }
 
 export interface AuditOptions {
@@ -70,6 +117,8 @@ export interface AuditOptions {
   minTargetPx?: number;
   /** Spacing values are on-grid when they are a multiple of this. */
   gridStepPx?: number;
+  /** Visible text below this computed size is reported as tiny. */
+  minimumFontPx?: number;
 }
 
 export interface ValueUse {
@@ -78,7 +127,10 @@ export interface ValueUse {
   /** The comparable number: px for dimensions, the weight itself; null otherwise. */
   numeric: number | null;
   count: number;
-  /** On the type scale (font sizes) or the spacing grid; null where not judged. */
+  /**
+   * Font size on the type scale, or spacing on the grid step. This is a
+   * per-value judgement, not element alignment; null where not judged.
+   */
   onGrid: boolean | null;
   /** In the project token file; null when the file has no comparable section. */
   inTokens: boolean | null;
@@ -88,9 +140,12 @@ export interface Inventory {
   fontSizes: ValueUse[];
   fontWeights: ValueUse[];
   lineHeights: ValueUse[];
+  fontFamilies: ValueUse[];
   spacings: ValueUse[];
   radii: ValueUse[];
   shadows: ValueUse[];
+  /** Distinct CSS colour values used for text, backgrounds, borders and outlines. */
+  colorValues: ValueUse[];
 }
 
 export interface ContrastFailure {
@@ -138,12 +193,82 @@ export interface OverflowFinding {
   clientWidth: number;
 }
 
+export interface TinyTextFinding {
+  path: string;
+  text: string;
+  fontSizePx: number;
+}
+
+export interface ClippedTextFinding {
+  path: string;
+  text: string;
+  scrollWidth: number;
+  clientWidth: number;
+}
+
+export interface HeadingEntry {
+  level: number;
+  tag: string;
+  text: string;
+  path: string;
+}
+
+export interface ControlsReport {
+  total: number;
+  labeled: number;
+  unlabeled: number;
+}
+
+export interface UnlabeledControl {
+  path: string;
+  tag: string;
+}
+
+export interface MediaFinding {
+  path: string;
+  kind: "image" | "video";
+  issues: Array<
+    "missing-alt" | "broken" | "missing-poster" | "missing-controls"
+  >;
+}
+
+export interface MediaReport {
+  images: number;
+  videos: number;
+  findings: MediaFinding[];
+}
+
+export interface ReducedMotionReport {
+  supported: boolean | null;
+  prefersReducedMotion: boolean | null;
+  activeAnimationCount: number | null;
+  definesReducedMotion: boolean | null;
+  /** True when animations are present and no reduced-motion rule was found. */
+  finding: boolean;
+}
+
+export interface FocusReport {
+  focusVisibleRules: number | null;
+}
+
+export interface FontLoadFinding {
+  family: string;
+  loaded: boolean | null;
+}
+
 export interface FindingsCount {
   contrast: number;
   offGrid: number;
   missingTokens: number;
   tapTargets: number;
   overflow: number;
+  tinyText: number;
+  clippedText: number;
+  unlabeledControls: number;
+  missingH1: number;
+  media: number;
+  motion: number;
+  fonts: number;
   total: number;
 }
 
@@ -157,6 +282,16 @@ export interface WidthAudit {
   inventory: Inventory;
   tapTargets: TapTarget[];
   overflow: OverflowFinding[];
+  tinyText: TinyTextFinding[];
+  clippedText: ClippedTextFinding[];
+  headings: HeadingEntry[];
+  missingH1: boolean;
+  controls: ControlsReport;
+  unlabeledControls: UnlabeledControl[];
+  media: MediaReport;
+  reducedMotion: ReducedMotionReport;
+  focus: FocusReport;
+  fontLoads: FontLoadFinding[];
   findings: FindingsCount;
 }
 
@@ -170,6 +305,7 @@ export interface Audit {
   params: {
     minTargetPx: number;
     gridStepPx: number;
+    minimumFontPx: number;
     typeScale: number[];
     tokenFile: boolean;
     tokenCount: number;
@@ -180,6 +316,7 @@ export interface Audit {
 
 export const DEFAULT_MIN_TARGET = 44;
 export const DEFAULT_GRID_STEP = 4;
+export const DEFAULT_MIN_FONT_PX = 12;
 
 /** Viewports a ruler is asked about when the caller names none. */
 export const DEFAULT_WIDTHS = [320, 390, 768, 1440];

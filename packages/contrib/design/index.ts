@@ -235,7 +235,7 @@ export async function runDesignAudit(
     tokens = parseDesignTokens(text);
     if (tokens.tokenCount === 0) {
       log.warn(
-        `[design] ${designMd} carries no typography, spacing or rounded token this audit can compare`,
+        `[design] ${designMd} carries no typography, spacing, rounded, color or component token this audit can compare`,
       );
     }
   }
@@ -299,15 +299,20 @@ export default function designExtension(pi: ExtensionAPI): void {
     name: "design_audit",
     label: "Design Audit",
     promptSnippet:
-      "Measure a rendered page: contrast, colours, values, tap targets, overflow",
+      "Measure a rendered page: contrast, colours, values, tap targets, readability, semantics, media, overflow",
     description:
       "Render a URL or local HTML file at declared widths and measure it: dominant " +
       "colours with percentage coverage, every text pair's WCAG contrast against its " +
       "effective background with failing pairs named by selector, the distinct font " +
-      "sizes, weights, line-heights, spacings, radii and shadows in use with token-file " +
-      "verdicts when a DESIGN.md is present, tap targets below 44x44, and elements that " +
-      "overflow at each width. Returns markdown plus the structured audit in details, " +
-      "and writes one full-page PNG per width to screenshot_dir.",
+      "sizes, weights, line-heights, font families, spacings, radii, shadows and colour " +
+      "values in use with token-file verdicts when a DESIGN.md is present (including " +
+      "colors, literal colors under components, and typography fontFamily), tap targets below 44x44, elements " +
+      "that overflow or clip text, visible text below the minimum font size (default " +
+      "12px), heading outline and missing h1, unlabeled controls, media metadata " +
+      "(missing video poster/controls, missing image alt, broken images), best-effort " +
+      "reduced-motion/focus-rule/font-load probes, and a static focus-rule count. " +
+      "Returns markdown plus the structured audit in details, and writes one full-page " +
+      "PNG per width to screenshot_dir.",
     parameters: auditParams,
     // A design pass is a run of these three in one go, and the declarations
     // are read once inside codemode's catalog instead of in every request -

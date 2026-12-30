@@ -284,6 +284,13 @@ test("defect fixture: the audit-level finding count is the 320px count", () => {
     missingTokens: 4,
     tapTargets: 1,
     overflow: 1,
+    tinyText: 0,
+    clippedText: 0,
+    unlabeledControls: 0,
+    missingH1: 0,
+    media: 0,
+    motion: 0,
+    fonts: 0,
     total: 8,
   });
   assert.deepEqual(defectsAudit.findings, { width: 320, ...measured.findings });
@@ -299,6 +306,13 @@ test("clean-page control reports zero findings at every width", () => {
         missingTokens: 0,
         tapTargets: 0,
         overflow: 0,
+        tinyText: 0,
+        clippedText: 0,
+        unlabeledControls: 0,
+        missingH1: 0,
+        media: 0,
+        motion: 0,
+        fonts: 0,
         total: 0,
       },
       `${width.width}px is not clean`,
@@ -349,6 +363,355 @@ test("a malformed snapshot is refused, not measured", () => {
     /not an earlier node/,
     "a parent that is not an earlier node must be refused",
   );
+});
+
+const { canonicalColor } = await import(
+  pathToFileURL(join(DESIGN, "colors.ts")).href
+);
+
+function baseStyle(overrides = {}) {
+  return {
+    color: "rgb(51, 51, 51)",
+    backgroundColor: "rgba(0, 0, 0, 0)",
+    fontSize: "16px",
+    fontWeight: "400",
+    lineHeight: "24px",
+    marginTop: "0px",
+    marginRight: "0px",
+    marginBottom: "0px",
+    marginLeft: "0px",
+    paddingTop: "0px",
+    paddingRight: "0px",
+    paddingBottom: "0px",
+    paddingLeft: "0px",
+    borderRadius: "0px",
+    boxShadow: "none",
+    display: "block",
+    visibility: "visible",
+    opacity: "1",
+    ...overrides,
+  };
+}
+
+function testNode(overrides = {}) {
+  const text = overrides.text ?? "Text";
+  return {
+    tag: "p",
+    path: `html > body:nth-of-type(1) > p:nth-of-type(1)`,
+    parent: null,
+    rect: { x: 0, y: 0, width: 100, height: 20 },
+    style: baseStyle(),
+    text,
+    textLength: Array.from(text).length,
+    interactive: false,
+    scrollWidth: 100,
+    clientWidth: 100,
+    ...overrides,
+  };
+}
+
+function testSnapshot(nodes, extra = {}) {
+  return {
+    viewportWidth: 320,
+    viewportHeight: 900,
+    documentHeight: 900,
+    canvasColor: "rgb(255, 255, 255)",
+    nodes,
+    ...extra,
+  };
+}
+
+test("colour normalisation: hex/rgb/rgba tokens canonicalise to comparable hex", () => {
+  assert.equal(canonicalColor("#ABC"), "#aabbcc");
+  assert.equal(canonicalColor("#112233"), "#112233");
+  assert.equal(canonicalColor("rgb(17, 34, 51)"), "#112233");
+  assert.equal(canonicalColor("rgba(17, 34, 51, 0.5)"), "#11223380");
+  assert.equal(canonicalColor("rgba(0, 0, 0, 0)"), null);
+
+  const tokens = parseDesignTokens(`---
+colors:
+  bg: "#ffffff"
+  accent: "rgb(56, 189, 248)"
+  tint: rgba(56, 189, 248, .5)
+components:
+  button:
+    backgroundColor: "#112233"
+typography:
+  body:
+    fontSize: 16px
+    fontFamily: "Inter, sans-serif"
+  mono:
+    fontFamily: "'JetBrains Mono', monospace"
+---`);
+  assert.deepEqual(tokens.colors, [
+    "#112233",
+    "#38bdf8",
+    "#38bdf880",
+    "#ffffff",
+  ]);
+  assert.deepEqual(tokens.fontFamilies, [
+    "Inter, sans-serif",
+    "JetBrains Mono, monospace",
+  ]);
+  assert.deepEqual(tokens.components, ["button"]);
+  assert.equal(tokens.present.colors, true);
+  assert.equal(tokens.present.fontFamilies, true);
+  assert.equal(tokens.present.components, true);
+});
+
+test("token drift: raw hex colour and off-contract font family are flagged", () => {
+  const tokens = parseDesignTokens(`---
+colors:
+  accent: "#0b6f8f"
+  bg: "#ffffff"
+typography:
+  body:
+    fontFamily: "Inter, sans-serif"
+---`);
+  const snapshot = testSnapshot([
+    testNode({
+      path: "html > body:nth-of-type(1) > p:nth-of-type(1)",
+      text: "Token text",
+      textLength: 10,
+      style: baseStyle({
+        color: "rgb(11, 111, 143)",
+        backgroundColor: "rgb(255, 255, 255)",
+        fontFamily: "Inter, sans-serif",
+      }),
+    }),
+    testNode({
+      path: "html > body:nth-of-type(1) > div:nth-of-type(1)",
+      tag: "div",
+      text: "Raw hex text",
+      textLength: 12,
+      style: baseStyle({
+        color: "rgb(18, 52, 86)",
+        backgroundColor: "rgba(0, 0, 0, 0)",
+        fontFamily: "Comic Sans MS, cursive",
+        borderColor: "#123456",
+      }),
+    }),
+  ]);
+  const audit = auditSnapshot(snapshot, { designTokens: tokens });
+  const colors = audit.inventory.colorValues;
+  const byValue = new Map(colors.map((use) => [use.value, use]));
+  assert.equal(byValue.get("#0b6f8f").inTokens, true);
+  assert.equal(byValue.get("#123456").inTokens, false);
+  assert.equal(byValue.get("#ffffff").inTokens, true);
+
+  const families = audit.inventory.fontFamilies;
+  const inter = families.find((use) => use.value === "Inter, sans-serif");
+  const comic = families.find((use) => use.value === "Comic Sans MS, cursive");
+  assert.equal(inter.inTokens, true);
+  assert.equal(comic.inTokens, false);
+  assert.ok(audit.findings.missingTokens >= 2);
+});
+
+test("tiny text: 9.5px is flagged, 12px is not, and the threshold is configurable", () => {
+  const snapshot = testSnapshot([
+    testNode({
+      path: "html > body:nth-of-type(1) > p:nth-of-type(1)",
+      text: "Micro",
+      textLength: 5,
+      style: baseStyle({ fontSize: "9.5px" }),
+    }),
+    testNode({
+      path: "html > body:nth-of-type(1) > p:nth-of-type(2)",
+      text: "Floor",
+      textLength: 5,
+      style: baseStyle({ fontSize: "12px" }),
+    }),
+  ]);
+  const audit = auditSnapshot(snapshot);
+  assert.equal(audit.tinyText.length, 1);
+  assert.equal(audit.tinyText[0].fontSizePx, 9.5);
+  assert.equal(audit.tinyText[0].text, "Micro");
+  assert.equal(audit.findings.tinyText, 1);
+
+  const stricter = auditSnapshot(snapshot, { minimumFontPx: 13 });
+  assert.equal(stricter.tinyText.length, 2);
+  assert.equal(stricter.findings.tinyText, 2);
+});
+
+test("headings and missing h1 are outlined from semantic elements", () => {
+  const withH1 = auditSnapshot(
+    testSnapshot([
+      testNode({
+        tag: "h1",
+        path: "html > body:nth-of-type(1) > h1:nth-of-type(1)",
+        text: "Title",
+        textLength: 5,
+      }),
+      testNode({
+        tag: "h2",
+        path: "html > body:nth-of-type(1) > h2:nth-of-type(1)",
+        text: "",
+        textLength: 0,
+        textContent: "Section heading",
+      }),
+    ]),
+  );
+  assert.equal(withH1.missingH1, false);
+  assert.deepEqual(
+    withH1.headings.map((heading) => [heading.level, heading.text]),
+    [
+      [1, "Title"],
+      [2, "Section heading"],
+    ],
+  );
+  assert.equal(withH1.findings.missingH1, 0);
+
+  const withoutH1 = auditSnapshot(
+    testSnapshot([
+      testNode({
+        tag: "h2",
+        path: "html > body:nth-of-type(1) > h2:nth-of-type(1)",
+        text: "Only section",
+        textLength: 12,
+      }),
+    ]),
+  );
+  assert.equal(withoutH1.missingH1, true);
+  assert.equal(withoutH1.findings.missingH1, 1);
+});
+
+test("controls: unlabeled interactive elements are flagged, named ones pass", () => {
+  const snapshot = testSnapshot([
+    testNode({
+      tag: "button",
+      path: "html > body:nth-of-type(1) > button:nth-of-type(1)",
+      text: "",
+      textLength: 0,
+      interactive: true,
+      accessibleName: "",
+      style: baseStyle({ display: "inline-block", width: "44px" }),
+      rect: { x: 0, y: 0, width: 44, height: 44 },
+    }),
+    testNode({
+      tag: "button",
+      path: "html > body:nth-of-type(1) > button:nth-of-type(2)",
+      text: "Save",
+      textLength: 4,
+      interactive: true,
+      accessibleName: "Save",
+      style: baseStyle({ display: "inline-block" }),
+      rect: { x: 50, y: 0, width: 44, height: 44 },
+    }),
+  ]);
+  const audit = auditSnapshot(snapshot);
+  assert.equal(audit.controls.total, 2);
+  assert.equal(audit.controls.labeled, 1);
+  assert.equal(audit.controls.unlabeled, 1);
+  assert.equal(audit.unlabeledControls.length, 1);
+  assert.equal(audit.unlabeledControls[0].tag, "button");
+  assert.equal(audit.findings.unlabeledControls, 1);
+});
+
+test("media: video without poster/controls and broken unlabeled image are reported", () => {
+  const snapshot = testSnapshot([
+    testNode({
+      tag: "video",
+      path: "html > body:nth-of-type(1) > video:nth-of-type(1)",
+      text: "",
+      textLength: 0,
+      media: { kind: "video", hasPoster: false, hasControls: false },
+    }),
+    testNode({
+      tag: "img",
+      path: "html > body:nth-of-type(1) > img:nth-of-type(1)",
+      text: "",
+      textLength: 0,
+      media: {
+        kind: "image",
+        hasAlt: false,
+        alt: null,
+        broken: true,
+        naturalWidth: 0,
+      },
+    }),
+    testNode({
+      tag: "img",
+      path: "html > body:nth-of-type(1) > img:nth-of-type(2)",
+      text: "",
+      textLength: 0,
+      media: {
+        kind: "image",
+        hasAlt: true,
+        alt: "Diagram",
+        broken: false,
+        naturalWidth: 400,
+      },
+    }),
+  ]);
+  const audit = auditSnapshot(snapshot);
+  assert.equal(audit.media.images, 2);
+  assert.equal(audit.media.videos, 1);
+  assert.equal(audit.media.findings.length, 2);
+  const video = audit.media.findings.find((item) => item.kind === "video");
+  assert.deepEqual(video.issues, ["missing-poster", "missing-controls"]);
+  const image = audit.media.findings.find((item) => item.kind === "image");
+  assert.deepEqual(image.issues, ["missing-alt", "broken"]);
+  assert.equal(audit.findings.media, 2);
+});
+
+test("reduced motion and static focus rule metadata are reported", () => {
+  const snapshot = testSnapshot([testNode()], {
+    reducedMotion: {
+      supported: true,
+      prefersReducedMotion: false,
+      activeAnimationCount: 2,
+      definesReducedMotion: false,
+    },
+    focus: { focusVisibleRules: 3 },
+    fontChecks: { Inter: false, systemui: true },
+  });
+  const audit = auditSnapshot(snapshot);
+  assert.equal(audit.reducedMotion.supported, true);
+  assert.equal(audit.reducedMotion.activeAnimationCount, 2);
+  assert.equal(audit.reducedMotion.definesReducedMotion, false);
+  assert.equal(audit.reducedMotion.finding, true);
+  assert.equal(audit.findings.motion, 1);
+  assert.equal(audit.focus.focusVisibleRules, 3);
+  assert.deepEqual(audit.fontLoads, [
+    { family: "Inter", loaded: false },
+    { family: "systemui", loaded: true },
+  ]);
+  assert.equal(audit.findings.fonts, 1);
+
+  const covered = auditSnapshot(
+    testSnapshot([testNode()], {
+      reducedMotion: {
+        supported: true,
+        prefersReducedMotion: false,
+        activeAnimationCount: 2,
+        definesReducedMotion: true,
+      },
+    }),
+  );
+  assert.equal(covered.reducedMotion.finding, false);
+  assert.equal(covered.findings.motion, 0);
+
+  const legacy = auditSnapshot(testSnapshot([testNode()]));
+  assert.equal(legacy.reducedMotion.supported, null);
+  assert.equal(legacy.reducedMotion.activeAnimationCount, null);
+  assert.equal(legacy.findings.motion, 0);
+});
+
+test("clipped text: text-bearing boxes that scroll wider are reported", () => {
+  const audit = auditSnapshot(
+    testSnapshot([
+      testNode({
+        text: "A telemetry value that is clipped",
+        textLength: 34,
+        scrollWidth: 211,
+        clientWidth: 167,
+      }),
+    ]),
+  );
+  assert.equal(audit.clippedText.length, 1);
+  assert.equal(audit.clippedText[0].scrollWidth, 211);
+  assert.equal(audit.clippedText[0].clientWidth, 167);
+  assert.equal(audit.findings.clippedText, 1);
 });
 
 test("registration: the extension registers every tool and honors its off switch", async () => {
