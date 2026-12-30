@@ -7,6 +7,7 @@ import { NO_TOKENS } from "../tokens.js";
 import { auditSnapshot } from "./measure.js";
 import {
   DEFAULT_GRID_STEP,
+  DEFAULT_MIN_FONT_PX,
   DEFAULT_MIN_TARGET,
   DEFAULT_TYPE_SCALE,
   type Audit,
@@ -47,6 +48,7 @@ export function auditSnapshots(
     params: {
       minTargetPx: options.minTargetPx ?? DEFAULT_MIN_TARGET,
       gridStepPx: options.gridStepPx ?? DEFAULT_GRID_STEP,
+      minimumFontPx: options.minimumFontPx ?? DEFAULT_MIN_FONT_PX,
       typeScale:
         tokens.present.fontSizes && tokens.fontSizes.length > 0
           ? tokens.fontSizes

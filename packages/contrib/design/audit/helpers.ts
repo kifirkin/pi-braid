@@ -22,6 +22,10 @@ export function pxValue(value: number): string {
   return `${formatNumber(value)}px`;
 }
 
+export function snippet(text: string): string {
+  return text.length > 80 ? `${text.slice(0, 77)}...` : text;
+}
+
 export function parsePx(value: string | null | undefined): number | null {
   if (typeof value !== "string") return null;
   const match = /^(-?\d+(?:\.\d+)?)px$/.exec(value.trim());
@@ -188,14 +192,17 @@ export function bump(
 
 export function valueUses(
   bucket: Map<string, ValueBucket>,
-  judge: (numeric: number | null) => {
+  judge: (
+    numeric: number | null,
+    value: string,
+  ) => {
     onGrid: boolean | null;
     inTokens: boolean | null;
   },
 ): ValueUse[] {
   return [...bucket.entries()]
     .map(([value, entry]) => {
-      const judged = judge(entry.numeric);
+      const judged = judge(entry.numeric, value);
       return {
         value,
         numeric: entry.numeric,

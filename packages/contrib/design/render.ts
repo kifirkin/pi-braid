@@ -18,6 +18,8 @@ const MAX_FAILURES = 25;
 const MAX_VALUES = 30;
 const MAX_TARGETS = 25;
 const MAX_OVERFLOW = 25;
+const MAX_TINY = 25;
+const MAX_MEDIA = 25;
 
 function list<T>(items: T[], limit: number): T[] {
   return items.slice(0, limit);
@@ -30,7 +32,7 @@ function moreLine(count: number, limit: number): string[] {
 function valueLine(use: ValueUse): string {
   const flags: string[] = [];
   if (use.onGrid === true) flags.push("on grid");
-  if (use.onGrid === false) flags.push("OFF GRID");
+  if (use.onGrid === false) flags.push("off grid value");
   if (use.inTokens === true) flags.push("in tokens");
   if (use.inTokens === false) flags.push("not in tokens");
   const suffix = flags.length > 0 ? ` (${flags.join(", ")})` : "";
@@ -52,9 +54,12 @@ function widthSection(audit: WidthAudit, screenshots: ScreenshotRef[]): string {
   out.push(
     `## ${audit.width}px (document ${audit.documentHeight}px)`,
     "",
-    `Findings: ${findings.total} (contrast ${findings.contrast}, off-grid ${findings.offGrid}, ` +
+    `Findings: ${findings.total} (contrast ${findings.contrast}, off-grid values ${findings.offGrid}, ` +
       `token misses ${findings.missingTokens}, tap targets ${findings.tapTargets}, ` +
-      `overflow ${findings.overflow})`,
+      `overflow ${findings.overflow}, tiny text ${findings.tinyText}, ` +
+      `clipped text ${findings.clippedText}, unlabeled controls ${findings.unlabeledControls}, ` +
+      `missing h1 ${findings.missingH1}, media ${findings.media}, motion ${findings.motion}, ` +
+      `unloaded fonts ${findings.fonts})`,
     "",
     "### Contrast",
     "",
@@ -82,9 +87,11 @@ function widthSection(audit: WidthAudit, screenshots: ScreenshotRef[]): string {
     ["font sizes", audit.inventory.fontSizes],
     ["font weights", audit.inventory.fontWeights],
     ["line heights", audit.inventory.lineHeights],
+    ["font families", audit.inventory.fontFamilies],
     ["spacings", audit.inventory.spacings],
     ["radii", audit.inventory.radii],
     ["shadows", audit.inventory.shadows],
+    ["colour values", audit.inventory.colorValues],
   ];
   for (const [label, uses] of inventory) {
     if (uses.length === 0) {
@@ -114,6 +121,70 @@ function widthSection(audit: WidthAudit, screenshots: ScreenshotRef[]): string {
   }
   out.push(...moreLine(audit.overflow.length, MAX_OVERFLOW));
 
+  out.push("", "### Readability and semantics", "");
+  if (audit.tinyText.length === 0) {
+    out.push("tiny text: none");
+  } else {
+    out.push(`tiny text below minimum: ${audit.tinyText.length}`);
+    for (const item of list(audit.tinyText, MAX_TINY)) {
+      out.push(`- \`${item.path}\` ${item.fontSizePx}px: "${item.text}"`);
+    }
+    out.push(...moreLine(audit.tinyText.length, MAX_TINY));
+  }
+  out.push(
+    `headings: ${audit.headings.length}, missing h1: ${audit.missingH1 ? "yes" : "no"}`,
+  );
+  for (const heading of list(audit.headings, MAX_TINY)) {
+    out.push(`- h${heading.level}: "${heading.text}" (\`${heading.path}\`)`);
+  }
+  out.push(
+    `controls: ${audit.controls.total} total, ${audit.controls.labeled} labeled, ` +
+      `${audit.controls.unlabeled} unlabeled`,
+  );
+  for (const control of list(audit.unlabeledControls, MAX_TINY)) {
+    out.push(`- unlabeled \`${control.path}\` (${control.tag})`);
+  }
+  if (audit.clippedText.length > 0) {
+    out.push(`clipped text: ${audit.clippedText.length}`);
+    for (const item of list(audit.clippedText, MAX_TINY)) {
+      out.push(
+        `- \`${item.path}\` scrollWidth ${item.scrollWidth} > clientWidth ${item.clientWidth}: "${item.text}"`,
+      );
+    }
+    out.push(...moreLine(audit.clippedText.length, MAX_TINY));
+  }
+
+  out.push("", "### Media", "");
+  out.push(
+    `images: ${audit.media.images}, videos: ${audit.media.videos}, ` +
+      `findings: ${audit.media.findings.length}`,
+  );
+  for (const item of list(audit.media.findings, MAX_MEDIA)) {
+    out.push(`- \`${item.path}\` (${item.kind}): ${item.issues.join(", ")}`);
+  }
+  out.push(...moreLine(audit.media.findings.length, MAX_MEDIA));
+
+  out.push("", "### Motion, focus and fonts", "");
+  out.push(
+    `reduced motion: supported ${audit.reducedMotion.supported}, ` +
+      `prefers reduce ${audit.reducedMotion.prefersReducedMotion}, ` +
+      `animations ${audit.reducedMotion.activeAnimationCount}, ` +
+      `reduced-motion rule ${audit.reducedMotion.definesReducedMotion}, ` +
+      `finding ${audit.reducedMotion.finding ? "yes" : "no"}`,
+  );
+  out.push(
+    `static :focus / :focus-visible rules: ${audit.focus.focusVisibleRules}`,
+  );
+  if (audit.fontLoads.length === 0) {
+    out.push("font loads: not recorded");
+  } else {
+    for (const font of audit.fontLoads) {
+      out.push(
+        `- ${font.family}: ${font.loaded === null ? "unknown" : font.loaded ? "loaded" : "not loaded"}`,
+      );
+    }
+  }
+
   if (screenshots.length > 0) {
     out.push("", "### Screenshots", "");
     for (const shot of screenshots) {
@@ -141,7 +212,9 @@ export function renderAudit(
     `Target: ${audit.target ?? "(unnamed snapshot)"}`,
     `Widths: ${audit.widths.map((width) => `${width.width}px`).join(", ")}`,
     `Grid: ${audit.params.gridStepPx}px | min target: ${audit.params.minTargetPx}px | ` +
+      `min font: ${audit.params.minimumFontPx}px | ` +
       `type scale: ${audit.params.typeScale.join(", ")}`,
+    "Off-grid counts distinct values off the type scale or grid step; it does not measure element alignment.",
     audit.params.tokenFile
       ? `Tokens: ${audit.params.tokenCount} comparable values from the project's DESIGN.md`
       : "Tokens: no DESIGN.md supplied",

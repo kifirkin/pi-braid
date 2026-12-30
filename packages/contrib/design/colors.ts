@@ -141,6 +141,25 @@ export function toHex(color: Rgba): string {
   return `#${channel(color.r)}${channel(color.g)}${channel(color.b)}`;
 }
 
+/**
+ * A comparable canonical colour: `#rrggbb` when opaque, `#rrggbbaa` when
+ * translucent. Hairline alpha rounding matches the 8-bit hex form. Fully
+ * transparent colours and unsupported syntaxes return null so callers do not
+ * invent a token miss for a colour that paints nothing.
+ */
+export function canonicalColor(
+  value: string | null | undefined,
+): string | null {
+  const parsed = parseColor(value);
+  if (parsed === null || parsed.a <= 0) return null;
+  const hex = toHex(parsed);
+  if (parsed.a >= 1) return hex;
+  const alpha = Math.round(clampAlpha(parsed.a) * 255)
+    .toString(16)
+    .padStart(2, "0");
+  return `${hex}${alpha}`;
+}
+
 /** WCAG 2.1 relative luminance of an sRGB colour. */
 export function relativeLuminance(color: Rgba): number {
   const linear = (channel: number) => {

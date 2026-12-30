@@ -13,6 +13,7 @@ import {
   spawnChrome,
 } from "../../browser/cdp.js";
 import type { Snapshot } from "../audit.js";
+import { COLLECT } from "./collect.js";
 import { PORT, scheduleBrowserIdleClose } from "./lifecycle.js";
 import { resolveTarget } from "./target.js";
 
@@ -32,125 +33,6 @@ function sleep(ms: number): Promise<void> {
  * computed to, never what a stylesheet says; selector paths are tag plus
  * `:nth-of-type` so a finding reads the same in any run.
  */
-const COLLECT = `(() => {
-  const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, META: 1, LINK: 1, TITLE: 1, HEAD: 1 };
-  const INTERACTIVE_ROLES = {
-    button: 1, link: 1, checkbox: 1, radio: 1, switch: 1, tab: 1,
-    menuitem: 1, option: 1, slider: 1, spinbutton: 1, textbox: 1,
-    combobox: 1, searchbox: 1,
-  };
-  const STYLE_KEYS = [
-    "color", "background-color", "font-size", "font-weight", "line-height",
-    "margin-top", "margin-right", "margin-bottom", "margin-left",
-    "padding-top", "padding-right", "padding-bottom", "padding-left",
-    "border-radius", "box-shadow", "display", "visibility", "opacity",
-  ];
-  const FIELD = (key) => key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
-
-  window.scrollTo(0, 0);
-
-  const elements = Array.from(document.querySelectorAll("*")).filter(
-    (element) => !SKIP[element.tagName],
-  );
-  const indexOf = new Map();
-  elements.forEach((element, index) => indexOf.set(element, index));
-
-  const pathOf = (element) => {
-    const segments = [];
-    let cursor = element;
-    while (cursor && cursor.nodeType === 1) {
-      const tag = cursor.tagName.toLowerCase();
-      if (tag === "html") {
-        segments.unshift("html");
-        break;
-      }
-      let position = 1;
-      let sibling = cursor.previousElementSibling;
-      while (sibling) {
-        if (sibling.tagName === cursor.tagName) position += 1;
-        sibling = sibling.previousElementSibling;
-      }
-      segments.unshift(tag + ":nth-of-type(" + position + ")");
-      cursor = cursor.parentElement;
-    }
-    return segments.join(" > ");
-  };
-
-  const isInteractive = (element) => {
-    const tag = element.tagName.toLowerCase();
-    if (tag === "a") return element.hasAttribute("href");
-    if (tag === "button" || tag === "select" || tag === "textarea" || tag === "summary") {
-      return !element.disabled;
-    }
-    if (tag === "input") return element.type !== "hidden" && !element.disabled;
-    if (element.hasAttribute("onclick")) return true;
-    const role = element.getAttribute("role");
-    if (role && INTERACTIVE_ROLES[role]) return true;
-    const tabindex = element.getAttribute("tabindex");
-    return tabindex !== null && Number(tabindex) >= 0 && element.tabIndex >= 0;
-  };
-
-  const nodes = elements.map((element) => {
-    const style = window.getComputedStyle(element);
-    const rect = element.getBoundingClientRect();
-    const ownText = Array.from(element.childNodes)
-      .filter((node) => node.nodeType === 3)
-      .map((node) => node.data)
-      .join(" ")
-      .replace(/\\s+/g, " ")
-      .trim();
-    const parent = element.parentElement;
-    const parentIndex = parent !== null && indexOf.has(parent) ? indexOf.get(parent) : null;
-    const computed = {};
-    for (const key of STYLE_KEYS) {
-      computed[FIELD(key)] = style.getPropertyValue(key);
-    }
-    return {
-      tag: element.tagName.toLowerCase(),
-      path: pathOf(element),
-      parent: parentIndex,
-      rect: {
-        x: rect.x + window.scrollX,
-        y: rect.y + window.scrollY,
-        width: rect.width,
-        height: rect.height,
-      },
-      style: computed,
-      text: ownText,
-      textLength: Array.from(ownText).length,
-      interactive: isInteractive(element),
-      scrollWidth: element.scrollWidth,
-      clientWidth: element.clientWidth,
-    };
-  });
-
-  const htmlBackground = window.getComputedStyle(document.documentElement).backgroundColor;
-  const bodyBackground = document.body
-    ? window.getComputedStyle(document.body).backgroundColor
-    : "rgba(0, 0, 0, 0)";
-  const transparent = (value) => !value || value === "transparent" || /^rgba\\(.*,\\s*0\\)$/.test(value);
-  const canvasColor = !transparent(htmlBackground)
-    ? htmlBackground
-    : !transparent(bodyBackground)
-      ? bodyBackground
-      : "rgb(255, 255, 255)";
-
-  const documentHeight = Math.max(
-    document.documentElement.scrollHeight,
-    document.body ? document.body.scrollHeight : 0,
-    window.innerHeight,
-  );
-
-  return JSON.stringify({
-    viewportWidth: window.innerWidth,
-    viewportHeight: window.innerHeight,
-    documentWidth: document.documentElement.scrollWidth,
-    documentHeight,
-    canvasColor,
-    nodes,
-  });
-})()`;
-
 async function evaluate(
   client: CdpClient,
   expression: string,
