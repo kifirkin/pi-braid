@@ -1,4 +1,5 @@
 import type { Episode } from "../../../lib/types/episode-types.js";
+import type { RecallDedupeState } from "../../../lib/memory/recall-dedupe.js";
 
 /**
  * Three Memory Stores - type definitions
@@ -69,6 +70,10 @@ export interface MemoryStoresState {
   lastSemanticRecallHashes: string[];
   /** Signature of last-emitted episode recall (title + episode IDs) for deduplication. */
   lastEpisodeRecallSignature: string;
+  /** Recently injected recall ids and content hashes for bounded multi-hit dedupe. */
+  recallDedupe?: RecallDedupeState;
+  /** Completed assistant turns observed this session (dedupe near-duplicate window). */
+  assistantTurns?: number;
   /** Separate cooldown timestamp for semantic recall path (avoids interfering with episode recall). */
   lastSemanticRecallTime: number;
   /**

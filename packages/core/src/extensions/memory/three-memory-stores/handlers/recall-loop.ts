@@ -25,6 +25,12 @@ import {
 import { whisperRecall, AUTO_RECALL_ENABLED, RECALL_COOLDOWN_MS } from "./whisper-recall.js";
 import { TURN_END } from "../../../../lib/core/event-names.js";
 import { getState } from "../state.js";
+import {
+  createRecallDedupeState,
+  filterRecallBatch,
+  recordRecallInjections,
+  type RecallItem,
+} from "../../../../lib/memory/recall-dedupe.js";
 
 const log = createLogger("three-memory-stores");
 
@@ -150,6 +156,7 @@ export function registerRecallLoopHandlers(pi: ExtensionAPI): void {
       // The family-rate-limit clock runs on completed turns, so it advances
       // before this handler's own early returns can skip it.
       noteTurn(getExtensionState(ctx, "tool-family-hints", createFamilyHintGate));
+      state.assistantTurns = (state.assistantTurns ?? 0) + 1;
       if (!AUTO_RECALL_ENABLED || state.currentSessionTools.length < 3) return;
 
       const now = Date.now();
@@ -206,7 +213,7 @@ export function registerRecallLoopHandlers(pi: ExtensionAPI): void {
         // Filter: only surface highly relevant results (adjusted relevance > 1.5)
         // and skip ephemeral types (episodic, procedural) - only goal/pattern,semantic,insight
         const relevantTypes = new Set(["goal", "pattern", "semantic", "insight"]);
-        const filtered = semanticResults.filter(
+        let filtered = semanticResults.filter(
           (r: any) => r.relevance > 1.5 && relevantTypes.has(r.memory.type),
         );
         if (filtered.length === 0) return;
@@ -220,7 +227,18 @@ export function registerRecallLoopHandlers(pi: ExtensionAPI): void {
           (resultHashes.length !== prevHashes.length ||
             !resultHashes.every((h: string, i: number) => h === prevHashes[i]))
         ) {
+          const dedupe = (state.recallDedupe ??= createRecallDedupeState());
+          const turn = state.assistantTurns ?? 0;
+          const batch: Array<RecallItem & { result: any }> = filtered.map((r: any) => ({
+            id: String(r.memory.id ?? ""),
+            content: String(r.memory.content ?? ""),
+            result: r,
+          }));
+          const decision = filterRecallBatch(dedupe, batch, now, turn);
+          if (decision.skipped) return;
+          filtered = decision.items.map((item) => item.result);
           state.lastSemanticRecallHashes = resultHashes;
+          recordRecallInjections(dedupe, decision.items.slice(0, 1), now, turn);
 
           const lines: string[] = [`Related memory:`];
           for (const r of filtered.slice(0, 1)) {

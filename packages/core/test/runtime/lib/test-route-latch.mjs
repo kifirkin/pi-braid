@@ -66,6 +66,7 @@ const { registerAgentEndApiErrorHandler } = await import(
 const { createWatchdogEngine } = await import("file://" + join(D, "extensions/self/watchdog/engine.js"));
 const { getTimerFilePath } = await import("file://" + join(D, "lib/config/braid-paths.js"));
 const { clearAllBuckets } = await import("file://" + join(D, "lib/utils/injection-tracker.js"));
+const { beginTurn } = await import("file://" + join(D, "lib/enforcement/turn-dedup.js"));
 const settingsMod = await import("file://" + join(D, "lib/config/braid-settings.js"));
 
 // The route half of the turn-start question. Optional-chained so this file
@@ -174,6 +175,11 @@ async function latchOpen(pi, ctx) {
   for (let i = 0; i < 3; i++) await emitRunEndingError(pi, ctx);
   assert.equal(routeLatchOpen(ctx), true, "the latch must be open after the threshold");
   assert.equal(getState(ctx).validationFailures >= 3, true, "the run-ending errors reached the handler");
+  // The first run-ending error emits its own parked notice now; clear it and
+  // open a fresh turn so route-latch assertions see only their own sends.
+  pi.sent.length = 0;
+  clearAllBuckets();
+  beginTurn();
 }
 
 /** Accumulate n run-ending errors of a chosen class through the same real
@@ -183,6 +189,8 @@ async function feedRouteErrors(ctx, n, errText = "Connection error.") {
   registerAgentEndApiErrorHandler(pi);
   getState(ctx).lastNudgeTime = Date.now();
   for (let i = 0; i < n; i++) await emitRunEndingError(pi, ctx, errText);
+  clearAllBuckets();
+  beginTurn();
 }
 
 /** Arm a live one-shot wake that is already due and drive it through the real

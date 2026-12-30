@@ -15,6 +15,12 @@ import { CRITICS } from "../../../lib/ai/critic-registry.js";
 import { errorTypeFallback } from "../../../lib/ai/critic-fallbacks.js";
 import { classifyLlmError } from "../../../lib/errors/llm-error.js";
 import { recordRouteFailure } from "../session-health.js";
+import {
+  clearErrorNoticeLatches,
+  evaluateErrorNotice,
+  formatErrorNotice,
+  isSuccessfulAssistantTurn,
+} from "../../../lib/detection/error-notice-latch.js";
 
 /**
  * True for synthetic retry text injected by model-fallback (never a real
@@ -41,7 +47,16 @@ export function registerAgentEndApiErrorHandler(pi: ExtensionAPI): void {
         break;
       }
     }
-    if (!lastAssistant || lastAssistant.stopReason !== "error") return;
+    if (!lastAssistant) return;
+
+    // A completed assistant turn is the recovery signal: the outage latches and
+    // their doubled backoffs reset so a later outage speaks at once.
+    if (lastAssistant.stopReason !== "error") {
+      if (isSuccessfulAssistantTurn(lastAssistant)) {
+        clearErrorNoticeLatches(getState(ctx).errorNoticeLatch);
+      }
+      return;
+    }
 
     const finalError: string = lastAssistant.errorMessage ?? "Unknown error";
     if (isSyntheticModelFallbackError(finalError)) return;
@@ -59,31 +74,16 @@ export function registerAgentEndApiErrorHandler(pi: ExtensionAPI): void {
       // A broken counter must never suppress the nudge.
     }
 
-    const now = Date.now();
-    if (now - getState(ctx).lastNudgeTime < getState(ctx).nudgeCooldownMs) return;
-    getState(ctx).lastNudgeTime = now;
-
     const errorType = await classifyRetryError(finalError, ctx);
-
-    let msg: string;
-    if (errorType === "rate_limit") {
-      msg = `Rate limit ended the run. Switch model with /model or wait.`;
-    } else if (errorType === "server_error") {
-      msg = `Server error ended the run (${finalError}). Provider may be overloaded.`;
-    } else if (errorType === "network") {
-      msg = `Network error ended the run. Check your connection.`;
-    } else if (errorType === "auth") {
-      msg = `Auth error ended the run. Check API keys.`;
-    } else {
-      msg = `API error ended the run: ${finalError}.`;
-    }
+    const decision = evaluateErrorNotice(getState(ctx).errorNoticeLatch, errorType, Date.now());
+    if (!decision.emit) return;
 
     // The run already ended on the error: park the guidance for the next
     // prompt instead of forcing a continuation turn.
     sendEnforcementWhisper(
       pi,
       ctx,
-      `## [warn] ${msg}\n\nDo not store transient provider errors in long-term memory. Continue the task; switch with /model only if the route keeps failing after retries.`,
+      formatErrorNotice(decision.clazz, finalError, decision.suppressedCount),
       false,
       { delivery: "park" },
     );
