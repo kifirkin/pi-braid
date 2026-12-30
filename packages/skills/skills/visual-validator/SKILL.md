@@ -1,6 +1,6 @@
 ---
 name: visual-validator
-description: "Use when a finished visual has to be judged rather than made: a screenshot of a page at phone width that looks bad and nobody can say why, a sprite or icon that turns into a blob at small size, a slide nobody can read from the back of the room, or text that fails against its background. Owns the design loop - measure with design_audit, decide the identity in writing, build, re-measure, compare - and reports P0/P1/P2 findings with a measurable delta. Not for choosing the palette (visual-creator), not for authoring the token contract (design-system), and not for building a landing page's mechanics (landing-page)."
+description: "Use when a finished visual has to be judged rather than made: a screenshot of a page at phone width, a sprite or icon that turns into a blob at small size, a slide unreadable from the back, or text that fails against its background. Owns the design loop: measure with design_audit, decide in writing, build, re-measure, compare. Reports P0/P1/P2 with a measurable delta. Not for choosing the palette (visual-creator), not for authoring the token contract (design-system), and not for landing-page mechanics (landing-page)."
 triggers:
   - "visual validation"
   - "design critique"
@@ -13,7 +13,7 @@ triggers:
   - "why does it look generic"
   - "ai design tells"
   - "design smells"
-validated: 2026-10-27
+validated: 2026-12-30
 verdict: IMPROVE
 governs:
   - document
@@ -22,327 +22,184 @@ governs:
 
 # Visual Validator
 
-Professional design critique with evidence-based, actionable fixes.
+Evidence-based critique for a visual that already exists. `visual-creator` chooses values; `design-system` owns the token file; this skill owns the measure-decide-build-remeasure-compare loop and the report.
 
----
+## The loop
 
-## What this skill is for
-
-This skill owns judgement, and the loop that makes judgement reproducible: it
-measures a visual that already exists, then carries that measurement through
-decide, build, re-measure and compare. The rest of the work sits around it:
-
-- **visual-creator** - chooses the palette, scale, and composition (the decide step)
-- **design-system** - writes and enforces the token contract
-- **landing-page** - the page-building mechanics between them
-- [`_shared/inspect-image.md`](../_shared/inspect-image.md) - how to get the pixels in front of you
-
-If you are choosing values rather than judging them, this is not where the
-choice is made; it is where the choice is measured.
-
----
-
-## The loop (owned here)
-
-Every design job runs one loop. This file owns it; `visual-creator`,
-`design-system` and `landing-page` point here instead of restating it.
-
-1. **Measure, before anything changes.** Run `design_audit` on the untouched
-   artifact:
+1. **Measure before anything changes.** Run `design_audit` at 320, 390, 768 and 1440. Pass `design_md:` when the project keeps tokens away from the target;
+   pass `screenshot_dir:` to relocate full-page PNGs. Keep JSON and PNGs.
 
    ```
    design_audit(target: "<url-or-file>", widths: [320, 390, 768, 1440])
    ```
 
-   Those four widths are the default, and they are the phone, the large phone,
-   the tablet and the desktop. Pass `design_md:` when the project keeps its
-   token file where the tool will not find it beside the target; pass
-   `screenshot_dir:` when the PNGs should land somewhere other than the braid
-   home. One full-page PNG per width is written, and reading them is part of
-   the measurement: the numbers cannot see cheapness.
+2. **Decide in writing.** Name the type step, color role table, spacing rhythm
+   and component shape before editing.
+3. **Build the smallest change that serves those decisions.**
+4. **Re-measure** with the same instrument, target and widths.
+5. **Compare** in a pasted before/after table, one row per metric per width.
 
-   The PNGs are also where the tells are read. `visual-creator` §8 names the ten
-   and what replaces each; this file judges their weight. The score runs
-   backwards, because finding nothing is the perfect result: zero tells is the
-   top mark, never zero. Severity is about clustering, not count. One tell is
-   cleanup; a first viewport built from several at once is an identity failure,
-   and the fix for that is a different composition rather than a patch.
+| Metric (`design_audit` field)                         | Before | After |
+| ----------------------------------------------------- | ------ | ----- |
+| `findings.total` per width                            |        |       |
+| `contrast.failures[]` count and failing `path`s       |        |       |
+| `overflow[]` count at 320 and 390                     |        |       |
+| `tapTargets[]` count                                  |        |       |
+| distinct `inventory.fontSizes` / `spacings` / `radii` |        |       |
+| `colors[].coverage` for dominant, secondary, accent   |        |       |
+| `inventory.*[].inTokens: false` rows                  |        |       |
 
-2. **Decide, in writing.** Name the identity decisions the artifact will carry:
-   the type step (which sizes and weights, at what ratio), the colour role table
-   (dominant surface, action colour, accent, and where each is allowed), and the
-   spacing rhythm (the step and the section cadence). A decision that lives only
-   in the session is not a decision: the next session invents a different one.
+**Claims the loop refuses.** No design claim without a pasted table; "looks better" is an impression. Zero findings is not done until three identity decisions are visible in the render and the numbers moved as predicted, or a decision was deliberately reverted with the reason recorded. A check not run is reported unverified, never green. Inspected is not fixed. An audit pass does not edit files.
 
-3. **Build the smallest set of changes that serves those decisions.** Not the
-   set that raises a count. Identity comes from a few committed choices repeated
-   consistently, not from many small fixes.
+## The ruler: fields and limits
 
-4. **Re-measure with the same instrument at the same widths.** A different
-   tool, width, or target is a different measurement, not a comparison.
+`design_audit` returns `widths[]`, one entry per width, and an audit-level `findings` equal to the narrowest width's. Read `findings` at every width.
 
-5. **Compare, in a table pasted into the report.** One row per metric, before
-   and after, at each width where it moved:
+| Field                          | What it answers                                                                                                                                                                    |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contrast.checked` / `skipped` | Text-bearing elements measured / not measurable                                                                                                                                    |
+| `contrast.failures[]`          | Failing pairs with `path`, `text`, `foreground`, `background`, `ratio`, `required`, `fontSizePx`, `fontWeight`                                                                     |
+| `overflow[]`                   | Elements crossing the viewport (`scroll` or `viewport`) with `path`, `right`, `scrollWidth`, `clientWidth`. This is viewport/scrollbox overflow, **not element-overlap detection** |
+| `tapTargets[]`                 | Controls under 44x44 with `path`, `width`, `height`                                                                                                                                |
+| `inventory`                    | Distinct font/spacing/radius/shadow values with `count`, `onGrid`, `inTokens`                                                                                                      |
+| `findings`                     | `contrast`, `offGrid`, `missingTokens`, `tapTargets`, `overflow`, `total`                                                                                                          |
+| `documentHeight`               | Page height at that width                                                                                                                                                          |
 
-   | metric (`design_audit` field)                                     | before | after |
-   | ----------------------------------------------------------------- | ------ | ----- |
-   | `findings.total` per width                                        |        |       |
-   | `contrast.failures[]` count; the failing `path` selectors named   |        |       |
-   | `overflow[]` count at 320                                         |        |       |
-   | `tapTargets[]` count                                              |        |       |
-   | distinct `inventory.fontSizes` / `spacings` / `radii`             |        |       |
-   | `colors[].coverage` for the dominant, secondary and accent values |        |       |
-   | `inventory.*` values with `inTokens: false`                       |        |       |
+Correct reading of `findings.offGrid`: it counts **distinct spacing, radius and similar inventory values off the 4px grid**, not element alignment against a grid or container edge. Do not report it as "misaligned elements".
 
-### What the loop will not let you claim
+Two measurement caveats to state in every report:
 
-- **A design claim without a pasted before/after table does not count.** Same
-  rule as any other measurement: re-derive it with your own instrument. "It
-  looks better now" is an impression; the table is the claim.
-- **Zero findings is not the end.** Zero means nothing is broken. The work is
-  finished when the identity decisions from step 2 are visible in the artifact
-  and the numbers moved the way those decisions predicted, or when a named
-  decision was deliberately reverted and the reason is written beside it.
-- **The three-decision check.** Open the render and name three decisions you
-  can see in it: the type step, the colour roles in use, the spacing rhythm, a
-  repeated component shape. If you cannot name three, the artifact has no
-  identity. A clean audit on such a page says only that it is not broken.
-- **Unverified is never healthy.** A check that could not be run is reported as
-  unverified, with the reason, and it is not counted as a pass. A report whose
-  keyboard path was never walked has an unverified keyboard path, not a pass.
-- **Inspected is not fixed.** A claim that something was added, fixed or changed
-  needs a visible change in the re-measured render. Something looked at and left
-  alone is reported as inspected.
-- **An audit is not a repair.** The report is the diagnostic; applying it is a
-  separate, explicit step, and a measurement pass that edits files on its way
-  has stopped being a measurement.
-
-### The ruler, named
-
-`design_audit` returns `widths[]`, one entry per measured width, and an
-audit-level `findings` that is the narrowest width's. The fields this file
-judges by:
-
-| Field                                   | What it answers                                                                                                                |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `contrast.checked` / `contrast.skipped` | How many text-bearing elements were measured, and how many could not be                                                        |
-| `contrast.failures[]`                   | Every failing pair with `path` (selector), `text`, `foreground`, `background`, `ratio`, `required`, `fontSizePx`, `fontWeight` |
-| `overflow[]`                            | Every element crossing the viewport, with `path`, `reason` (`scroll` or `viewport`), `right`, `scrollWidth`, `clientWidth`     |
-| `tapTargets[]`                          | Every control under 44×44, with `path`, `width`, `height`                                                                      |
-| `findings`                              | `contrast`, `offGrid`, `missingTokens`, `tapTargets`, `overflow`, `total`                                                      |
-| `documentHeight`                        | The page's own height at that width                                                                                            |
-
-Read `findings` at every width, not only the audit-level one: a page clean at
-320 can still overflow at 768.
+- **Gradient and image backgrounds are approximated** from computed
+  `background-color` only. A page whose contrast sits on a gradient or image without a solid base color can report misleading ratios; verify by sampling the PNG or add a base color before claiming contrast passes.
+- **Overflow is not overlap.** `overflow[]` catches viewport or scrollbox
+  crossings; overlapping siblings and clipped text need the screenshot or a dedicated box check.
 
 ## What the ruler cannot see
 
-An access pass names eight areas. Hit areas are one the ruler does measure
-(`tapTargets[]`); the other seven it does not, and a report silent about them
-has not checked them:
+| Area                   | Why the ruler misses it                                |
+| ---------------------- | ------------------------------------------------------ |
+| Focus ring             | Exists only on focus; unfocused render has none        |
+| Keyboard path          | A sequence of interactions, not a paint property       |
+| Accessible names       | Lives in the markup tree, not pixels                   |
+| Form labels and errors | Semantics and announcement, not layout                 |
+| Zoom and reflow        | Tool sets a viewport; it does not enlarge text at 200% |
+| Landmarks and headings | Document structure has no visual signature             |
+| Live regions           | An announcement happens in time, not in a frame        |
 
-| Area                   | Why the ruler misses it                                                                              |
-| ---------------------- | ---------------------------------------------------------------------------------------------------- |
-| Focus ring             | the ring exists only on focus; an unfocused render has none                                          |
-| Keyboard path          | a path is a sequence of interactions, not a property of a paint                                      |
-| Accessible names       | the name lives in the markup tree, not in the pixels                                                 |
-| Form labels and errors | the pairing and the announcement are semantics, not layout                                           |
-| Zoom and reflow        | the tool sets a viewport width; it does not enlarge text at that width, which is what 200% zoom does |
-| Landmarks and headings | document structure has no visual signature                                                           |
-| Live regions           | an announcement happens in time, not in a frame                                                      |
+Cover the rest with a keyboard-only pass (every task completed in order with a visible focus ring), a listening pass (names, states and errors announced with their field), and a state walk. Native elements first, ARIA last. HIGH on sight: no focus ring, no keyboard path, color as the only signal.
 
-Two passes cover the rest. One with the mouse off the table: every task
-completed from the keyboard alone, in order, with the focus ring visible at each
-step. One listening instead of looking: names read out, states announced, errors
-announced with the field they belong to. Native element first, ARIA last: a real
-`<button>` gives focus, a role and keyboard handling for free, and a clickable
-`div` gives nothing but a promise.
+**Font load.** A named family is a request. Verify the computed font of a real element or the letterforms in the PNG; a silent fallback means the chosen typeface was never seen.
 
-A few failures are HIGH on sight and are never averaged down because the surface
-is minor: no focus ring, no keyboard path, colour as the only signal.
+**Motion.** Does motion reveal state or decorate every enter; is there a real `prefers-reduced-motion` branch; is there a bounce.
 
-### Font load
+### State walk procedure
 
-A family named in a style value is a request, not a result. Verify what
-rendered: the computed font of a real element, or the letterforms in the PNG
-against the family. A fallback that silently took over is the most common way a
-chosen typeface is never seen.
+Walk all nine states for each interactive control: idle, hover, active, focused, loading, empty, error, disabled, overflow. Use a script or CDP session to focus and hover real controls, then capture screenshots and computed outline/color.
 
-### Motion
-
-Three questions, of the render and the code behind it: does the motion reveal
-state (a thing arriving, changing, failing), or decorate every enter alike; is
-`prefers-reduced-motion` honoured with a real branch; is there a bounce.
-
-### The state walk
-
-Before a control is called finished, walk its nine states: idle, hover, active,
-focused, loading, empty, error, disabled, overflow. `visual-creator` §5.2 says
-what each one has to show. A state that cannot be triggered in the current UI is
-unverified, not passing.
-
-### Scores
-
-A score is a summary, never an argument. When a report carries one it also says
-what would move it, and it is not inflated to be polite: a surface with no focus
-ring does not score well on accessibility because everything else is tidy.
-
----
-
-## Universal Measurements
-
-Always extract for any visual asset:
-
-| Metric              | Value                        |
-| ------------------- | ---------------------------- |
-| Dimensions          | {width}×{height}px           |
-| Aspect Ratio        | {ratio}:1                    |
-| Dominant Colors     | Top 5 hex codes with %       |
-| Information Density | high/medium/low              |
-| Layout Quadrants    | Element summary per quadrant |
-
----
-
-## The Audit Format
-
-```markdown
-## DESIGN AUDIT: [filename]
-
-### 1. OVERALL ASSESSMENT
-
-[One sentence professional verdict]
-
-### 2. GESTALT ANALYSIS
-
-| Principle              | Status   | Evidence            |
-| ---------------------- | -------- | ------------------- |
-| Silhouette Readability | ✅/⚠️/❌ | [Measured evidence] |
-| Figure-Ground          | ✅/⚠️/❌ | [Measured evidence] |
-| Form Continuity        | ✅/⚠️/❌ | [Measured evidence] |
-| Visual Weight Balance  | ✅/⚠️/❌ | [Measured evidence] |
-| Proportion             | ✅/⚠️/❌ | [Measured evidence] |
-
-### 3. ISSUE TRIAGE
-
-#### P0 - CRITICAL (Breaks the asset)
-
-- **Issue**: [Clear description]
-- **Evidence**: [Pixel measurements, specific values]
-- **Fix**: [Specific actionable fix]
-
-#### P1 - MAJOR (Significant quality gap)
-
-- **Issue**: [Description]
-- **Evidence**: [Measurements]
-- **Fix**: [Values to change]
-
-#### P2 - MINOR (Polish)
-
-- **Issue**: [Description]
-- **Fix**: [Minor adjustments]
-
-### 4. ACTIONABLE FIX LIST
-
-1. `[P0]` [Specific code change with values]
-2. `[P1]` [Specific code change with values]
-3. `[P2]` [Specific code change with values]
-
-### 5. BEFORE / AFTER
-
-[The comparison table from The loop, pasted. A report without it has measured
-nothing.]
-
-### 6. IDENTITY
-
-[Three decisions visible in the render, named. "None visible" is itself a
-finding: a clean page with no identity fails this check at zero P0/P1/P2.]
-
-### 7. NOT MEASURED
-
-[Every check this report did not run, by name and with the reason. An unrun
-check is unverified, never healthy.]
+```js
+// Run in the page via CDP or browser_eval when available.
+const focusables = [
+  ...document.querySelectorAll(
+    'a[href],button,input,select,textarea,[tabindex]:not([tabindex="-1"])',
+  ),
+];
+const walk = focusables.slice(0, 30).map((el) => {
+  el.focus();
+  const s = getComputedStyle(el);
+  return {
+    tag: el.tagName,
+    name: el.getAttribute("aria-label") || el.textContent.trim().slice(0, 40),
+    outline: s.outline,
+    boxShadow: s.boxShadow,
+    minTarget: el.getBoundingClientRect().height,
+  };
+});
+const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const animated = [...document.querySelectorAll("*")].filter((el) => {
+  const s = getComputedStyle(el);
+  return s.animationName !== "none" || s.transitionDuration !== "0s";
+}).length;
+console.table(walk);
+console.log({ reduced, animated });
 ```
 
----
+Trigger loading/empty/error paths through the real UI or a controlled fixture; if a state cannot be triggered, mark it unverified, not passing.
+
+## Baseline compare and cross-surface consistency
+
+**Baseline compare workflow.** Before edits, save the audit JSON to a named baseline and keep screenshots at the same widths. After edits, run the same command and diff structured JSON:
+
+```text
+# Before: run design_audit(target: "<url-or-file>", widths: [320, 390, 768, 1440])
+# Save its returned JSON as baseline.json and keep PNGs at each width.
+# After: same target, widths and design_md -> after.json.
+# Diff structured fields: node <json-diff-script> baseline.json after.json
+```
+
+Compare same widths and same target; report new or worsened findings as regressions and resolved findings as removals. Attach before/after screenshot paths at 390 and 1440.
+
+**Cross-surface consistency.** When more than one surface ships in a tree, run the audit on each against the same `DESIGN.md` and compare: palette tokens, component shapes, type scale, spacing, focus ring, motion branch, state copy. Inconsistent focus rings, radii, or control heights across screens are P1 findings even if each screen passes alone.
+
+## Report format
+
+```markdown
+## DESIGN AUDIT: <target>
+
+### 1. VERDICT
+
+One sentence, with score and what would move it.
+
+### 2. TRIAGE
+
+P0 - critical: issue, measured evidence, exact fix value.
+P1 - major: issue, measured evidence, exact fix value.
+P2 - minor: issue, fix.
+
+### 3. ACTIONABLE FIX LIST
+
+1. `[P0]` specific change with token/value
+
+### 4. BEFORE / AFTER
+
+<comparison table from The loop>
+### 5. IDENTITY
+Three visible decisions; "none visible" is a finding.
+### 6. NOT MEASURED
+Every unrun check by name and reason.
+### 7. CONSISTENCY
+Cross-surface token/component deltas, or "single surface".
+```
+
+Default report snippet from tool JSON (fill only measured numbers):
+
+```text
+widths: 320/390/768/1440
+findings.total per width: <from findings>
+contrast: <checked> checked, <skipped> skipped, <failures> failures
+overflow: <count> by width; paths: <overflow[].path>
+tapTargets: <count>; worst: <path> <width>x<height>
+inventory: <n> font sizes, <n> spacings, <n> radii; inTokens:false: <n>
+caveats: gradients/images approximated from computed background-color;
+offGrid counts off-grid inventory values, not element alignment.
+```
 
 ## Method: how each number is obtained
 
-A measurement you cannot source is a guess with a decimal point. Use the first
-row that applies, and say which instrument you used.
+| Metric           | Instrument                                                 | If missing                                     |
+| ---------------- | ---------------------------------------------------------- | ---------------------------------------------- |
+| The image        | Read the file; image path reaches the model as attachment  | Ask for file/crop                              |
+| PDF page         | `document_screenshot` renders to PNG; read that            | Ask for screenshot                             |
+| Rendered page    | `design_audit` at 320, 390, 768, 1440 with JSON and PNGs   | Name width not rendered; no eyeball substitute |
+| Dimensions       | File pixel size or attachment report                       | Say unknown                                    |
+| Colors and share | `colors[].coverage` from `design_audit`, else count pixels | State percentages unmeasured                   |
+| Contrast         | WCAG luminance `(L1+0.05)/(L2+0.05)`                       | Compute arithmetic; do not eyeball             |
+| Spacing variance | Distinct gaps measured and count off scale                 | Name unmeasured gaps                           |
+| Alignment offset | Element x/y edges against container axis                   | Report only visible off-axis                   |
 
-| Metric                | Instrument                                                                                                                                                | If the instrument is missing                                        |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| The image itself      | Read the file: an image path passed to the `read` tool arrives as an attachment                                                                           | Ask the user for the file or a larger crop                          |
-| A PDF page            | `document_screenshot` renders it to PNG; read that                                                                                                        | Ask for a screenshot                                                |
-| A rendered page       | `design_audit` at 320, 390, 768 and 1440: contrast per text pair with selectors, colour coverage, values in use, tap targets, overflow, one PNG per width | Say which width could not be rendered; do not substitute an eyeball |
-| Dimensions            | The file's pixel size, or the size the attachment reports                                                                                                 | Do not estimate; say unknown                                        |
-| Dominant colors and % | For a rendered page read `colors[].coverage` from `design_audit`; otherwise count over the image's pixels. Report the top five with their area share      | Report colors qualitatively and say the percentages are unmeasured  |
-| Contrast ratio        | WCAG relative luminance from the two values: (L1+0.05)/(L2+0.05)                                                                                          | Compute it by hand; this is arithmetic, not perception              |
-| Spacing variance      | The distinct gap values you measured, and how many fall off the scale                                                                                     | Say which gaps you could not measure                                |
-| Alignment offset      | The x/y of element edges against the container axis                                                                                                       | Report only what is visibly off-axis                                |
-
-Two rules that outrank the table:
-
-1. **Never state a hex, a ratio, or a percentage you did not measure.** "Deep
-   blue, roughly a third of the canvas" is honest; an invented "#1A2B3C, 31%"
-   is the failure this skill exists to prevent.
-2. **Say which metric drove the severity.** A P0 blocks use (unreadable text, a
-   control you cannot see); a P1 costs comprehension; a P2 is polish. Twenty P2s
-   and no P0 is a good screen by defect standard. It still has to pass the
-   three-decision check (see The loop).
-
----
-
-## Sprite Critique Criteria
-
-| Aspect               | Check                             | Pass                       |
-| -------------------- | --------------------------------- | -------------------------- |
-| **Silhouette**       | Distinct profile at small scale   | Readable at 16×16px        |
-| **Proportion**       | Head-to-body ratio                | ±5% of target              |
-| **Perspective**      | Consistent view angle             | 3/4 side or true side      |
-| **Form Continuity**  | No floating/detached parts        | Arms at shoulders          |
-| **Detail Placement** | Key features in correct positions | Eye forward, quills behind |
-
----
-
-## Animation State Critique
-
-| State               | Check                         | Target                                                          |
-| ------------------- | ----------------------------- | --------------------------------------------------------------- |
-| **Keyframes**       | Minimum viable frames         | idle: 2, walk: 4, run: 6, attack: 4 (owned by `visual-creator`) |
-| **Weight Shift**    | Body leans into movement      | run: 15-25° forward lean                                        |
-| **Cycle Integrity** | First and last frame match    | Same pose, same position                                        |
-| **Limb Sync**       | Arms and legs opposite phases | Left arm forward = Right leg forward                            |
-
----
-
-## Integration
-
-The loop above is the integration; these are its anchors.
-
-1. **CAPTURE** - read the image as an attachment (see `_shared/inspect-image.md`), or point `design_audit` at the rendered page
-2. **MEASURE** - `design_audit` at 320, 390, 768 and 1440; keep both the numbers and the PNGs
-3. **DECIDE** - the identity decisions, in writing
-4. **BUILD / RE-MEASURE / COMPARE** - same instrument, same widths, table pasted
-5. **TRIAGE** - P0/P1/P2 inside the comparison, not instead of it
-6. **PRESCRIBE** - specific values, taken from the table
-
-Choosing the values is `visual-creator`; writing the token contract is
-`design-system`; the landing-page mechanics are `landing-page`.
-
----
+Two rules outrank the table: **never state a hex, ratio, or percentage you did not measure**; and **name the metric that drove severity** (P0 blocks use, P1 costs comprehension, P2 polish). A score is a summary, not an argument: state what moves it; a surface with no focus ring does not score well on accessibility because everything else is tidy.
 
 ## Anti-patterns
 
-These undermine credibility:
+"Looks better" without measurement; vague advice without values; invented hex, ratio or percentage; before/after claimed without the table; clean audit called a finished design; P0=0 as stopping rule; ignored critical evidence; unrun check marked healthy; fix claimed from the diff instead of the re-measured render; reading `offGrid` as element alignment; claiming contrast over a gradient from the solid fallback alone.
 
-- "Looks better" without measurement
-- Vague advice without specific values
-- A hex, a ratio, or a percentage you did not measure
-- A before/after claimed without the pasted table
-- A clean audit presented as a finished design
-- P0=0 used as the stopping rule
-- Ignoring evidence of critical failure
-- Accepting "close enough" when delta exceeds tolerance
-- A check marked healthy that was never run
-- A fix claimed from the diff rather than from the re-measured render
+Choosing values is `visual-creator`; writing the token contract is `design-system`; landing-page mechanics are `landing-page`.
