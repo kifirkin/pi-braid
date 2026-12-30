@@ -34,6 +34,8 @@ import { childEnv } from "./child-env.mjs";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__dirname, "..");
 
+import { readShard, shardFiles } from "../../core/scripts/lib/test-shard.mjs";
+
 /** Walk up from `from` to find the hoisted typescript tsc bin (monorepo). */
 function findTscBin(from) {
   let dir = from;
@@ -77,9 +79,13 @@ if (process.env.PI_BUILD_DONE === "1" && existsSync(join(dist, "index.js"))) {
 }
 
 // ── 2. Run every test file ──────────────────────────────────────────────────
-const testFiles = readdirSync(__dirname)
-  .filter((f) => f.endsWith(".test.mjs"))
-  .sort();
+const shard = readShard(process.argv.slice(2));
+const testFiles = shardFiles(
+  readdirSync(__dirname)
+    .filter((f) => f.endsWith(".test.mjs"))
+    .sort(),
+  shard,
+);
 
 /** Every file's cap, carried over from the blocking loop this runner used to be. */
 const TIMEOUT_MS = 120_000;
@@ -237,7 +243,9 @@ for (const [signal, code] of [
 }
 
 console.log(
-  `\n@pi-braid/telegram: ${testFiles.length} test file(s) from dist/ build\n`,
+  `\n@pi-braid/telegram: ${testFiles.length} test file(s) from dist/ build` +
+    (shard ? ` (shard ${shard.index}/${shard.total})` : "") +
+    "\n",
 );
 
 let passed = 0;

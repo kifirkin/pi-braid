@@ -30,6 +30,8 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__dirname, "..");
 
+import { readShard, shardFiles } from "../../core/scripts/lib/test-shard.mjs";
+
 const STRIP = ["--experimental-strip-types"];
 const REGISTER = [
   "--experimental-strip-types",
@@ -172,7 +174,7 @@ const EXCLUSIVE = new Set([
 ]);
 
 /** The task list: one process invocation each, with the pool weight it needs. */
-function buildTasks() {
+function buildTasks(shard) {
   const bulk = [];
   const exclusive = [];
   const add = (
@@ -182,23 +184,33 @@ function buildTasks() {
   ) => {
     target.push({ file, argv, weight: 1 });
   };
-  for (const file of PLAIN) add(file, [file]);
-  for (const file of STRIP_ONLY) add(file, [...STRIP, file]);
-  for (const file of WITH_REGISTER) add(file, [...REGISTER, file]);
-  for (const file of NODE_TEST_SINGLE) add(file, ["--test", file]);
+  for (const file of shardFiles(PLAIN, shard)) add(file, [file]);
+  for (const file of shardFiles(STRIP_ONLY, shard)) add(file, [...STRIP, file]);
+  for (const file of shardFiles(WITH_REGISTER, shard))
+    add(file, [...REGISTER, file]);
+  for (const file of shardFiles(NODE_TEST_SINGLE, shard))
+    add(file, ["--test", file]);
   const budget = Math.max(1, Math.min(8, availableParallelism()));
   const testConcurrency = Math.max(1, Math.min(4, Math.floor(budget / 2)));
+  const shardController = shardFiles(controller, shard);
   // The largest group first: its long files overlap the single-file tasks
   // instead of landing at the end of the pool.
-  bulk.unshift({
-    file: `controller/test (${controller.length} files)`,
-    argv: ["--test", `--test-concurrency=${testConcurrency}`, ...controller],
-    weight: testConcurrency,
-  });
+  if (shardController.length > 0) {
+    bulk.unshift({
+      file: `controller/test (${shardController.length} files)`,
+      argv: [
+        "--test",
+        `--test-concurrency=${testConcurrency}`,
+        ...shardController,
+      ],
+      weight: testConcurrency,
+    });
+  }
   return { bulk, exclusive, budget };
 }
 
-const { bulk, exclusive, budget } = buildTasks();
+const shard = readShard(process.argv.slice(2));
+const { bulk, exclusive, budget } = buildTasks(shard);
 const tasks = [...bulk, ...exclusive];
 const TIMEOUT_MS = 240_000;
 const liveGroups = new Set();
@@ -361,7 +373,10 @@ for (let index = 0; index < tasks.length; index++) {
 }
 
 const seconds = ((Date.now() - startedAt) / 1000).toFixed(1);
-console.log(`contrib: ${passed} passed, ${failed} failed in ${seconds}s`);
+console.log(
+  `contrib: ${passed} passed, ${failed} failed in ${seconds}s` +
+    (shard ? ` (shard ${shard.index}/${shard.total})` : ""),
+);
 if (failures.length > 0) {
   console.error(`failed: ${failures.join(", ")}`);
   process.exit(1);

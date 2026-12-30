@@ -122,6 +122,10 @@ function makeBench() {
     join(core, "scripts", "lib", "suite-lock.mjs"),
     readFileSync(join(scriptsDir, "lib", "suite-lock.mjs"), "utf-8"),
   );
+  writeFileSync(
+    join(core, "scripts", "lib", "test-shard.mjs"),
+    readFileSync(join(scriptsDir, "lib", "test-shard.mjs"), "utf-8"),
+  );
   symlinkSync(join(repoRoot, "node_modules"), join(dir, "node_modules"), "dir");
   writeFileSync(
     join(dir, "package.json"),

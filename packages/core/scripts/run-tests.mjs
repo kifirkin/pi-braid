@@ -257,6 +257,8 @@ const ALLOWANCES = new Map([
   ],
 ]);
 
+import { readShard, shardFiles } from "./lib/test-shard.mjs";
+
 const argv = process.argv.slice(2);
 
 /** A `--name value` or `--name=value` flag's value; undefined when absent. */
@@ -273,7 +275,7 @@ function flagOn(name) {
 }
 
 /** Flags whose value is the next argv token, so that token is not a test path. */
-const VALUE_FLAGS = new Set(["--jobs", "--timings-json"]);
+const VALUE_FLAGS = new Set(["--jobs", "--timings-json", "--shard"]);
 
 /**
  * The positional arguments: every token that is neither a flag nor a flag's
@@ -680,7 +682,9 @@ const notFixtures = readNotFixtures(testDir);
 const walked = findTests(testDir).sort();
 const counted = walked.filter((file) => !notFixtures.has(file));
 const named = positionalArgs(argv);
-const tests = named.length > 0 ? resolveNamedTests(named) : counted;
+const shard = readShard(argv);
+let tests = named.length > 0 ? resolveNamedTests(named) : counted;
+if (shard) tests = shardFiles(tests, shard);
 
 /**
  * `--list` prints the population this run would be over and exits without
@@ -813,6 +817,7 @@ if (flagOn("build")) {
 
 console.log(
   `Running ${tests.length} tests from ${testDir}` +
+    (shard ? ` in shard ${shard.index}/${shard.total}` : "") +
     `${jobs > 1 ? `, ${jobs} at a time` : ""}\n`,
 );
 if (notFixtures.size > 0) {

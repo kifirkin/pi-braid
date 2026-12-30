@@ -59,6 +59,10 @@ function bench(files) {
     join(dir, "scripts/lib/suite-lock.mjs"),
     readFileSync(resolve(dirname(RUNNER), "lib/suite-lock.mjs"), "utf8"),
   );
+  writeFileSync(
+    join(dir, "scripts/lib/test-shard.mjs"),
+    readFileSync(resolve(dirname(RUNNER), "lib/test-shard.mjs"), "utf8"),
+  );
   for (const [name, source] of Object.entries(files)) {
     writeFileSync(join(dir, "test/runtime", name), source);
   }
