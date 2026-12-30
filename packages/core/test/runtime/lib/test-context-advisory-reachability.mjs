@@ -74,6 +74,10 @@ function sourceFiles() {
   const out = [];
   const walk = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      // The extension-API guard fixture plants and removes a scratch file
+      // under this directory while the suite runs in parallel; it is not part
+      // of the production advisory surface.
+      if (entry.isDirectory() && entry.name === "__guard_selftest__") continue;
       const path = join(dir, entry.name);
       if (entry.isDirectory()) walk(path);
       else if (/\.ts$/.test(entry.name) && !entry.name.endsWith(".d.ts")) out.push(path);
