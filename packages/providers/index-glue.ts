@@ -27,6 +27,11 @@ import { publishRouteExhaustion, routeHealth } from "./ring-health.js";
 import { readRouteState } from "./route-state.js";
 import type { RouteHealthSnapshot } from "./virtual-router";
 import { piAgentDir } from "./state-paths";
+import { getRegisteredRoute } from "./ring-lifecycle-registry";
+import type {
+  ChainLegHealthFacts,
+  ModelChainLeg,
+} from "./virtual-router-chains";
 
 // Key Ring Auth
 // auth.apiKey.resolve is called by pi-ai's Models.getAuth() at request time,
@@ -254,6 +259,45 @@ export function buildRotationProbeDeps(
 // the policy fails open exactly as the auxiliary path's `routeUsable` does. The
 // route config supplies attribution (modelIds + models map); nothing here names
 // a provider or a model.
+/**
+ * Per-leg health facts for the chain router: a leg whose provider is not a
+ * configured route (for example `kimi-coding` with an OAuth credential) is
+ * reported with `ringUsable: null` so the policy treats it as externally
+ * credentialed instead of skipping it for lacking a ring. A configured route
+ * uses its live ring's `canServeNow()` (so a route with zero keys or every key
+ * in backoff is ineligible) plus any recorded route death from the snapshot.
+ */
+export function buildChainHealthFor(
+  routes: readonly RouteConfig[],
+): (leg: ModelChainLeg) => ChainLegHealthFacts {
+  const snapshot = buildAutoRouteSnapshot(routes);
+  const byProvider = new Map(
+    snapshot.routes.map((entry) => [entry.provider, entry] as const),
+  );
+  return (leg: ModelChainLeg): ChainLegHealthFacts => {
+    const registered = getRegisteredRoute(leg.provider);
+    const entry = byProvider.get(leg.provider);
+    if (!registered && !entry) {
+      return {
+        ringUsable: null,
+        deathClass: null,
+        deathAt: 0,
+        deathModelId: null,
+      };
+    }
+    let ringUsable: boolean | null = null;
+    if (registered) ringUsable = registered.ring.canServeNow();
+    else if (entry)
+      ringUsable = entry.ring === null ? null : entry.ring.usable > 0;
+    return {
+      ringUsable,
+      deathClass: entry?.deathClass ?? null,
+      deathAt: entry?.deathAt ?? 0,
+      deathModelId: entry?.deathModelId ?? null,
+    };
+  };
+}
+
 export function buildAutoRouteSnapshot(
   routes: readonly RouteConfig[],
 ): RouteHealthSnapshot {

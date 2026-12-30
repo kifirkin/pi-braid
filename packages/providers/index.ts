@@ -21,11 +21,13 @@ import {
 import { scopeProblem } from "./virtual-router";
 import { providerLog, setProvidersLogSink } from "./log";
 import {
+  buildChainHealthFor,
   buildRotationProbeDeps,
   noteRouteExhaustion,
   readEnabledModels,
   rotationMessageEndHooks,
 } from "./index-glue";
+import { handleChainMessageEnd } from "./virtual-router-chains";
 import { registerRoutesAndProviders } from "./index-registration";
 import { registerVirtualRouters } from "./index-virtual-routers";
 
@@ -136,6 +138,47 @@ export type {
   SelectOptions,
   ThinkingProfile,
 } from "./virtual-router";
+// Ordered model fallback chains (`braid/<name>`): pure policy exported so
+// tests and consumers can drive selection/cooldown/message_end offline.
+export {
+  CHAIN_RETRY_MARKER,
+  CHAIN_VIRTUAL_PROVIDER,
+  DEFAULT_CHAIN_LEG_COOLDOWN_MS,
+  DEFAULT_CHAIN_PRIMARY_HEALTH_MS,
+  DEFAULT_CHAIN_QUOTA_COOLDOWN_MS,
+  DEFAULT_CHAIN_RATE_LIMIT_COOLDOWN_MS,
+  MAX_CHAIN_RETRY_FLIPS,
+  chainLegHealthy,
+  clearChainCooldown,
+  cooldownForFailure,
+  findChainLeg,
+  getChainCooldownUntil,
+  getChainRetryFlips,
+  handleChainMessageEnd,
+  healthFactsFromSnapshot,
+  isLegCooling,
+  recordChainLegFailure,
+  resetChainRetryFlips,
+  resetChainStateForTest,
+  resolveModelChains,
+  routeChain,
+  selectFirstHealthyLeg,
+  selectFirstResolvableLeg,
+  setChainCooldownUntil,
+  setChainRetryFlips,
+} from "./virtual-router-chains";
+export type {
+  ChainLegHealthFacts,
+  ChainMessageEndDeps,
+  ChainRouteDeps,
+  ChainRouteResult,
+  ChainRouteState,
+  ChainRouterRequest,
+  ChainSelectOptions,
+  ModelChainConfig,
+  ModelChainEntry,
+  ModelChainLeg,
+} from "./virtual-router-chains";
 
 // Model Conversion
 // The catalog's chat model config is missing `api`, `provider`, and `baseUrl`
@@ -147,6 +190,7 @@ export type {
 // reporter that makes a correction visible are part of what a registration
 // hands pi.
 export { createOutputCeilingReporter, toModels } from "./index-models";
+export { buildChainHealthFor } from "./index-glue";
 
 export default async function (pi: ExtensionAPI) {
   // Direct-call feed-back
@@ -349,6 +393,26 @@ export default async function (pi: ExtensionAPI) {
       noteRouteExhaustion(event?.message);
     } catch {
       // Observability only: the ring's own path already handled the turn.
+    }
+    // Chain-level cooldown/failover runs AFTER ring-lifecycle settles: when
+    // ring-lifecycle already produced a retry replacement, the chain leaves it
+    // alone (no double marker rewrite); otherwise an errored message matching
+    // a configured chain leg records its cooldown and appends the chain retry
+    // phrase only while another healthy leg exists and the flip budget holds.
+    try {
+      const chainResult = handleChainMessageEnd(
+        event,
+        settled,
+        providersSettings.chains,
+        {
+          healthFor: buildChainHealthFor(routes),
+          canResolve: (provider, modelId) =>
+            !!ctx?.modelRegistry?.find(provider, modelId),
+        },
+      );
+      if (chainResult) return chainResult;
+    } catch {
+      // Chain handling is best-effort; the ring message result stands.
     }
     return settled;
   });

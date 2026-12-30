@@ -274,7 +274,7 @@ export const MECHANICAL_ROWS = [
       "How long a recorded route death or probe verdict stays in force; 0 or a negative value is the explicit off switch.",
     read: {
       file: "packages/providers/ring-lifecycle-settings.ts",
-      line: 192,
+      line: 206,
       evidence: "resolveProbeFreshnessMs(providers?.probeFreshnessMs)",
     },
     mech: { const: "DEFAULT_PROBE_FRESHNESS_MS", prop: null },

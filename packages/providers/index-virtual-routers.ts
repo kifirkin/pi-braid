@@ -16,8 +16,17 @@ import {
   type RouteConfig,
 } from "./ring-lifecycle";
 import type { VeniceCatalog } from "./venice-catalog.js";
-import { registerAutoRouter } from "./virtual-router";
-import { buildAutoRouteSnapshot } from "./index-glue";
+import {
+  CANONICAL_THINKING_LEVELS,
+  registerAutoRouter,
+  resolveThinkingLevel,
+} from "./virtual-router";
+import {
+  CHAIN_VIRTUAL_PROVIDER,
+  routeChain,
+  type ChainRouterRequest,
+} from "./virtual-router-chains";
+import { buildAutoRouteSnapshot, buildChainHealthFor } from "./index-glue";
 
 // Provider id of the health-routed virtual entry (`opencode-go/auto`). Unlike
 // the route ids this package owns, the
@@ -95,5 +104,46 @@ export function registerVirtualRouters(
       log: (message) => virtualRouterDiagnostics.push(message),
     });
   }
+  // Named ordered model fallback chains (`braid/<name>`)
+  // Each validated `braid.providers.chains` entry becomes one selectable
+  // virtual model. The policy (order is preference, cooldowns, recovery) lives
+  // in virtual-router-chains.ts; this composition root binds the live route
+  // health reader and the registry lookup. Invalid chain entries are already
+  // named in the settings diagnostics emitted at session_start.
+  for (const chain of providersSettings.chains) {
+    pi.registerVirtualModel({
+      provider: CHAIN_VIRTUAL_PROVIDER,
+      id: chain.name,
+      name: chain.displayName ?? `Chain: ${chain.name}`,
+      thinkingLevels: [...CANONICAL_THINKING_LEVELS],
+      route: (request: ChainRouterRequest, ctx: any) => {
+        try {
+          const routed = routeChain(chain, request, {
+            healthFor: buildChainHealthFor(routes),
+            findModel: (provider, modelId) =>
+              ctx?.modelRegistry?.find(provider, modelId),
+          });
+          return {
+            model: routed.model,
+            thinkingLevel: routed.thinkingLevel,
+            state: routed.state,
+          };
+        } catch {
+          // Routing must never end a request by throwing; fall through to the
+          // best physical model the request itself carries.
+          const fallback =
+            request.previous?.model ?? request.failed?.model ?? request.model;
+          return {
+            model: fallback,
+            thinkingLevel: resolveThinkingLevel(
+              fallback,
+              request.failed?.thinkingLevel ?? request.thinkingLevel,
+            ),
+          };
+        }
+      },
+    });
+  }
+
   return virtualRouterDiagnostics;
 }

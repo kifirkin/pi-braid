@@ -19,7 +19,8 @@
     "log.ts",
     "rotation-census.ts",
     "venice-catalog.ts",
-    "failure-translation.ts"
+    "failure-translation.ts",
+    "virtual-router-chains.ts"
   ],
   "exclude": ["node_modules", "dist"]
 }
