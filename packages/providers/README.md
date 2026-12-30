@@ -107,7 +107,10 @@ shortest), and the next user request returns to the primary as soon as its coold
           "legs": [
             { "provider": "kimi-coding", "model": "k3.2-flash" },
             { "provider": "agent-zero", "model": "kimi-k3-2-flash" },
-            { "provider": "commandcode", "model": "deepseek/deepseek-v4.1-flash" }
+            {
+              "provider": "commandcode",
+              "model": "deepseek/deepseek-v4.1-flash"
+            }
           ]
         }
       ]
