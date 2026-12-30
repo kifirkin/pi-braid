@@ -282,7 +282,9 @@ export function extractCandidates(entries: unknown, sessionFile: string): Extrac
           "")
         : "";
     const explicitLine =
-      entry && typeof entry === "object" && typeof (entry as Record<string, any>).__line === "number"
+      entry &&
+      typeof entry === "object" &&
+      typeof (entry as Record<string, any>).__line === "number"
         ? ((entry as Record<string, any>).__line as number)
         : null;
     candidates.push({
