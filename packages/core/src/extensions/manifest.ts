@@ -140,7 +140,7 @@ export const MANIFEST: ManifestEntry[] = [
   {
     id: "subagent",
     fn: coreSubagentFn,
-    desc: "subagent tool - one-call isolated subagent execution (foreground or background)",
+    desc: "subagent and subagent_control tools - one-call isolated subagent execution (foreground, background, or interactive Herdr pane)",
   },
   {
     id: "bash-cwd",

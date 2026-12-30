@@ -7,7 +7,7 @@ profiles it can be narrowed to on request, all through `pi.setActiveTools()`.
 
 ## Problem
 
-The core package alone documents 39 tools in [TOOLS.md](../../../TOOLS.md); a
+The core package alone documents 40 tools in [TOOLS.md](../../../TOOLS.md); a
 full install adds the contrib and third-party families on top. Most sessions
 use only a subset, and a declaration costs every request whether or not the
 session calls it.
@@ -53,7 +53,7 @@ marker, not by name:
 | `deep`      | Deep code analysis, dependency graph |
 
 The role family lists the seat's protocol tools keyed by role: deferred tools
-plus the born-visible `subagent`, which the additive assertion restores if a
+plus the born-visible `subagent` and `subagent_control`, which the additive assertion restores if a
 sibling's `setActiveTools` call drops it. The named profiles are exact sets.
 See `PROFILES` and `ROLE_FAMILY` in `profiles.ts`.
 
@@ -122,7 +122,7 @@ const PROFILES: Record<string, string[]> = {
   `profiles.ts`), so a profile switch can never lock the agent out of switching
   to another profile. It stays registered whether or not it is active.
 - **The role default is additive.** It only adds missing names (deferred seat
-  tools and the born-visible `subagent`); a direct tool stays active and the
+  tools and the born-visible `subagent` / `subagent_control` pair); a direct tool stays active and the
   role default never removes one.
 - **Narrowing beyond the role default is never automatic.** The extension
   asserts only a profile the session asked for; with none asked for, the active
