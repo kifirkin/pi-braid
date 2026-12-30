@@ -184,6 +184,7 @@ const NEVER_DEFERRED = [
   "set_tool_profile",
   "context_compress",
   "context_navigate",
+  "subagent",
 ];
 
 /** pi-native builtins (settings.md, "Available built-in tools"). */

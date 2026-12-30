@@ -53,7 +53,7 @@ export const TOOL_GUIDELINES: Record<string, string> = {
   //    self-registers thinner promptGuidelines — PINNED_BUILTIN_OVERRIDES
   //    makes these rows win) ──
   read: "when: ground truth for anything on disk, incl. images as attachments, instead of cat or sed; when-not: content search (grep/find); args: path, offset for long files; caveat: text truncated at 2000 lines / 50KB; an image result names the path (Image <path> [<mime>]), a text result stays pi's",
-  bash: "when: tests, builds, git, shell pipelines, or inspecting PI-prefixed env vars for model/session details — anything without a dedicated tool; when-not: file read/edit; args: command + timeout + optional cwd; caveat: output truncated to 2000 lines / 50KB, an omitted timeout defaults to 300 seconds (braid.tools.bash.defaultTimeoutSeconds; 0 disables) and a timeout sends SIGINT first so a background job survives; the directory carries across calls (a trailing cd from a successful command is inherited, a failed command moves nothing, cwd is one call, and a result off the session start ends with [cwd ...])",
+  bash: "when: tests, builds, git, pipelines, PI env; when-not: read/edit or one program (run); caveat: timeout 300s, 2000 lines/50KB, cwd persists",
   edit: "when: one precise change to a known file; when-not: new files (write) or whole-file overhauls; args: oldText must match a UNIQUE region exactly; caveat: multiple edits in one call must not overlap; the result carries the replacement count and the changed lines from pi's diff (cut at 3000 characters)",
   write:
     "when: create or overwrite a whole file; when-not: small tweaks to an existing file (edit); args: path + full content; caveat: truncates in place; a failed write can leave a partial file; the result carries the line and byte counts",
@@ -63,7 +63,7 @@ export const TOOL_GUIDELINES: Record<string, string> = {
   powershell:
     "when: PowerShell-only commands, or inspecting PI-prefixed env vars for model/session details; when-not: POSIX shells (bash); args: command + timeout; caveat: same truncation rules as bash",
   tool_search:
-    "when: a tool you expected is missing from this list (braid defers its cold tools; this is how they come back); args: query + limit; caveat: matches are declared from your NEXT call, so load first, then call",
+    "when: a genuinely deferred cold tool is missing from this list (braid defers only cold tools); when-not: born-visible tools like subagent (never search for them); args: query + limit; caveat: matches are declared from your NEXT call, so load first, then call",
 
   // ── metacognition (alwaysOn) ──
   think:
@@ -95,11 +95,11 @@ export const TOOL_GUIDELINES: Record<string, string> = {
     "when: task scope is known — focused profiles cut prompt noise and token cost; args: lean/research/debugging/browser/deep",
 
   // ── run-tool (default-enabled) ──
-  run: 'when: one program and its argv, for tests, builds, git, wc, node, python; when-not: pipelines, redirection, heredocs, $(...) or globs (bash), or a destructive verb naming a path outside the workspace; args: argv + required timeout_ms (+ cwd/env/stdin/max_output_bytes); source: a program\'s source text belongs in stdin, never in an argv element, because run refuses shell operators in argv and executes argv without a shell, so argv: ["python3","-"] with the program in stdin is accepted while argv: ["python3","-c","…"] is refused; caveat: no TTY, no shell, no glob expansion; a stream past the cap keeps head and tail and names the file holding the rest',
+  run: "when: one program + argv; when-not: pipes or globs (bash); source: stdin, never python3 -c argv (refused); args: argv + timeout_ms",
   filter:
-    "when: one program's own output needs reducing (head, tail, grep, wc -l) instead of piping it into a second program; when-not: two programs feeding each other (feed), a whole stream to a file (sink), or a three-stage pipeline (bash); args: argv + through + pattern (grep only) or lines (head/tail) + required timeout_ms (+ cwd/env/max_output_bytes); caveat: the reduction runs in-process, and the program's own exit code is the answer where the shell reports the filter's",
-  sink: "when: a program's stdout or stderr belongs in a file instead of in the result; when-not: reading that stream back in the same call (filter, feed), or both streams interleaved into one file (bash); args: argv + stdout_to and/or stderr_to + required timeout_ms; caveat: destinations resolve against the tool's cwd before the program starts, so a missing directory refuses the call, and two destinations at one path are refused",
-  feed: "when: one program's stdout is another program's stdin; when-not: two independent programs (two run calls), or a chain of three stages (bash); args: from and to argv arrays + required timeout_ms (+ cwd/env/max_output_bytes); caveat: the producer's stream is held in memory before the consumer starts, past the ceiling it is refused, and the consumer's exit code is the answer while the producer's is reported beside it",
+    "when: reduce one program stdout (head/tail/grep/wc -l); when-not: feed, sink or bash chain; args: argv + through + timeout_ms",
+  sink: "when: program stdout/stderr to files; when-not: read back (filter/feed), interleave (bash); args: argv + stdout_to/stderr_to + timeout_ms",
+  feed: "when: pipe one program's stdout to another's stdin; when-not: independent run calls or 3 stages (bash); args: from + to argv + timeout_ms",
 
   // ── skills-tool (default-enabled) ──
   list_skills:
@@ -117,9 +117,9 @@ export const TOOL_GUIDELINES: Record<string, string> = {
 
   // ── orchestrator (default-enabled) ──
   orchestrate:
-    "when: parallel workers share a tree — declare their files so edits don't collide; a worker books any file outside its booked files with orchestrate action=lock-files and does not edit a file the request refused; when-not: default one-shot or background delegation (use subagent); args: action register-worker/spawn-worker/check-worker/update-worker/list-workers/close-worker/verify-and-merge/lock-files + files",
+    "when: parallel workers share a tree — declare their files so edits don't collide; a worker books any file outside its booked files with orchestrate action=lock-files and does not edit a file the request refused; when-not: one-shot or background delegation (use subagent); args: action register-worker/spawn-worker/check-worker/update-worker/list-workers/close-worker/verify-and-merge/lock-files + files",
   subagent:
-    "when: a self-contained read/search/research/review/test task can run in an isolated context, or independent work should run in parallel or background to keep the seat context small; when-not: parallel writers on one git tree (orchestrate); args: task for a new subagent or task_id to query/wait, optional cwd/model/tools/thinking/background/wait_ms/timeout_ms/full_extensions; caveat: returns only distilled final text, background returns a taskId then wakes with a bounded report",
+    "when: a task is expected to take >5 tool calls or touch >2 files, or a self-contained read/research/review/test task can run isolated — delegate with subagent; born-visible (never tool_search for it); background: true for long or fire-and-forget work; when-not: parallel writers on one git tree (orchestrate); args: task or task_id, optional cwd/model/tools/thinking/background/wait_ms/timeout_ms/full_extensions; caveat: returns distilled final text, background returns taskId then a bounded report",
 
   // ── latent-activator (default-enabled) ──
   behavior:
@@ -127,7 +127,7 @@ export const TOOL_GUIDELINES: Record<string, string> = {
 
   // ── memory-agent-bridge (default-enabled) ──
   memory_store:
-    "when: after fixes, conventions, root-cause findings — persist cross-session; when-not: session-local facts (scratchpad); args: content + memoryType; caveat: tags + importance shape recall",
+    "when: after fixes, conventions, root-cause findings — persist reusable cross-session facts; when-not: session-local status/goals/plans or transient provider errors (use scratchpad or episodes); args: content + memoryType; caveat: supersedes replaces an old entry, tags + importance shape recall",
   memory:
     "when: before non-trivial work — build on known context; args: action recall_search / episodes_search / heuristics_list + query",
   explore_paths:
