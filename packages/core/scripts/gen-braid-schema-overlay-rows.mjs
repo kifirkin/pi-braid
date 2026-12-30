@@ -92,7 +92,7 @@ export const OVERLAY_ROWS = [
     description: "Legacy fallback provider/model on a ring death; inert when routes are set.",
     read: {
       file: "packages/providers/ring-lifecycle-settings.ts",
-      line: 197,
+      line: 212,
       evidence: "resolveFallbackConfig(providers.fallback)",
     },
   },
@@ -103,7 +103,7 @@ export const OVERLAY_ROWS = [
     description: "Legacy source→leg provider map for dead rings; inert when routes are set.",
     read: {
       file: "packages/providers/ring-lifecycle-settings.ts",
-      line: 199,
+      line: 214,
       evidence: "resolveLastResortMap(providers.lastResort)",
     },
   },
@@ -114,7 +114,7 @@ export const OVERLAY_ROWS = [
     description: "Ordered provider route table; the only registration-order source when set.",
     read: {
       file: "packages/providers/ring-lifecycle-settings.ts",
-      line: 191,
+      line: 205,
       evidence: '"routes" in providers',
     },
   },
@@ -125,8 +125,19 @@ export const OVERLAY_ROWS = [
     description: "Ordered model ids the key-class walk may move a turn to when no route serves the dead turn's model id; absent means the walk behaves as without the feature.",
     read: {
       file: "packages/providers/ring-lifecycle-settings.ts",
-      line: 86,
+      line: 91,
       evidence: "modelFallback: readonly string[]",
+    },
+  },
+  {
+    path: "braid.providers.chains",
+    type: "array",
+    default: null,
+    description: "Ordered model fallback chains; each valid chain registers a braid/<name> virtual model whose order is preference.",
+    read: {
+      file: "packages/providers/ring-lifecycle-settings.ts",
+      line: 208,
+      evidence: "resolveModelChains(providers?.chains)",
     },
   },
   {

@@ -470,21 +470,26 @@
         },
         "providers": {
           "properties": {
+            "chains": {
+              "description": "Ordered model fallback chains; each valid chain registers a braid/<name> virtual model whose order is preference.",
+              "type": "array",
+              "x-source": "packages/providers/ring-lifecycle-settings.ts:208"
+            },
             "fallback": {
               "description": "Legacy fallback provider/model on a ring death; inert when routes are set.",
               "type": "object",
-              "x-source": "packages/providers/ring-lifecycle-settings.ts:200"
+              "x-source": "packages/providers/ring-lifecycle-settings.ts:212"
             },
             "lastResort": {
               "default": {},
               "description": "Legacy source→leg provider map for dead rings; inert when routes are set.",
               "type": "object",
-              "x-source": "packages/providers/ring-lifecycle-settings.ts:202"
+              "x-source": "packages/providers/ring-lifecycle-settings.ts:214"
             },
             "modelFallback": {
               "description": "Ordered model ids the key-class walk may move a turn to when no route serves the dead turn's model id; absent means the walk behaves as without the feature.",
               "type": "array",
-              "x-source": "packages/providers/ring-lifecycle-settings.ts:87"
+              "x-source": "packages/providers/ring-lifecycle-settings.ts:91"
             },
             "outage": {
               "properties": {
@@ -537,12 +542,12 @@
               "default": 900000,
               "description": "How long a recorded route death or probe verdict stays in force; 0 or a negative value is the explicit off switch.",
               "type": "number",
-              "x-source": "packages/providers/ring-lifecycle-settings.ts:195"
+              "x-source": "packages/providers/ring-lifecycle-settings.ts:206"
             },
             "routes": {
               "description": "Ordered provider route table; the only registration-order source when set.",
               "type": "array",
-              "x-source": "packages/providers/ring-lifecycle-settings.ts:194"
+              "x-source": "packages/providers/ring-lifecycle-settings.ts:205"
             }
           },
           "type": "object"

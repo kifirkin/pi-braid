@@ -89,6 +89,37 @@ A route's `probe` declares a status endpoint that is checked with the route's ow
 registration and on a bounded interval afterwards; the check is never a billable call, and its
 result steers routing only while it is fresher than `braid.providers.probeFreshnessMs`.
 
+### Model chains
+
+`braid.providers.chains` defines ordered model fallback chains. Each valid entry registers a
+selectable virtual model `braid/<name>` (for example `braid/seat`). Chain legs are tried in array
+order: `legs[0]` is primary, and the next healthy leg takes over when the primary fails. A failed
+leg cools down for a class-dependent window (quota/auth longest, rate limit medium, transient
+shortest), and the next user request returns to the primary as soon as its cooldown expires.
+
+```json
+{
+  "braid": {
+    "providers": {
+      "chains": [
+        {
+          "name": "seat",
+          "legs": [
+            { "provider": "kimi-coding", "model": "k3.2-flash" },
+            { "provider": "agent-zero", "model": "kimi-k3-2-flash" },
+            { "provider": "commandcode", "model": "deepseek/deepseek-v4.1-flash" }
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
+A leg whose provider is not one of this package's routes (such as `kimi-coding` with an OAuth
+credential) is treated as externally credentialed and is never skipped for having no key ring.
+Invalid chain entries are skipped with named diagnostics. `auto` is reserved for the health router.
+
 ### Settings
 
 | Key                                  | Default                                      | Effect                                                                                                         |
@@ -96,6 +127,7 @@ result steers routing only while it is fresher than `braid.providers.probeFreshn
 | `braid.providers.routes`             | `agent-zero`, `venice-direct`, `commandcode` | Ordered route table; a configured array replaces the default routes entirely                                   |
 | `braid.providers.probeFreshnessMs`   | `900000` (15 minutes)                        | How long a recorded probe or death may steer routing; `0` disables probe steering                              |
 | `braid.providers.modelFallback`      | unset                                        | Ordered model ids a key-dead turn may move to when no route serves its model id; unset keeps today's behaviour |
+| `braid.providers.chains`             | unset                                        | Ordered fallback chains registered as `braid/<name>` virtual models                                            |
 | `braid.context.presendGuard.enabled` | `true`                                       | The 90% request guard described above                                                                          |
 
 ### Environment
