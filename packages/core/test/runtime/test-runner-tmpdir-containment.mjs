@@ -80,6 +80,10 @@ try {
     join(benchScripts, "lib", "suite-lock.mjs"),
     readFileSync(join(dirname(scriptUnderTest), "lib", "suite-lock.mjs"), "utf-8"),
   );
+  writeFileSync(
+    join(benchScripts, "lib", "test-shard.mjs"),
+    readFileSync(join(dirname(scriptUnderTest), "lib", "test-shard.mjs"), "utf-8"),
+  );
   writeFileSync(join(benchTests, "tmpdir-leak-probe.mjs"), PROBE);
   assertFixtureParses(join(benchScripts, "run-tests.mjs"));
   assertFixtureParses(join(benchTests, "tmpdir-leak-probe.mjs"));

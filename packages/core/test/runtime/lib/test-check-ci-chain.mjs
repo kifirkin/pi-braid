@@ -97,19 +97,29 @@ function workflow(runs) {
 }
 
 /** Build a throwaway root, run the check, remove the root. */
-function runCase({ ciYml, manifest: pkg, coordinator }) {
+function runCase({ ciYml, manifest: pkg, coordinator, extras, testShard }) {
   const tree = mkdtempSync(join(tmpdir(), "cichain-"));
   try {
     const scriptsDir = join(tree, "packages/core/scripts");
     mkdirSync(scriptsDir, { recursive: true });
     mkdirSync(join(tree, ".github/workflows"), { recursive: true });
     copyFileSync(SCRIPT, join(scriptsDir, "check-ci-chain.mjs"));
-    if (coordinator !== undefined) {
+    if (coordinator !== undefined || extras !== undefined) {
       mkdirSync(join(tree, "scripts"), { recursive: true });
+      const listed = coordinator ?? [];
+      const extraList = extras ?? [];
       writeFileSync(
         join(tree, "scripts", "run-ci-gates.mjs"),
-        `for (const line of ${JSON.stringify(coordinator)}) console.log(line);\n`,
+        `if (process.argv.includes("--list-extras")) {\n` +
+          `  for (const line of ${JSON.stringify(extraList)}) console.log(line);\n` +
+          `} else {\n` +
+          `  for (const line of ${JSON.stringify(listed)}) console.log(line);\n` +
+          `}\n`,
       );
+    }
+    if (testShard) {
+      mkdirSync(join(tree, "scripts"), { recursive: true });
+      writeFileSync(join(tree, "scripts", "run-ci-test-shard.mjs"), "// stub\n");
     }
     writeFileSync(join(tree, ".github/workflows/ci.yml"), ciYml);
     writeFileSync(join(tree, "package.json"), JSON.stringify(pkg, null, 2));
@@ -566,4 +576,183 @@ test("a chain segment delegating to the gate coordinator covers the checks it li
   });
   assert.equal(undeclared.status, 1, undeclared.out);
   assert.match(undeclared.out, /check:ghost: delegated to node scripts\/run-ci-gates\.mjs/);
+});
+
+
+/** The aggregate guard command the split workflow must carry. */
+const GUARD =
+  "node -e \"const r=JSON.parse(process.env.NEEDS_JSON); const bad=Object.entries(r).filter(([,v])=>v.result!=='success'); if(bad.length){console.error('required jobs failed',bad.map(([k,v])=>k+'='+v.result).join(', ')); process.exit(1)}\"";
+const SPLIT_STATIC =
+  "npm run build:clean && npm run check:docs && npm run check:ci-chain && node scripts/run-ci-gates.mjs --skip-extra && npm run check:provenance";
+
+/** A manifest carrying the split CI legs. */
+function splitManifest({ ciStatic = SPLIT_STATIC, ciTest = "node scripts/run-ci-test-shard.mjs" } = {}) {
+  const pkg = manifest(CHAIN);
+  pkg.scripts["ci:static"] = ciStatic;
+  pkg.scripts["ci:test"] = ciTest;
+  return pkg;
+}
+
+/** A parallel workflow with one single-line run per step. */
+function splitWorkflow({
+  mergeGroup = true,
+  staticCommand = "npm run ci:static",
+  extras = ["lint", "format:check", "typecheck"],
+  build = true,
+  matrix = "[1, 2, 3, 4, 5, 6]",
+  shardCommand = "npm run ci:test -- ${{ matrix.shard }}/6",
+  guard = true,
+  aggregate = true,
+} = {}) {
+  const job = (name, runs) =>
+    `  ${name}:\n    runs-on: ubuntu-latest\n    steps:\n` +
+    runs
+      .map((command, i) => `      - name: step ${i}\n        run: ${command}\n`)
+      .join("");
+  let out = "name: CI\non:\n  push:\n    branches: [main]\n  pull_request:\n    branches: [main]\n";
+  if (mergeGroup) out += "  merge_group:\n";
+  out += "jobs:\n";
+  out += job("static-checks", ["npm ci", "sudo apt-get install -y ripgrep", staticCommand]);
+  for (const extra of extras) out += job(extra, ["npm ci", `npm run ${extra}`]);
+  const testRuns = ["npm ci", ...(build ? ["npm run build:clean"] : []), shardCommand];
+  out +=
+    "  tests:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: " +
+    matrix +
+    "\n    steps:\n" +
+    testRuns
+      .map((command, i) => `      - name: step ${i}\n        run: ${command}\n`)
+      .join("");
+  if (aggregate) {
+    out += job("quality-gates", guard ? [GUARD] : []);
+  }
+  return out;
+}
+
+test("a split workflow covering every chain leg once is clean", () => {
+  const { status, out } = runCase({
+    ciYml: splitWorkflow(),
+    manifest: splitManifest(),
+    coordinator: [],
+    extras: ["lint", "format:check", "typecheck"],
+    testShard: true,
+  });
+  assert.equal(status, 0, out);
+  assert.match(out, /check-ci-chain: clean/);
+});
+
+test("a split workflow dropping a static leg is reported", () => {
+  const missing = runCase({
+    ciYml: splitWorkflow(),
+    manifest: splitManifest({
+      ciStatic:
+        "npm run build:clean && npm run check:docs && npm run check:ci-chain && node scripts/run-ci-gates.mjs --skip-extra",
+    }),
+    coordinator: [],
+    extras: ["lint", "format:check", "typecheck"],
+    testShard: true,
+  });
+  assert.equal(missing.status, 1, missing.out);
+  assert.match(missing.out, /"ci:static" no longer runs "npm run check:provenance"/);
+});
+
+test("a split workflow missing or duplicating an extra gate job is reported", () => {
+  const missing = runCase({
+    ciYml: splitWorkflow({ extras: ["lint", "format:check"] }),
+    manifest: splitManifest(),
+    coordinator: [],
+    extras: ["lint", "format:check", "typecheck"],
+    testShard: true,
+  });
+  assert.equal(missing.status, 1, missing.out);
+  assert.match(missing.out, /expected exactly one "npm run typecheck" job/);
+
+  const duplicated = runCase({
+    ciYml: splitWorkflow({ extras: ["lint", "lint", "format:check", "typecheck"] }),
+    manifest: splitManifest(),
+    coordinator: [],
+    extras: ["lint", "format:check", "typecheck"],
+    testShard: true,
+  });
+  assert.equal(duplicated.status, 1, duplicated.out);
+  assert.match(duplicated.out, /expected exactly one "npm run lint" job/);
+
+  const fullStatic = runCase({
+    ciYml: splitWorkflow({ extras: ["lint", "format:check", "typecheck"] }),
+    manifest: splitManifest({
+      ciStatic:
+        "npm run build:clean && npm run check:docs && npm run check:ci-chain && node scripts/run-ci-gates.mjs && npm run check:provenance",
+    }),
+    coordinator: [],
+    extras: ["lint", "format:check", "typecheck"],
+    testShard: true,
+  });
+  assert.equal(fullStatic.status, 1, fullStatic.out);
+  assert.match(fullStatic.out, /runs beside a ci:static that already runs it/);
+});
+
+test("a split workflow must cover every shard in its matrix", () => {
+  const wrongMatrix = runCase({
+    ciYml: splitWorkflow({ matrix: "[1, 2, 3, 4, 5]" }),
+    manifest: splitManifest(),
+    coordinator: [],
+    extras: ["lint", "format:check", "typecheck"],
+    testShard: true,
+  });
+  assert.equal(wrongMatrix.status, 1, wrongMatrix.out);
+  assert.match(wrongMatrix.out, /matrix shard list must be \[1, 2, 3, 4, 5, 6\]/);
+
+  const noTests = runCase({
+    ciYml: splitWorkflow({ shardCommand: "npm run ci:test -- 1/6" }),
+    manifest: splitManifest(),
+    coordinator: [],
+    extras: ["lint", "format:check", "typecheck"],
+    testShard: true,
+  });
+  assert.equal(noTests.status, 1, noTests.out);
+  assert.match(noTests.out, /literal shard invocations must cover \[1, 2, 3, 4, 5, 6\] exactly once/);
+});
+
+test("a split workflow needs merge_group and the aggregate quality-gates job", () => {
+  const noMerge = runCase({
+    ciYml: splitWorkflow({ mergeGroup: false }),
+    manifest: splitManifest(),
+    coordinator: [],
+    extras: ["lint", "format:check", "typecheck"],
+    testShard: true,
+  });
+  assert.equal(noMerge.status, 1, noMerge.out);
+  assert.match(noMerge.out, /missing merge_group trigger/);
+
+  const noAggregate = runCase({
+    ciYml: splitWorkflow({ aggregate: false }),
+    manifest: splitManifest(),
+    coordinator: [],
+    extras: ["lint", "format:check", "typecheck"],
+    testShard: true,
+  });
+  assert.equal(noAggregate.status, 1, noAggregate.out);
+  assert.match(noAggregate.out, /missing aggregate quality-gates job/);
+
+  const noGuard = runCase({
+    ciYml: splitWorkflow({ guard: false }),
+    manifest: splitManifest(),
+    coordinator: [],
+    extras: ["lint", "format:check", "typecheck"],
+    testShard: true,
+  });
+  assert.equal(noGuard.status, 1, noGuard.out);
+  assert.match(noGuard.out, /exactly one aggregate quality-gates guard command, found 0/);
+});
+
+test("a split workflow command outside the contract is reported", () => {
+  const { status, out } = runCase({
+    ciYml: splitWorkflow({ staticCommand: "npm run check:docs" }),
+    manifest: splitManifest(),
+    coordinator: [],
+    extras: ["lint", "format:check", "typecheck"],
+    testShard: true,
+  });
+  assert.equal(status, 1, out);
+  assert.match(out, /runs outside the split ci:check contract/);
+  assert.match(out, /expected exactly one "npm run ci:static" invocation, found 0/);
 });

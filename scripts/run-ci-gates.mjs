@@ -12,6 +12,10 @@
  * `--list` prints the script names this run would execute and exits, which is
  * what `check-ci-chain` reads to prove that every declared `check:*` script is
  * still reached by `ci:check` when the chain delegates to this runner.
+ * `--list-extras` prints the three extra gates (lint, format:check, typecheck),
+ * and `--skip-extra` runs only the `check:*` scripts. The local chain runs all
+ * of them in one pool; CI runs the extras in their own parallel jobs, and
+ * `check-ci-chain` verifies the split still covers every gate exactly once.
  *
  * Exit code 0 = every check passed, 1 = at least one failed (its output is
  * printed under a header naming it).
@@ -61,12 +65,12 @@ function manifestChecks() {
   return Object.keys(scripts).filter((name) => name.startsWith("check:"));
 }
 
-function plannedChecks() {
+function plannedChecks({ skipExtra = false } = {}) {
   const checks = [
     ...manifestChecks().filter(
       (name) => !SEGMENT_PINNED.has(name) && !ADVISORY.has(name),
     ),
-    ...EXTRA_GATES,
+    ...(skipExtra ? [] : EXTRA_GATES),
   ];
   const rank = (name) => {
     const index = PRIORITY.indexOf(name);
@@ -75,7 +79,14 @@ function plannedChecks() {
   return checks.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 }
 
-const planned = plannedChecks();
+if (process.argv.includes("--list-extras")) {
+  for (const name of EXTRA_GATES) console.log(name);
+  process.exit(0);
+}
+
+const planned = plannedChecks({
+  skipExtra: process.argv.includes("--skip-extra"),
+});
 
 if (process.argv.includes("--list")) {
   // check-ci-chain reads the delegated `check:*` names; the extra legs are not

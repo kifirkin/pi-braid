@@ -365,34 +365,265 @@ function runCommands(text) {
       commands.push({ line: i + 1, value: null, block: true });
       continue;
     }
-    commands.push({ line: i + 1, value: raw.replace(/^["']|["']$/g, ""), block: false });
+    const quoted =
+      raw.length >= 2 &&
+      (raw[0] === '"' || raw[0] === "'") &&
+      raw[raw.length - 1] === raw[0];
+    commands.push({ line: i + 1, value: quoted ? raw.slice(1, -1) : raw, block: false });
   }
   return commands;
 }
 
-const problems = [];
+/** Split-CI contract: the workflow runs these legs instead of one ci:check. */
+const COORDINATOR_SEGMENT = "node scripts/run-ci-gates.mjs";
+const SPLIT_STATIC = "npm run ci:static";
+const SPLIT_TEST = "npm run ci:test";
+const SPLIT_BUILD = "npm run build:clean";
+const AGGREGATE_GUARD =
+  "node -e \"const r=JSON.parse(process.env.NEEDS_JSON); const bad=Object.entries(r).filter(([,v])=>v.result!=='success'); if(bad.length){console.error('required jobs failed',bad.map(([k,v])=>k+'='+v.result).join(', ')); process.exit(1)}\"";
+const SPLIT_TEST_RE = /^npm run ci:test -- (.+)$/;
 
+/** The extra gates run-ci-gates knows, via its own `--list-extras` answer. */
+function extraGates(problems) {
+  const script = join(root, "scripts", "run-ci-gates.mjs");
+  if (!existsSync(script)) {
+    problems.push(`split CI: ${relative(root, script)} does not exist`);
+    return null;
+  }
+  const listed = spawnSync(process.execPath, [script, "--list-extras"], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  if (listed.status !== 0) {
+    problems.push(
+      `${relative(root, script)} --list-extras exited ${listed.status ?? listed.signal}: ${(listed.stderr ?? "").trim() || "no output"}`,
+    );
+    return null;
+  }
+  return (listed.stdout ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+}
+
+/**
+ * Validate the parallel-workflow shape: a static leg that runs every static
+ * gate, separate jobs for the extra gates, sharded test jobs, and one aggregate
+ * quality-gates job. Each piece is a slice of ci:check, and the gate reads the
+ * manifest scripts and workflow commands to prove no slice was dropped.
+ */
+function validateSplit(text, commands, manifest, problems) {
+  if (!/^\s*merge_group:\s*$/m.test(text)) {
+    problems.push("ci.yml: missing merge_group trigger (the merge queue needs it)");
+  }
+  if (!/^\s{2}quality-gates:\s*$/m.test(text)) {
+    problems.push("ci.yml: missing aggregate quality-gates job");
+  }
+
+  const extras = extraGates(problems) ?? [];
+  const extraSet = new Set(extras);
+
+  let staticCount = 0;
+  let guardCount = 0;
+  let buildCount = 0;
+  const extraCounts = new Map([...extraSet].map((name) => [name, 0]));
+  const testSpecs = [];
+  for (const { line, value, block } of commands) {
+    if (block) {
+      problems.push(`ci.yml:${line}: block-scalar "run:" is not inspected; use a one-line command`);
+      continue;
+    }
+    if (isSanctioned(value)) continue;
+    if (value === SPLIT_STATIC) {
+      staticCount += 1;
+      continue;
+    }
+    if (value === SPLIT_BUILD) {
+      buildCount += 1;
+      continue;
+    }
+    if (value === AGGREGATE_GUARD) {
+      guardCount += 1;
+      continue;
+    }
+    const extraMatch = /^npm run (\S+)$/.exec(value);
+    if (extraMatch && extraSet.has(extraMatch[1])) {
+      extraCounts.set(extraMatch[1], extraCounts.get(extraMatch[1]) + 1);
+      continue;
+    }
+    const testMatch = SPLIT_TEST_RE.exec(value);
+    if (testMatch) {
+      testSpecs.push({ line, arg: testMatch[1] });
+      continue;
+    }
+    problems.push(
+      `ci.yml:${line}: "${value}" runs outside the split ci:check contract; use ci:static, the extra gates, ci:test, or install`,
+    );
+  }
+
+  if (staticCount !== 1) {
+    problems.push(`ci.yml: expected exactly one "${SPLIT_STATIC}" invocation, found ${staticCount}`);
+  }
+  if (guardCount !== 1) {
+    problems.push(
+      `ci.yml: expected exactly one aggregate quality-gates guard command, found ${guardCount}`,
+    );
+  }
+  if (buildCount < 1) {
+    problems.push(`ci.yml: expected at least one "${SPLIT_BUILD}" step before the sharded tests`);
+  }
+  if (testSpecs.length === 0) {
+    problems.push(`ci.yml: expected at least one "${SPLIT_TEST} -- <index>/<total>" invocation`);
+  }
+
+  const staticBody = manifest.scripts["ci:static"];
+  let skipExtra = false;
+  if (typeof staticBody !== "string") {
+    problems.push('package.json: missing "ci:static" script for the split CI');
+  } else {
+    const segments = staticBody.split("&&").map((segment) => segment.trim());
+    const required = [
+      "npm run build:clean",
+      "npm run check:docs",
+      "npm run check:ci-chain",
+      "npm run check:provenance",
+    ];
+    for (const leg of required) {
+      if (!segments.includes(leg)) {
+        problems.push(`package.json: "ci:static" no longer runs "${leg}"`);
+      }
+    }
+    const coordinator = segments.find((segment) => segment.startsWith(COORDINATOR_SEGMENT));
+    if (!coordinator) {
+      problems.push(`package.json: "ci:static" no longer runs "${COORDINATOR_SEGMENT}"`);
+    } else if (coordinator === `${COORDINATOR_SEGMENT} --skip-extra`) {
+      skipExtra = true;
+    } else if (coordinator !== COORDINATOR_SEGMENT) {
+      problems.push(
+        `package.json: "ci:static" runs "${coordinator}"; expected "${COORDINATOR_SEGMENT}" or "${COORDINATOR_SEGMENT} --skip-extra"`,
+      );
+    }
+  }
+
+  for (const extra of extras) {
+    const count = extraCounts.get(extra) ?? 0;
+    if (skipExtra && count !== 1) {
+      problems.push(
+        `ci.yml: expected exactly one "npm run ${extra}" job because ci:static runs "${COORDINATOR_SEGMENT} --skip-extra", found ${count}`,
+      );
+    }
+    if (!skipExtra && count !== 0) {
+      problems.push(
+        `ci.yml: "npm run ${extra}" runs beside a ci:static that already runs it (${count} duplicate invocation(s))`,
+      );
+    }
+  }
+
+  const testBody = manifest.scripts["ci:test"];
+  if (
+    typeof testBody !== "string" ||
+    !testBody.trim().startsWith("node scripts/run-ci-test-shard.mjs")
+  ) {
+    problems.push(
+      'package.json: missing "ci:test" script delegating to scripts/run-ci-test-shard.mjs',
+    );
+  }
+  if (!existsSync(join(root, "scripts", "run-ci-test-shard.mjs"))) {
+    problems.push("scripts/run-ci-test-shard.mjs does not exist");
+  }
+
+  if (testSpecs.length > 0) {
+    const totals = new Set();
+    const literals = [];
+    let hasMatrix = false;
+    for (const { line, arg } of testSpecs) {
+      const match = /^(\d+|\$\{\{\s*matrix\.shard\s*\}\})\/(\d+)$/.exec(arg);
+      if (!match) {
+        problems.push(
+          `ci.yml:${line}: "${arg}" is not a shard spec of <index>/<total> or \${{ matrix.shard }}/<total>`,
+        );
+        continue;
+      }
+      totals.add(Number(match[2]));
+      if (match[1].startsWith("$")) hasMatrix = true;
+      else literals.push(Number(match[1]));
+    }
+    if (totals.size > 1) {
+      problems.push(`ci.yml: sharded test commands disagree on the shard total (${[...totals].join(", ")})`);
+    } else if (totals.size === 1) {
+      const total = [...totals][0];
+      const expected = Array.from({ length: total }, (_, i) => i + 1);
+      if (hasMatrix) {
+        if (testSpecs.length !== 1) {
+          problems.push(
+            `ci.yml: expected one matrix-driven "${SPLIT_TEST}" command, found ${testSpecs.length}`,
+          );
+        }
+        const matrix = /^[ \t]*shard:\s*\[([^\]]*)\][ \t]*$/m.exec(text);
+        const values = matrix
+          ? matrix[1].split(",").map((part) => Number(part.trim()))
+          : [];
+        if (
+          values.length !== total ||
+          values.some((value, index) => value !== expected[index])
+        ) {
+          problems.push(
+            `ci.yml: matrix shard list must be [${expected.join(", ")}] to match the ${total} shards`,
+          );
+        }
+      } else {
+        const sorted = [...literals].sort((a, b) => a - b);
+        if (
+          sorted.length !== total ||
+          sorted.some((value, index) => value !== expected[index])
+        ) {
+          problems.push(
+            `ci.yml: literal shard invocations must cover [${expected.join(", ")}] exactly once`,
+          );
+        }
+      }
+    }
+  }
+}
+
+const problems = [];
+const manifest = existsSync(manifestPath)
+  ? JSON.parse(readFileSync(manifestPath, "utf8"))
+  : null;
+if (!manifest?.scripts) {
+  console.error(`check-ci-chain: ${manifestPath}: no scripts block`);
+  process.exit(1);
+}
+
+let splitMode = false;
 if (!existsSync(workflow)) {
   problems.push(`${workflow}: the quality workflow is missing`);
 } else {
-  const commands = runCommands(readFileSync(workflow, "utf8"));
+  const text = readFileSync(workflow, "utf8");
+  const commands = runCommands(text);
   let chains = 0;
   for (const { line, value, block } of commands) {
     if (block) {
       problems.push(`ci.yml:${line}: block-scalar "run:" is not inspected; use a one-line command`);
       continue;
     }
-    if (value === CHAIN) {
-      chains += 1;
-      continue;
-    }
-    if (!isSanctioned(value)) {
-      problems.push(
-        `ci.yml:${line}: "${value}" runs outside the chain; move it into ci:check or drop it`,
-      );
-    }
+    if (value === CHAIN) chains += 1;
   }
-  if (chains !== 1) problems.push(`ci.yml: expected exactly one "${CHAIN}" invocation, found ${chains}`);
+  splitMode = chains === 0;
+  if (!splitMode) {
+    for (const { line, value, block } of commands) {
+      if (block || value === CHAIN) continue;
+      if (!isSanctioned(value)) {
+        problems.push(
+          `ci.yml:${line}: "${value}" runs outside the chain; move it into ci:check or drop it`,
+        );
+      }
+    }
+    if (chains !== 1) problems.push(`ci.yml: expected exactly one "${CHAIN}" invocation, found ${chains}`);
+  } else {
+    validateSplit(text, commands, manifest, problems);
+  }
 }
 
 if (problems.length > 0) {
@@ -403,13 +634,6 @@ if (problems.length > 0) {
 
 // ── the manifest's check scripts are all in the chain ───────────────────────
 
-const manifest = existsSync(manifestPath)
-  ? JSON.parse(readFileSync(manifestPath, "utf8"))
-  : null;
-if (!manifest?.scripts) {
-  console.error(`check-ci-chain: ${manifestPath}: no scripts block`);
-  process.exit(1);
-}
 const chainBody = manifest.scripts["ci:check"] ?? "";
 /** Chain segments: `npm run <name>` plus optional flags is one segment. */
 const chainSegments = chainBody.split("&&").map((s) => s.trim());
@@ -417,9 +641,6 @@ const chainRuns = (name) =>
   chainSegments.some(
     (seg) => seg === `npm run ${name}` || seg.startsWith(`npm run ${name} `),
   );
-
-/** The segment that runs the independent static checks in a bounded pool. */
-const COORDINATOR_SEGMENT = "node scripts/run-ci-gates.mjs";
 
 /**
  * The check names a chain segment delegates to the coordinator, read from its
@@ -505,4 +726,8 @@ if (problems.length > 0) {
   process.exit(1);
 }
 
-console.log(`check-ci-chain: clean (CI runs the single chain "${CHAIN}")`);
+console.log(
+  splitMode
+    ? `check-ci-chain: clean (CI splits the same chain across ci:static, extra gates and sharded ci:test)`
+    : `check-ci-chain: clean (CI runs the single chain "${CHAIN}")`,
+);

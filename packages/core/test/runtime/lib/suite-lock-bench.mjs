@@ -141,8 +141,13 @@ export function makeBench({ files = {}, packageManifest = null } = {}) {
     join(core, "scripts", "lib", "suite-lock.mjs"),
     readFileSync(join(SCRIPTS, "lib", "suite-lock.mjs"), "utf8"),
   );
+  writeFileSync(
+    join(core, "scripts", "lib", "test-shard.mjs"),
+    readFileSync(join(SCRIPTS, "lib", "test-shard.mjs"), "utf8"),
+  );
   assertFixtureParses(runner);
   assertFixtureParses(join(core, "scripts", "lib", "suite-lock.mjs"));
+  assertFixtureParses(join(core, "scripts", "lib", "test-shard.mjs"));
 
   for (const [name, source] of Object.entries(files)) {
     const target = join(tree, name);

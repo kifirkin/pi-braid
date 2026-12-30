@@ -54,6 +54,8 @@
     "report:session-cost": "node packages/core/scripts/session-cost-report.mjs",
     "report:tool-usage": "node packages/core/scripts/tool-usage-census.mjs",
     "ci:check": "node packages/core/scripts/chain-lock.mjs acquire --reason ci:check && trap 'rc=$?; node packages/core/scripts/chain-lock.mjs release; exit $rc' 0 && npm run build:clean && export PI_BUILD_DONE=1 && npm run check:docs && npm run check:ci-chain && node scripts/run-ci-gates.mjs && npm run check:provenance && npm test && ( npm run test -w packages/providers & p1=$!; npm run test -w packages/telegram & p2=$!; wait $p1; r1=$?; wait $p2; r2=$?; if [ \"$r1\" -ne 0 ] || [ \"$r2\" -ne 0 ]; then exit 1; fi ) && npm run test -w packages/contrib && npm run test -w packages/skills",
+    "ci:static": "npm run build:clean && npm run check:docs && npm run check:ci-chain && node scripts/run-ci-gates.mjs --skip-extra && npm run check:provenance",
+    "ci:test": "node scripts/run-ci-test-shard.mjs",
     "release:check": "node packages/core/scripts/check-release.mjs",
     "release:content:check": "node packages/core/scripts/check-release-content.mjs --check",
     "release:content:recorded": "node packages/core/scripts/check-release-content.mjs --check --require-recorded",

@@ -17,10 +17,16 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__dirname, "..");
 
-const testFiles = readdirSync(__dirname)
-  .filter((f) => f.endsWith(".test.mjs"))
-  .sort();
-if (testFiles.length === 0) {
+import { readShard, shardFiles } from "../../core/scripts/lib/test-shard.mjs";
+
+const shard = readShard(process.argv.slice(2));
+const testFiles = shardFiles(
+  readdirSync(__dirname)
+    .filter((f) => f.endsWith(".test.mjs"))
+    .sort(),
+  shard,
+);
+if (testFiles.length === 0 && !shard) {
   console.error("providers: no test files found");
   process.exit(1);
 }
@@ -161,7 +167,10 @@ for (let index = 0; index < testFiles.length; index++) {
 }
 
 const seconds = ((Date.now() - startedAt) / 1000).toFixed(1);
-console.log(`providers: ${passed} passed, ${failed} failed in ${seconds}s`);
+console.log(
+  `providers: ${passed} passed, ${failed} failed in ${seconds}s` +
+    (shard ? ` (shard ${shard.index}/${shard.total})` : ""),
+);
 if (failures.length > 0) {
   console.error(`failed: ${failures.join(", ")}`);
   process.exit(1);

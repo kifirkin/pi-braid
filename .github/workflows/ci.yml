@@ -5,27 +5,16 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  merge_group:
 
 jobs:
-  quality-gates:
+  # Static gate slice: build, docs, chain check, every non-extra check:* gate,
+  # and provenance. The three slow extra gates (lint, format, typecheck) run in
+  # their own jobs below; check-ci-chain proves the split still covers every
+  # check in the local ci:check chain exactly once.
+  static-checks:
     runs-on: ubuntu-latest
-    # The same chain publish.yml runs, with the same allowance: a budget tighter
-    # than the release path's can only ever produce a false red, and a file the
-    # runner declares slow (three of them hold allowances of 90s to 150s) is
-    # legitimate work, not a hang. The suite's files are walked in a bounded
-    # pool (the runner's default width, capped at eight), so the wall clock
-    # is the slowest lane rather than the sum of the files.
-    timeout-minutes: 30
-
-    strategy:
-      # The Node line `engines` declares, and the one publish.yml runs, so the
-      # gate that reports red and the gate that decides a release see the same
-      # runtime. Change it here and in publish.yml together, and only to a
-      # version inside `engines`: a release whose gate ran on a version the
-      # manifest excludes is the defect this pin exists to prevent.
-      matrix:
-        node-version: [24]
-
+    timeout-minutes: 20
     steps:
       # Full history: the commit-subject gate anchors its range at the newest tag
       # reachable from HEAD, and a shallow clone carries neither.
@@ -33,22 +22,116 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install Node ${{ matrix.node-version }}
+      - name: Install Node 24
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: 24
           cache: npm
 
       - name: Install dependencies
         run: npm ci
 
       # The memory session-recall tests assert the rg backend; the runner
-      # image does not ship ripgrep.
+      # image does not ship ripgrep. Static checks that invoke the suite
+      # runner need it too.
       - name: Install ripgrep
         run: sudo apt-get install -y ripgrep
 
-      # CI runs the same chain as local. Do not add a check step here: add it
-      # to `ci:check` in package.json instead. `check:ci-chain` fails the
-      # build when this file re-lists a check.
-      - name: Quality gates
-        run: npm run ci:check
+      # CI runs the same chain as local, partitioned across jobs. Do not add a
+      # check step here: add it to `ci:check` in package.json instead.
+      # `check:ci-chain` fails the build when this file drops a leg.
+      - name: Static checks and provenance
+        run: npm run ci:static
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+
+  format:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Format check
+        run: npm run format:check
+
+  typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      # One red shard must not cancel the others: the full signal is the point.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    env:
+      # Every shard builds once above, so the package runners skip a rebuild.
+      PI_BUILD_DONE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Install ripgrep
+        run: sudo apt-get install -y ripgrep
+      - name: Build
+        run: npm run build:clean
+      - name: Test shard ${{ matrix.shard }}/6
+        run: npm run ci:test -- ${{ matrix.shard }}/6
+
+  # Single stable required check: succeeds only when every job above succeeded.
+  # The job is deliberately not a matrix so its check name carries no suffix.
+  quality-gates:
+    if: always()
+    needs: [static-checks, lint, format, typecheck, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every quality job to succeed
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: node -e "const r=JSON.parse(process.env.NEEDS_JSON); const bad=Object.entries(r).filter(([,v])=>v.result!=='success'); if(bad.length){console.error('required jobs failed',bad.map(([k,v])=>k+'='+v.result).join(', ')); process.exit(1)}"

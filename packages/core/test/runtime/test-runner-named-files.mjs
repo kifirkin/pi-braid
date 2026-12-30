@@ -47,6 +47,10 @@ writeFileSync(
   join(scripts, "lib", "suite-lock.mjs"),
   readFileSync(resolve(dirname(RUNNER), "lib", "suite-lock.mjs"), "utf8"),
 );
+writeFileSync(
+  join(scripts, "lib", "test-shard.mjs"),
+  readFileSync(resolve(dirname(RUNNER), "lib", "test-shard.mjs"), "utf8"),
+);
 const FILES = ["test-alpha.mjs", "test-beta.mjs", "test-gamma.mjs"];
 for (const name of FILES) {
   const target = join(testsDir, name);
@@ -114,4 +118,85 @@ test("no argument still runs the whole tree", () => {
   for (const name of FILES) {
     assert.ok(run.output.includes(name), `${name} must be in the whole-tree walk\n${run.output}`);
   }
+});
+
+test("shard listings form a deterministic complete disjoint union", () => {
+  const shardBench = mkdtempSync(join(tmpdir(), "runner-shard-"));
+  const shardPackage = join(shardBench, "packages", "core");
+  const shardScripts = join(shardPackage, "scripts");
+  const shardTests = join(shardPackage, "test", "runtime");
+  mkdirSync(join(shardScripts, "lib"), { recursive: true });
+  mkdirSync(shardTests, { recursive: true });
+  writeFileSync(join(shardScripts, "run-tests.mjs"), readFileSync(RUNNER, "utf8"));
+  writeFileSync(
+    join(shardScripts, "lib", "suite-lock.mjs"),
+    readFileSync(resolve(dirname(RUNNER), "lib", "suite-lock.mjs"), "utf8"),
+  );
+  writeFileSync(
+    join(shardScripts, "lib", "test-shard.mjs"),
+    readFileSync(resolve(dirname(RUNNER), "lib", "test-shard.mjs"), "utf8"),
+  );
+  for (let i = 1; i <= 13; i += 1) {
+    writeFileSync(join(shardTests, `test-shard-${String(i).padStart(2, "0")}.mjs`), PASS);
+  }
+  const runShard = (args) => {
+    const env = { ...process.env, PI_TEST_TIMEOUT_MS: "10000" };
+    for (const key of ["PI_TEST_ROOT", "PI_TEST_JOBS", "PI_TEST_ALLOWANCE", "PI_TEST_TIMINGS", "PI_TEST_SHARD"]) {
+      delete env[key];
+    }
+    return spawnSync(process.execPath, [join(shardScripts, "run-tests.mjs"), ...args], {
+      cwd: shardBench,
+      env,
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+  };
+  const counted = (stdout) =>
+    (stdout ?? "")
+      .split("\n")
+      .filter((line) => line.startsWith("counted\t"))
+      .map((line) => line.split("\t")[1]);
+  try {
+    const fullRun = runShard(["--list"]);
+    assert.equal(fullRun.status, 0, `${fullRun.stdout}${fullRun.stderr}`);
+    const full = counted(fullRun.stdout);
+    assert.equal(full.length, 13, "the bench lists every fixture");
+
+    const owner = new Map();
+    const byShard = new Map();
+    for (let index = 1; index <= 6; index += 1) {
+      const args =
+        index % 2 === 1
+          ? ["--list", "--shard", `${index}/6`]
+          : ["--list", `--shard=${index}/6`];
+      const run = runShard(args);
+      assert.equal(run.status, 0, `${run.stdout}${run.stderr}`);
+      const files = counted(run.stdout);
+      for (const file of files) {
+        assert.ok(!owner.has(file), `${file} appears in shard ${owner.get(file)} and shard ${index}`);
+        owner.set(file, index);
+      }
+      assert.deepEqual(
+        files,
+        full.filter((file) => files.includes(file)),
+        `shard ${index} keeps the full list's order`,
+      );
+      byShard.set(index, files);
+    }
+    assert.equal(owner.size, full.length, "the union of the six shards is the full population");
+    for (const file of full) {
+      assert.ok(owner.has(file), `${file} must belong to exactly one shard`);
+    }
+    const repeat = runShard(["--list", "--shard=3/6"]);
+    assert.equal(repeat.status, 0, `${repeat.stdout}${repeat.stderr}`);
+    assert.deepEqual(counted(repeat.stdout), byShard.get(3), "the partition is deterministic");
+  } finally {
+    rmSync(shardBench, { recursive: true, force: true });
+  }
+});
+
+test("an invalid shard spec is refused rather than silently widening the run", () => {
+  const run = runRunner(["--list", "--shard=0/6"]);
+  assert.equal(run.status, 1, run.output);
+  assert.match(run.output, /invalid shard="0\/6"/, run.output);
 });
