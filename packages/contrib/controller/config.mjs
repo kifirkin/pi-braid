@@ -213,6 +213,13 @@ export const DEFAULT_EVENTS = {
   heartbeatMs: 15000,
 };
 
+export const DEFAULT_GAME = {
+  enabled: true,
+  streamFps: 8,
+  keyWatchdogMs: 3000,
+  maxConcurrentSkills: 2,
+};
+
 export const LOOPBACK_HOSTS = ["127.0.0.1", "::1"];
 
 /** Fresh copy of the built-in defaults. */
@@ -282,6 +289,7 @@ export function defaultConfig() {
     overlay: { ...DEFAULT_OVERLAY },
     daemon: { ...DEFAULT_DAEMON },
     events: { ...DEFAULT_EVENTS },
+    game: { ...DEFAULT_GAME },
   };
 }
 
@@ -1165,6 +1173,28 @@ function validateDaemon(user, path, warnings) {
   }
 }
 
+function validateGame(user, path, warnings) {
+  expectObject(user, path);
+  const allowed = new Set(Object.keys(DEFAULT_GAME));
+  for (const key of Object.keys(user)) {
+    const at = `${path}.${key}`;
+    if (!allowed.has(key)) {
+      warnings.push(`unknown config key "${at}" ignored`);
+      continue;
+    }
+    const value = user[key];
+    if (key === "enabled") {
+      if (typeof value !== "boolean") fail(at, "must be a boolean");
+    } else if (key === "streamFps") {
+      expectFiniteNumber(value, at, { integer: true, min: 1, max: 30 });
+    } else if (key === "keyWatchdogMs") {
+      expectFiniteNumber(value, at, { integer: true, min: 0, max: 60000 });
+    } else if (key === "maxConcurrentSkills") {
+      expectFiniteNumber(value, at, { integer: true, min: 1, max: 16 });
+    }
+  }
+}
+
 function validateEvents(user, path, warnings) {
   expectObject(user, path);
   const allowed = new Set(Object.keys(DEFAULT_EVENTS));
@@ -1282,6 +1312,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
     overlay: { ...base.overlay },
     daemon: { ...base.daemon },
     events: { ...base.events },
+    game: { ...base.game },
   };
   const validators = {
     thresholds: validateThresholds,
@@ -1304,6 +1335,7 @@ export function validateConfig(input, { base = defaultConfig() } = {}) {
     overlay: validateOverlay,
     daemon: validateDaemon,
     events: validateEvents,
+    game: validateGame,
   };
   for (const key of Object.keys(input)) {
     if (!(key in validators)) {

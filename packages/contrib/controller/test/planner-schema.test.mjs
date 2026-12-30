@@ -42,6 +42,8 @@ test("schema: action list is exact and frozen", () => {
       "focus_window",
       "wait",
       "sequence",
+      "game_skill",
+      "stop_game_skill",
       "ask",
       "done",
     ],

@@ -11,7 +11,9 @@ Actions (exact shapes):
 - {"action":"scroll","dx":0,"dy":-3} : dx and dy integers -10..10, at least one non-zero.
 - {"action":"focus_window","title":"Calculator"} : focus matching window title.
 - {"action":"wait","ms":800} : pause 100..3000ms.
-- {"action":"sequence","steps":[{"kind":"key","key":"right","hold_ms":350},{"kind":"key","key":"up","hold_ms":120}]} : up to 12 sub-steps and 4000ms total; inner kinds only key, type_text, wait. For timed game movement bursts only, never clicks on moving targets.
+- {"action":"sequence","steps":[{"kind":"key","key":"right","hold_ms":350},{"kind":"key","key":"up","hold_ms":120}]} : up to 12 sub-steps and 4000ms total; inner kinds only key, type_text, wait. For timed game movement bursts, never moving-target clicks.
+- {"action":"game_skill","kind":"tile_sequence","params":{"moves":["up","up","left"]}} : run a multi-tick game skill (key_macro, hold_drive, tile_sequence, box_drag_select); params hold only keys and mouse input, never shell.
+- {"action":"stop_game_skill","handle":"skill-1"} : stop one game skill, or all when handle is omitted.
 - {"action":"ask","question":"Какой уровень сложности выбрать?"} : specific short question in the user's goal language.
 - {"action":"done","answer":"Calculator shows 380","evidence":"Calculator result field visibly reads 380"} : answer 1..400 chars and concrete visual evidence 3..300 chars.
 

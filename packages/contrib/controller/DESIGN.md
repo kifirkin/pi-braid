@@ -2038,6 +2038,30 @@ session, keeps listening locally and reconnects on speech or parent IPC. On chil
 `lastReply` for the Desk voice card and logs `voice_error`, which the CLI voice
 command prints to the pane.
 
+## Game infrastructure
+
+The game layer adds a persistent macOS helper (`adapters/game-agent.swift`),
+its lazy Node client (`game-helper.mjs`), a fire-and-forget skill engine
+(`game-skills.mjs`) and `/v1/game/*` routes (`game-api.mjs`) mounted inside
+the existing daemon auth gate. One helper process keeps the target window's
+latest frame cached as an RGBA buffer; luma, JPEG and RGBA requests are served
+in-process (typically single-digit milliseconds on a cache hit) instead of
+spawning `capture.swift` per screenshot. Input ops hold and release keys,
+interpolate drags inside Swift, expose relative mouse deltas for DOSBox-X and
+never leave a key down: `stop_stream`, `panic_release`, stdin EOF and a
+configurable input-silence watchdog (default 3000 ms) release every tracked
+key.
+
+Skills run asynchronously with bounded concurrency (default 2) and return a
+handle immediately. `key_macro` executes timed input steps and can stop on a
+luma ROI condition; `hold_drive` holds throttle and steers with hysteresis
+from an injected evaluator or a darkness-centroid heuristic; `tile_sequence`
+executes grid moves with guard and screen-change stop checks; `box_drag_select`
+drags selection boxes and clicks after settling. Planner actions
+`game_skill` and `stop_game_skill` are schema-validated without shell or
+binary fields, pass through the executor sender floor and dispatch to the
+skill engine (lazily created on macOS).
+
 ## Latency budget
 
 "Ultra fast" for this controller means the human-perceived gap between the screen

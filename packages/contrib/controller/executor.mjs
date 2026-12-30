@@ -22,6 +22,10 @@ import {
   resolveSafetyPolicy,
   shellCommandPolicy,
 } from "./safety-policy.mjs";
+import {
+  normalizeGameSkill,
+  normalizeStopGameSkill,
+} from "./planner-schema.mjs";
 
 export const INTENT_KINDS = [
   "click_element",
@@ -36,6 +40,8 @@ export const INTENT_KINDS = [
   "stop",
   "run_shell",
   "launch_binary",
+  "game_skill",
+  "stop_game_skill",
 ];
 
 export const REFUSAL_CODES = [
@@ -410,6 +416,23 @@ function buildIntent(decision, { frame = null, goal = "", cache = null } = {}) {
       params = { command };
       break;
     }
+    case "game_skill": {
+      const normalized = normalizeGameSkill(raw);
+      if (!normalized.ok) return fail("invalid_action_params");
+      const proposal = normalized.proposal;
+      params = { kind: proposal.kind, params: proposal.params };
+      if (proposal.profile !== undefined) params.profile = proposal.profile;
+      break;
+    }
+    case "stop_game_skill": {
+      const normalized = normalizeStopGameSkill(raw);
+      if (!normalized.ok) return fail("invalid_action_params");
+      params = {};
+      if (normalized.proposal.handle) {
+        params.handle = normalized.proposal.handle;
+      }
+      break;
+    }
     case "launch_binary": {
       const launchParams = validateLaunchBinaryParams({
         binary: raw.binary ?? raw.params?.binary,
@@ -767,6 +790,9 @@ export function verifyEffect(actionRecord, prevState, nextState, context = {}) {
     case "ask":
     case "stop":
       return { verified: true, reason: "no_os_effect" };
+    case "game_skill":
+    case "stop_game_skill":
+      return { verified: true, reason: "game_skill_accepted" };
     case "run_shell": {
       if (
         actionRecord.shellResult &&
@@ -821,6 +847,13 @@ function defaultEffect(kind, params, record) {
         binary: params.binary ?? null,
         argsCount: Array.isArray(params.args) ? params.args.length : 0,
       };
+    case "game_skill":
+      return {
+        kind: "game_skill",
+        skillKind: params.kind ?? null,
+      };
+    case "stop_game_skill":
+      return { kind: "stop_game_skill", handle: params.handle ?? null };
     default:
       return null;
   }

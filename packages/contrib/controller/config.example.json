@@ -251,5 +251,11 @@
     "adaptiveMinNonChromeElements": 4,
     "maxAssistStreakOnRichAx": 6,
     "maxFailuresBeforeAssist": 2
+  },
+  "game": {
+    "enabled": true,
+    "streamFps": 8,
+    "keyWatchdogMs": 3000,
+    "maxConcurrentSkills": 2
   }
 }
