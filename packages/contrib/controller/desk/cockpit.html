@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Controller // Flight Deck</title>
+    <link rel="stylesheet" href="/cockpit.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-glyph" aria-hidden="true">&#9672;</div>
+          <div>
+            <div class="brand-name">CONTROLLER</div>
+            <div class="brand-sub">FLIGHT DECK // REALTIME</div>
+          </div>
+        </div>
+        <div class="mission-title">
+          <div class="eyebrow" id="mission-eyebrow">IDLE // RUN PLAN</div>
+          <h1 id="mission-title">Idle / Ready to start mission</h1>
+        </div>
+        <div class="top-status">
+          <span class="pill" id="connection-pill" aria-live="polite"
+            ><span class="dot" aria-hidden="true"></span
+            ><span id="connection-label">Connecting</span></span
+          >
+          <span class="pill ok" id="pill-run" aria-live="polite"
+            ><span class="dot" aria-hidden="true"></span
+            ><span id="run-label">IDLE</span></span
+          >
+          <span class="pill" id="pill-safety"
+            ><span class="dot" aria-hidden="true"></span
+            ><span id="safety-label">STRICT</span></span
+          >
+          <button
+            type="button"
+            class="ghost-btn"
+            id="theme-toggle"
+            aria-label="Toggle color theme"
+          >
+            DAYLIGHT
+          </button>
+          <a class="ghost-btn" href="/">DESK</a>
+        </div>
+      </header>
+
+      <section
+        id="login-panel"
+        class="panel login-panel"
+        aria-labelledby="login-heading"
+        hidden
+      >
+        <h2 id="login-heading">Sign in</h2>
+        <p class="body-sm login-copy">
+          Paste the daemon token from the controller state directory. The token
+          is kept in an HttpOnly session cookie, never in browser storage.
+        </p>
+        <form id="login-form" class="login-form">
+          <label for="token-input">Daemon token</label>
+          <div class="login-row">
+            <input
+              id="token-input"
+              name="token"
+              type="password"
+              autocomplete="off"
+              placeholder="daemon token"
+              required
+            />
+            <button type="submit" class="btn primary">Sign in</button>
+          </div>
+        </form>
+        <p id="login-error" class="error-text" role="alert"></p>
+      </section>
+
+      <div id="workspace" class="workspace">
+        <main class="deck">
+          <aside
+            class="panel mission-panel"
+            aria-labelledby="mission-panel-heading"
+          >
+            <div class="panel-head">
+              <h2 id="mission-panel-heading">Run Plan / Recent Actions</h2>
+              <span class="caption" id="mission-count">0 steps</span>
+            </div>
+            <div class="mission-body">
+              <div>
+                <div class="progress-label">
+                  <span class="caption">STEPS VERIFIED</span>
+                  <strong id="progress-text">0 / 0</strong>
+                </div>
+                <progress
+                  id="progress-bar"
+                  max="1"
+                  value="0"
+                  aria-label="Run steps verified"
+                ></progress>
+              </div>
+              <div class="victory" id="victory-card" hidden>
+                <div class="victory-top">
+                  <span class="victory-title">Victory Detector</span>
+                  <span class="victory-state" id="victory-state">-</span>
+                </div>
+                <div class="victory-rule" id="victory-rule"></div>
+              </div>
+              <ol
+                class="goal-list"
+                id="goal-tree"
+                aria-live="polite"
+                aria-label="Run steps"
+              ></ol>
+              <p id="mission-empty" class="caption">
+                No active run. Start a mission below, or inspect the last run.
+              </p>
+            </div>
+          </aside>
+
+          <section class="center-col">
+            <section class="panel viewport-panel">
+              <div class="viewport-head">
+                <div class="viewport-head-left">
+                  <h2 id="viewport-heading">Live Screen</h2>
+                  <span class="caption" id="viewport-meta"
+                    >/v1/desk/screen.jpg</span
+                  >
+                </div>
+                <div class="hud-toggles" role="group" aria-label="HUD overlays">
+                  <button
+                    type="button"
+                    class="ghost-btn"
+                    id="toggle-grid"
+                    aria-pressed="true"
+                  >
+                    GRID
+                  </button>
+                  <button
+                    type="button"
+                    class="ghost-btn"
+                    id="toggle-boxes"
+                    aria-pressed="true"
+                  >
+                    BOXES
+                  </button>
+                  <button
+                    type="button"
+                    class="ghost-btn"
+                    id="toggle-ripples"
+                    aria-pressed="true"
+                  >
+                    RIPPLES
+                  </button>
+                </div>
+              </div>
+
+              <div class="stage" id="stage">
+                <canvas
+                  id="screen-canvas"
+                  width="960"
+                  height="600"
+                  aria-label="Live screen frame with action overlays. No frame has been received yet."
+                ></canvas>
+                <div class="stage-banner" id="stage-banner" hidden></div>
+                <div
+                  id="screen-error"
+                  class="screen-error"
+                  role="status"
+                  hidden
+                ></div>
+
+                <div
+                  class="confirm-card"
+                  id="confirm-card"
+                  role="alertdialog"
+                  aria-modal="false"
+                  aria-labelledby="confirm-title"
+                  aria-describedby="confirm-meta"
+                  hidden
+                >
+                  <div class="confirm-head">
+                    <span class="confirm-tag">CRITICAL COMMAND // CONFIRM</span>
+                    <span class="confirm-ttl" id="confirm-ttl">-</span>
+                  </div>
+                  <h3 class="confirm-title" id="confirm-title">
+                    Approval needed
+                  </h3>
+                  <div class="confirm-cmd" id="confirm-command"></div>
+                  <div class="confirm-meta" id="confirm-meta"></div>
+                  <progress
+                    id="confirm-bar"
+                    max="100"
+                    value="100"
+                    aria-hidden="true"
+                  ></progress>
+                  <div class="confirm-actions">
+                    <button type="button" class="btn allow" id="confirm-allow">
+                      ALLOW ONCE
+                    </button>
+                    <button type="button" class="btn deny" id="confirm-deny">
+                      DENY (ESC)
+                    </button>
+                  </div>
+                  <p id="confirm-error" class="error-text" role="alert"></p>
+                </div>
+              </div>
+
+              <div class="telemetry" id="telemetry" aria-label="Run telemetry">
+                <div class="tele-cell">
+                  <div class="tele-label">Model</div>
+                  <div class="tele-value accent" id="tele-model">-</div>
+                </div>
+                <div class="tele-cell">
+                  <div class="tele-label">Avg latency</div>
+                  <div class="tele-value" id="tele-avg">-</div>
+                </div>
+                <div class="tele-cell">
+                  <div class="tele-label">P50 latency</div>
+                  <div class="tele-value" id="tele-p50">-</div>
+                </div>
+                <div class="tele-cell">
+                  <div class="tele-label">Verify pass</div>
+                  <div class="tele-value ok" id="tele-verify">-</div>
+                </div>
+                <div class="tele-cell">
+                  <div class="tele-label">Safety</div>
+                  <div class="tele-value" id="tele-safety">STRICT</div>
+                </div>
+                <div class="tele-cell">
+                  <div class="tele-label">Steps</div>
+                  <div class="tele-value" id="tele-steps">0</div>
+                </div>
+                <div class="tele-cell">
+                  <div class="tele-label">Events</div>
+                  <div class="tele-value" id="tele-events">0</div>
+                </div>
+                <div class="tele-cell">
+                  <div class="tele-label">Queue</div>
+                  <div class="tele-value" id="tele-queue">0</div>
+                </div>
+              </div>
+
+              <div class="game-strip" aria-label="Game controls">
+                <span class="caption" id="game-status"
+                  >Game endpoints unavailable</span
+                >
+                <span class="caption" id="game-skills"></span>
+                <button
+                  type="button"
+                  class="ctrl-btn"
+                  id="game-skill-stop"
+                  disabled
+                  title="Game endpoints unavailable until /v1/game/skills answers"
+                >
+                  STOP SKILL
+                </button>
+                <button
+                  type="button"
+                  class="ctrl-btn danger"
+                  id="game-release"
+                  disabled
+                  title="Game endpoints unavailable until /v1/game/skills answers"
+                >
+                  RELEASE KEYS
+                </button>
+              </div>
+
+              <div class="control-deck">
+                <form id="mission-form" class="mission-form">
+                  <label for="goal-input">Mission goal</label>
+                  <textarea
+                    id="goal-input"
+                    name="goal"
+                    rows="2"
+                    maxlength="4000"
+                    placeholder="Describe the desktop task for the controller"
+                  ></textarea>
+                  <div class="control-row">
+                    <button
+                      type="submit"
+                      class="ctrl-btn primary"
+                      id="start-mission"
+                    >
+                      START MISSION
+                    </button>
+                    <button
+                      type="button"
+                      class="ctrl-btn"
+                      id="btn-pause"
+                      disabled
+                    >
+                      PAUSE
+                    </button>
+                    <button
+                      type="button"
+                      class="ctrl-btn danger"
+                      id="btn-stop"
+                      disabled
+                    >
+                      STOP
+                    </button>
+                  </div>
+                </form>
+                <form id="steer-form" class="steer-form">
+                  <input
+                    type="text"
+                    id="steer-input"
+                    maxlength="400"
+                    placeholder="Steer mid-task: newest instruction wins"
+                    aria-label="Steer instruction"
+                    disabled
+                  />
+                  <button
+                    type="submit"
+                    class="ctrl-btn"
+                    id="btn-steer"
+                    disabled
+                  >
+                    STEER
+                  </button>
+                </form>
+                <p id="control-error" class="error-text" role="alert"></p>
+              </div>
+            </section>
+          </section>
+
+          <aside class="panel feed-panel" aria-labelledby="feed-heading">
+            <div class="panel-head">
+              <h2 id="feed-heading">Action &amp; Thought Feed</h2>
+              <span class="caption" id="feed-count">0 events</span>
+            </div>
+            <div
+              class="feed-list"
+              id="feed-list"
+              role="log"
+              aria-live="polite"
+              aria-relevant="additions"
+            >
+              <div class="caption" id="feed-empty">
+                Waiting for first planner event...
+              </div>
+            </div>
+          </aside>
+        </main>
+      </div>
+    </div>
+    <script src="/cockpit.js" defer></script>
+  </body>
+</html>

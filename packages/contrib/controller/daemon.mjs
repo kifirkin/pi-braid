@@ -37,6 +37,8 @@ import {
   resolveConfirmStateDir,
   resolveConfigPath,
 } from "./config.mjs";
+import { createDeskEventHub } from "./desk-events.mjs";
+import { createDeskScreenProvider } from "./desk-screen.mjs";
 import { createEventBus } from "./events.mjs";
 import { GOAL_MODES, MAX_GOAL_QUEUE, createRunSupervisor } from "./runner.mjs";
 import { buildControllerStatus, writeControllerStatusFile } from "./status.mjs";
@@ -54,6 +56,17 @@ export const VOICE_STATE_EVENT_MS = 2000;
 export const VOICE_SHUTDOWN_TIMEOUT_MS = 5000;
 export const CONFIRM_DECISIONS = ["allow", "deny"];
 export { GOAL_MODES, MAX_GOAL_QUEUE };
+
+function daemonPackageVersion() {
+  try {
+    const parsed = JSON.parse(
+      readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    );
+    return typeof parsed.version === "string" ? parsed.version : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
 
 const VOICE_CHILD_SCRIPTS = [
   "fish-realtime-voice.mjs",
@@ -275,11 +288,19 @@ function defaultSessionRunner({
   runsDir,
   log,
   sessionDeps,
+  onLoopEvent = null,
 }) {
   return {
     async start(goalText, ctx = {}) {
       if (config.live?.enabled !== true) {
         throw refusalError("live_disabled");
+      }
+      const deps = { ...(sessionDeps ?? {}) };
+      if (
+        typeof deps.onEvent !== "function" &&
+        typeof onLoopEvent === "function"
+      ) {
+        deps.onEvent = onLoopEvent;
       }
       return createLiveSession({
         goal: goalText,
@@ -289,7 +310,7 @@ function defaultSessionRunner({
         stateDir,
         runId: ctx.runId,
         log,
-        ...(sessionDeps ?? {}),
+        ...deps,
       });
     },
   };
@@ -360,6 +381,7 @@ export function createControllerDaemon({
   voiceShutdownTimeoutMs = VOICE_SHUTDOWN_TIMEOUT_MS,
   capsuleBridgeFactory = null,
   openDeskImpl = null,
+  deskScreenProvider = null,
 } = {}) {
   const clock = resolveClock(now);
   const effectiveConfig = config ?? loadConfig({ env, configPath }).config;
@@ -389,6 +411,7 @@ export function createControllerDaemon({
   const initialLastRun = isObject(persistedInitial?.lastRun)
     ? persistedInitial.lastRun
     : null;
+  const deskHub = createDeskEventHub({ now: clock });
   const runner =
     sessionRunner ??
     defaultSessionRunner({
@@ -398,6 +421,7 @@ export function createControllerDaemon({
       runsDir: effectiveRunsDir,
       log,
       sessionDeps,
+      onLoopEvent: (event) => deskHub.ingestLoopEvent(event),
     });
   if (!runner || typeof runner.start !== "function") {
     throw new Error("daemon: sessionRunner must provide start(goalText)");
@@ -409,6 +433,7 @@ export function createControllerDaemon({
   let stopping = false;
   let server = null;
   let events = null;
+  let deskBusSub = null;
   let apiHandle = null;
   let tokenInfo = null;
   let confirmTimer = null;
@@ -894,8 +919,45 @@ export function createControllerDaemon({
     };
   }
 
-  function submitGoal(body) {
-    return supervisor.submitGoal(body, sessionContext());
+  async function submitGoal(body) {
+    const result = await supervisor.submitGoal(body, sessionContext());
+    if (
+      result &&
+      typeof result.status === "number" &&
+      result.status >= 200 &&
+      result.status < 300 &&
+      isObject(body) &&
+      body.mode === "steer" &&
+      typeof body.text === "string" &&
+      body.text.trim()
+    ) {
+      deskHub.emit(
+        "steer.sent",
+        { text: body.text.trim().slice(0, 300) },
+        {
+          runId: result.body?.runId ?? supervisor.activeRun()?.runId ?? null,
+        },
+      );
+    }
+    return result;
+  }
+
+  function deskState() {
+    return deskHub.snapshot({
+      daemonVersion: daemonPackageVersion(),
+      status: statusSnapshot(),
+      activeRun: supervisor.activeRunSnapshot(),
+      lastRun: currentLastRun(),
+      queue: supervisor.queueSnapshot(),
+      pendingConfirm: checkConfirmMailbox(),
+      safetyMode: effectiveConfig.safety?.mode === "yolo" ? "yolo" : "strict",
+      capabilities: {
+        gameFrames: false,
+        mjpegUrl: "/v1/game/frames.mjpeg",
+        screenUrl: "/v1/desk/screen.jpg",
+        gameSkillsUrl: "/v1/game/skills",
+      },
+    });
   }
 
   async function answerConfirmRequest(body = {}) {
@@ -960,10 +1022,24 @@ export function createControllerDaemon({
     };
   }
 
+  const screenProvider =
+    deskScreenProvider ??
+    createDeskScreenProvider({
+      getPort: () => portValue,
+      getToken: () => tokenInfo?.token ?? null,
+      fetchImpl: globalThis.fetch,
+      now: clock,
+    });
+
   const surface = {
     get events() {
       return events;
     },
+    get deskEvents() {
+      return deskHub;
+    },
+    deskState,
+    deskScreenJpeg: () => screenProvider.screenJpeg(),
     snapshot,
     statusSnapshot,
     submitGoal,
@@ -1248,6 +1324,18 @@ export function createControllerDaemon({
         clientQueue: effectiveConfig.events?.clientQueue,
         now: clock,
       });
+      deskBusSub = events.subscribe({ queue: 256 });
+      (async () => {
+        try {
+          while (deskBusSub && !deskBusSub.closed) {
+            const envelope = await deskBusSub.next();
+            if (!envelope) break;
+            deskHub.ingestEnvelope(envelope);
+          }
+        } catch {
+          // Desk feed fan-out is best-effort; controller events still flow.
+        }
+      })();
       recoverOnStartup();
       apiHandle = createApiHandler({
         daemon: surface,
@@ -1329,6 +1417,9 @@ export function createControllerDaemon({
         }
       }
       try {
+        deskBusSub?.close();
+        deskBusSub = null;
+        deskHub.close();
         events?.close();
       } catch {
         // Best-effort bus shutdown on a failed start.
@@ -1372,6 +1463,14 @@ export function createControllerDaemon({
       }
       await new Promise((resolveTick) => setImmediate(resolveTick));
     }
+    if (deskBusSub) {
+      try {
+        deskBusSub.close();
+      } catch {
+        // Already closed.
+      }
+      deskBusSub = null;
+    }
     if (apiHandle) {
       try {
         apiHandle.closeSseClients();
@@ -1379,6 +1478,7 @@ export function createControllerDaemon({
         // Closing a client that went away needs no retry.
       }
     }
+    deskHub.close();
     const active = supervisor.activeRun();
     if (active) {
       if (typeof active.handle?.abort === "function") {
@@ -1450,6 +1550,9 @@ export function createControllerDaemon({
     get events() {
       return events;
     },
+    get deskEvents() {
+      return deskHub;
+    },
     get tokenPath() {
       return tokenInfo?.path ?? null;
     },
@@ -1460,6 +1563,7 @@ export function createControllerDaemon({
     stop,
     snapshot,
     statusSnapshot,
+    deskState,
     submitGoal: (body) => submitGoal(body),
     answerConfirm: (body) => answerConfirmRequest(body),
     chat: (body) => chatRequest(body),

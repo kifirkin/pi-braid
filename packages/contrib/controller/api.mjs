@@ -25,6 +25,7 @@ export const DEFAULT_DESK_DIR = join(
   "desk",
 );
 export const SSE_HEARTBEAT_MS = 15000;
+export const DESK_SSE_HEARTBEAT_MS = 15000;
 export const LOOPBACK_NAMES = new Set(["127.0.0.1", "localhost", "::1"]);
 
 const STATIC_MAP = new Map([
@@ -39,6 +40,14 @@ const STATIC_MAP = new Map([
   ["/desk/style.css", "style.css"],
   ["/reducer.mjs", "reducer.mjs"],
   ["/desk/reducer.mjs", "reducer.mjs"],
+  ["/cockpit", "cockpit.html"],
+  ["/cockpit/", "cockpit.html"],
+  ["/cockpit.html", "cockpit.html"],
+  ["/desk/cockpit.html", "cockpit.html"],
+  ["/cockpit.css", "cockpit.css"],
+  ["/desk/cockpit.css", "cockpit.css"],
+  ["/cockpit.js", "cockpit.js"],
+  ["/desk/cockpit.js", "cockpit.js"],
 ]);
 
 const CONTENT_TYPES = new Map([
@@ -366,6 +375,7 @@ export function createApiHandler({
   token,
   getPort = () => 0,
   heartbeatMs = SSE_HEARTBEAT_MS,
+  deskHeartbeatMs = DESK_SSE_HEARTBEAT_MS,
   clientQueue = 256,
   deskDir = DEFAULT_DESK_DIR,
   bodyLimitBytes = MAX_BODY_BYTES,
@@ -381,10 +391,15 @@ export function createApiHandler({
       ? heartbeatMs
       : SSE_HEARTBEAT_MS;
   const sseClients = new Set();
+  const deskSseClients = new Set();
   const chatHandler = conversation ?? null;
+  const limitDeskHeartbeat =
+    Number.isFinite(deskHeartbeatMs) && deskHeartbeatMs > 0
+      ? deskHeartbeatMs
+      : DESK_SSE_HEARTBEAT_MS;
 
   function closeSseClients() {
-    for (const client of [...sseClients]) {
+    for (const client of [...sseClients, ...deskSseClients]) {
       try {
         client.close();
       } catch {
@@ -392,6 +407,7 @@ export function createApiHandler({
       }
     }
     sseClients.clear();
+    deskSseClients.clear();
   }
 
   function serveEvents(req, res, url) {
@@ -492,6 +508,111 @@ export function createApiHandler({
     })();
   }
 
+  function parseAfter(req, url) {
+    const fromQuery = url.searchParams.get("after");
+    const fromHeader =
+      req.headers["last-event-id"] !== undefined
+        ? String(req.headers["last-event-id"])
+        : null;
+    const raw =
+      fromQuery !== null && fromQuery !== ""
+        ? fromQuery
+        : fromHeader !== null
+          ? fromHeader
+          : null;
+    if (raw === null) return { after: 0 };
+    const value = raw.trim();
+    if (!/^\d+$/.test(value)) return { error: "invalid_after" };
+    const parsed = Number(value);
+    if (!Number.isSafeInteger(parsed)) return { error: "invalid_after" };
+    return { after: parsed };
+  }
+
+  function serveDeskEvents(req, res, url) {
+    const candidate =
+      typeof daemon.deskEvents === "function"
+        ? daemon.deskEvents()
+        : daemon.deskEvents;
+    const hub =
+      candidate && typeof candidate.subscribe === "function" ? candidate : null;
+    if (!hub) {
+      sendJson(res, 503, { ok: false, reason: "desk_events_unavailable" });
+      return;
+    }
+    const parsed = parseAfter(req, url);
+    if (parsed.error) {
+      sendJson(res, 400, { ok: false, reason: parsed.error });
+      return;
+    }
+    const subscriber = hub.subscribe({ after: parsed.after, queue: 512 });
+    if (!subscriber) {
+      sendJson(res, 429, { ok: false, reason: "too_many_clients" });
+      return;
+    }
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.write(": connected\n\n");
+    let closed = false;
+    let heartbeat = null;
+    function cleanup() {
+      if (closed) return;
+      closed = true;
+      if (heartbeat) clearInterval(heartbeat);
+      subscriber.close();
+      deskSseClients.delete(client);
+      req.removeListener("close", cleanup);
+      res.removeListener("close", cleanup);
+      res.removeListener("error", cleanup);
+    }
+    const client = {
+      close() {
+        cleanup();
+        if (!res.writableEnded && !res.destroyed) {
+          try {
+            res.end();
+          } catch {
+            // Socket already gone.
+          }
+        }
+      },
+    };
+    deskSseClients.add(client);
+    req.on("close", cleanup);
+    res.on("close", cleanup);
+    res.on("error", cleanup);
+    heartbeat = setInterval(() => {
+      if (closed || res.writableEnded) return;
+      res.write(`: hb ${now()}\n\n`);
+    }, limitDeskHeartbeat);
+    heartbeat.unref?.();
+    (async () => {
+      try {
+        while (!closed) {
+          const event = await subscriber.next();
+          if (!event) break;
+          if (res.writableEnded || res.destroyed) break;
+          res.write(`id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`);
+        }
+      } catch {
+        // Connection dropped; cleanup ends the subscription.
+      } finally {
+        if (!res.writableEnded && !res.destroyed) {
+          try {
+            res.end();
+          } catch {
+            // Socket already gone.
+          }
+        }
+        cleanup();
+      }
+    })();
+  }
+
   async function handle(req, res) {
     try {
       const actualPort = Number(getPort()) || 0;
@@ -569,6 +690,41 @@ export function createApiHandler({
         }
         if (pathname === "/v1/events" && req.method === "GET") {
           serveEvents(req, res, url);
+          return;
+        }
+        if (pathname === "/v1/desk/state" && req.method === "GET") {
+          if (typeof daemon.deskState !== "function") {
+            sendJson(res, 503, { ok: false, reason: "desk_state_unavailable" });
+            return;
+          }
+          sendJson(res, 200, daemon.deskState());
+          return;
+        }
+        if (pathname === "/v1/desk/events" && req.method === "GET") {
+          serveDeskEvents(req, res, url);
+          return;
+        }
+        if (pathname === "/v1/desk/screen.jpg" && req.method === "GET") {
+          if (typeof daemon.deskScreenJpeg !== "function") {
+            sendJson(res, 503, { ok: false, reason: "screen_unavailable" });
+            return;
+          }
+          const result = await daemon.deskScreenJpeg();
+          const status = Number.isInteger(result?.status) ? result.status : 503;
+          const body = Buffer.isBuffer(result?.body)
+            ? result.body
+            : Buffer.from(String(result?.body ?? ""));
+          res.writeHead(status, {
+            "Content-Type":
+              result?.contentType ??
+              (status === 200
+                ? "image/jpeg"
+                : "application/json; charset=utf-8"),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Length": body.length,
+          });
+          res.end(body);
           return;
         }
         if (pathname === "/v1/chat" && req.method === "GET") {
@@ -694,6 +850,9 @@ export function createApiHandler({
           pathname === "/v1/snapshot" ||
           pathname === "/v1/status" ||
           pathname === "/v1/events" ||
+          pathname === "/v1/desk/state" ||
+          pathname === "/v1/desk/events" ||
+          pathname === "/v1/desk/screen.jpg" ||
           pathname === "/v1/goals" ||
           pathname === "/v1/confirm" ||
           pathname === "/v1/chat" ||
