@@ -7,7 +7,10 @@ tool-loop detector's per-session state (written by the enforcement extension on
 every tool call and turn end) and records `FailureSignature`s;
 `weakness-miner.ts` clusters them by type and tool name, and
 `summarizeClusters()` feeds the heartbeat evolver's whisper, which is the only
-consumer. The loop is passive: it reads existing state, adds no instrumentation,
+consumer. `owner-feedback-miner.ts` holds the pure redaction, clustering,
+signature, dedupe and incremental-watermark logic for the owner session
+feedback miner; the runtime extension, the CLI script and the seat self-review
+digest consume it without any prompt injection. The loop is passive: it reads existing state, adds no instrumentation,
 and makes no LLM calls.
 
 The proposal half was deleted. It was a proposer and an LLM-as-judge validator

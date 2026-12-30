@@ -1,344 +1,41 @@
 /**
- * Pure precision guards and clustering for the session feedback miner.
+ * Compatibility loader for the pure session feedback miner.
  *
- * The miner reads session JSONL entries and turns repeated owner corrections
- * into proposed changes. It never writes runtime configuration or prompt text.
+ * The implementation lives in src/lib/harness/owner-feedback-miner.ts. At
+ * runtime the built dist module is preferred; a source checkout before a build
+ * falls back to Node's native TypeScript type stripping.
  */
-
-const ACK_PHRASES = new Set([
-  "ok",
-  "okay",
-  "continue",
-  "retry",
-  "amazing",
-  "nice",
-  "let's continue",
-  "lets continue",
-  "да",
-  "продолжай",
-  "ретрай",
-  "ок",
-  "хорошо",
-]);
-
-const MARKER_SOURCES = [
-  "why you",
-  "not what",
-  "всё ещё",
-  "все еще",
-  "не так",
-  "don['’]?t",
-  "dont",
-  "why",
-  "stop",
-  "again",
-  "forgot",
-  "wrong",
-  "broken",
-  "still",
-  "actually",
-  "instead",
-  "hassle",
-  "manually",
-  "почему",
-  "не",
-  "опять",
-  "исправь",
-  "хватит",
-  "зачем",
-  "снова",
-].sort((a, b) => b.length - a.length);
-
-const CORRECTION_MARKER_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}_])(?:${MARKER_SOURCES.join("|")})(?![\\p{L}\\p{N}_])`,
-  "iu",
-);
-
-const STACK_TRACE_LINE_RE =
-  /^\s*(?:at\s+.+\(?.*:\d+:\d+\)?|Traceback\b|File ".*", line \d+|\w*Error:\s)/;
-
-const SECRET_RULES = [
-  /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi,
-  /\bAuthorization\s*:\s*\S+/gi,
-  /\bapi[_-]?key\s*[:=]\s*\S+/gi,
-  /\bsk-[A-Za-z0-9_-]{8,}\b/g,
-  /\b[0-9a-fA-F]{32,}\b/g,
-  /\b[A-Za-z0-9+/]{32,}={0,2}\b/g,
-];
-
-export function normalizeSpaces(text) {
-  return String(text ?? "")
-    .replace(/\s+/g, " ")
-    .trim();
+let mod;
+try {
+  mod = await import("../../dist/lib/harness/owner-feedback-miner.js");
+} catch {
+  mod = await import("../../src/lib/harness/owner-feedback-miner.ts");
 }
 
-export function redactSecrets(text) {
-  let out = String(text ?? "");
-  for (const rule of SECRET_RULES) {
-    out = out.replace(rule, "[REDACTED]");
-  }
-  return out;
-}
-
-export function truncateQuote(text, max = 140) {
-  const value = String(text ?? "");
-  if (value.length <= max) return value;
-  return `${value.slice(0, Math.max(0, max - 1))}…`;
-}
-
-/** Extract plain text from a user message entry; null for every other shape. */
-export function extractUserMessageText(entry) {
-  if (!entry || typeof entry !== "object") return null;
-  const message =
-    entry.type === "message" || entry.message
-      ? entry.message
-      : entry.role === "user"
-        ? entry
-        : null;
-  if (!message || typeof message !== "object") return null;
-  if (message.role !== "user") return null;
-  if (entry.type && entry.type !== "message" && entry.type !== "custom_message") return null;
-
-  const content = message.content;
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return null;
-  const parts = [];
-  for (const block of content) {
-    if (!block || typeof block !== "object") continue;
-    if (block.type === "tool_result" || block.type === "toolResult") return null;
-    if (block.type === "text" && typeof block.text === "string") parts.push(block.text);
-  }
-  return parts.length > 0 ? parts.join("\n") : null;
-}
-
-export function isWhisperEnvelope(text) {
-  return String(text ?? "").slice(0, 120).includes("[braid-whisper");
-}
-
-export function isWorkerBriefText(text) {
-  const value = String(text ?? "");
-  if (value.includes("BRAID_SESSION_ROLE=worker")) return true;
-  if (/^You are\s+`[^`]+`/m.test(value)) return true;
-  if (/\bRead the file\s+\S*prompts\//i.test(value)) return true;
-  if (/\bRead the brief at\b/i.test(value)) return true;
-  if (/^\s*(?:Tool result|\[tool_result\]|tool_result\s*:)/im.test(value)) return true;
-  return false;
-}
-
-/** Remove fenced code, log-like lines, paths, JSON and stack traces. */
-export function cleanCandidateText(text) {
-  let value = String(text ?? "");
-  value = value.replace(/```[\s\S]*?```/g, " ");
-  value = value.replace(/~~~[\s\S]*?~~~/g, " ");
-  const kept = [];
-  for (const rawLine of value.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    if (line.startsWith("/") || line.startsWith("{") || line.startsWith(">")) continue;
-    if (STACK_TRACE_LINE_RE.test(line)) continue;
-    if (/^\s*(?:Tool result|\[tool_result\]|tool_result\s*:)/i.test(line)) continue;
-    kept.push(line);
-  }
-  return normalizeSpaces(kept.join(" "));
-}
-
-export function hasCorrectionMarker(text) {
-  return CORRECTION_MARKER_RE.test(String(text ?? ""));
-}
-
-export function countTokens(text) {
-  const trimmed = String(text ?? "").trim();
-  return trimmed ? trimmed.split(/\s+/).length : 0;
-}
-
-export function isPureAcknowledgement(text) {
-  const normalized = normalizeSpaces(
-    String(text ?? "")
-      .toLowerCase()
-      .replace(/[.!?,;:]+/g, " "),
-  );
-  return ACK_PHRASES.has(normalized);
-}
-
-export function normalizeForCluster(text) {
-  return String(text ?? "")
-    .toLowerCase()
-    .replace(/\d+/g, "#")
-    .replace(/[^\p{L}\p{N}_#]+/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-export function clusterTokens(text) {
-  const normalized = normalizeForCluster(text);
-  return normalized ? normalized.split(" ") : [];
-}
-
-function jaccard(a, b) {
-  if (a.length === 0 && b.length === 0) return 1;
-  const setA = new Set(a);
-  const setB = new Set(b);
-  let intersection = 0;
-  for (const token of setA) if (setB.has(token)) intersection += 1;
-  const union = setA.size + setB.size - intersection;
-  return union === 0 ? 1 : intersection / union;
-}
-
-export function isOwnerCorrectionCandidate(text) {
-  if (typeof text !== "string" || text.trim().length === 0) return null;
-  if (isWhisperEnvelope(text)) return null;
-  if (isWorkerBriefText(text)) return null;
-  const cleaned = cleanCandidateText(text);
-  if (!cleaned) return null;
-  if (isPureAcknowledgement(cleaned) && !hasCorrectionMarker(cleaned)) return null;
-  if (!hasCorrectionMarker(cleaned)) return null;
-  if (countTokens(cleaned) <= 4) return null;
-  const redacted = normalizeSpaces(redactSecrets(cleaned));
-  if (!redacted) return null;
-  return {
-    text: redacted,
-    quote: truncateQuote(redacted, 140),
-    normalized: normalizeForCluster(redacted),
-    tokens: clusterTokens(redacted),
-  };
-}
-
-export function extractCandidates(entries, sessionFile) {
-  const candidates = [];
-  if (!Array.isArray(entries)) return candidates;
-  for (let i = 0; i < entries.length; i += 1) {
-    const entry = entries[i];
-    const raw = extractUserMessageText(entry);
-    if (raw === null) continue;
-    const candidate = isOwnerCorrectionCandidate(raw);
-    if (!candidate) continue;
-    const timestamp =
-      entry && typeof entry === "object"
-        ? (entry.timestamp ?? entry.message?.timestamp ?? "")
-        : "";
-    candidates.push({
-      sessionFile,
-      line: i + 1,
-      timestamp: String(timestamp ?? ""),
-      ...candidate,
-    });
-  }
-  return candidates;
-}
-
-function layerFromText(text) {
-  const lower = text.toLowerCase();
-  if (/\b(?:desktop|controller|mouse|keyboard|click|dosbox|window|screen|ui)\b|контроллер|мышь|клавиатур/.test(lower)) {
-    return "controller";
-  }
-  if (/\b(?:delegate|delegation|subagent|orchestrate|manually|hassle|memory|recall|semantic|store)\b|делегир|память/.test(lower)) {
-    return "identity";
-  }
-  if (/\b(?:watchdog|degrad|whisper|signal|notice|error burst|exitcode|false alarm|noise|spam)\b|сигнал|деград/.test(lower)) {
-    return "enforcement";
-  }
-  if (/\b(?:skill|template|workflow|procedure)\b|навык/.test(lower)) {
-    return "skill";
-  }
-  return "gate";
-}
-
-function themeFromText(text, layer) {
-  const lower = text.toLowerCase();
-  if (/\b(?:delegate|delegation|subagent|orchestrate|manually|hassle)\b|делегир/.test(lower)) {
-    return "delegation";
-  }
-  if (/\b(?:watchdog|degrad|exitcode|false alarm)\b|деград/.test(lower)) {
-    return "signal-noise";
-  }
-  if (/\b(?:desktop|controller|mouse|keyboard|dosbox|window|screen|ui)\b|контроллер/.test(lower)) {
-    return "controller-reliability";
-  }
-  if (/\b(?:memory|recall|semantic|store)\b|память/.test(lower)) {
-    return "memory-hygiene";
-  }
-  if (/\b(?:compaction|context)\b/.test(lower)) return "context-hygiene";
-  return layer === "controller" ? "controller-reliability" : "general-correction";
-}
-
-function suggestedChange(layer, theme) {
-  if (layer === "identity") {
-    return "Tighten the identity rule for this behavior and pin it with a prompt-budget test.";
-  }
-  if (layer === "enforcement") {
-    return "Adjust the enforcement signal or latch behind the false or noisy correction and add a regression fixture.";
-  }
-  if (layer === "controller") {
-    return "Fix the controller surface named in the correction and cover it with a headless test.";
-  }
-  if (layer === "skill") {
-    return "Update the skill guidance for the corrected workflow.";
-  }
-  return `Add or correct a gate/test for the ${theme} correction and run the full check chain.`;
-}
-
-function confidenceFor(sessions, maxTokens) {
-  const sessionBoost = Math.min(0.15, 0.05 * Math.max(0, sessions - 2));
-  const detailBoost = maxTokens > 8 ? 0.05 : 0;
-  return Math.min(0.95, Math.max(0.7, 0.7 + sessionBoost + detailBoost));
-}
-
-export function mineOwnerFeedback(sessions) {
-  const allCandidates = [];
-  for (const session of sessions) {
-    allCandidates.push(...extractCandidates(session.entries, session.sessionFile));
-  }
-
-  const unique = [];
-  for (const candidate of allCandidates) {
-    const duplicate = unique.some(
-      (seen) =>
-        seen.sessionFile === candidate.sessionFile &&
-        (seen.normalized === candidate.normalized || jaccard(seen.tokens, candidate.tokens) >= 0.85),
-    );
-    if (!duplicate) unique.push(candidate);
-  }
-
-  const clusters = [];
-  for (const candidate of unique) {
-    const cluster = clusters.find(
-      (entry) =>
-        entry.normalized === candidate.normalized ||
-        jaccard(entry.tokens, candidate.tokens) >= 0.85,
-    );
-    if (cluster) {
-      cluster.members.push(candidate);
-    } else {
-      clusters.push({ ...candidate, members: [candidate] });
-    }
-  }
-
-  const proposals = [];
-  let observations = 0;
-  for (const cluster of clusters) {
-    const sessionsSeen = [...new Set(cluster.members.map((member) => member.sessionFile))];
-    if (sessionsSeen.length < 2) {
-      observations += 1;
-      continue;
-    }
-    const evidence = cluster.members.map((member) => ({
-      sessionFile: member.sessionFile,
-      line: member.line,
-      timestamp: member.timestamp,
-      quote: member.quote,
-    }));
-    const layer = layerFromText(cluster.text);
-    const theme = themeFromText(cluster.text, layer);
-    proposals.push({
-      theme,
-      evidence,
-      suggested_layer: layer,
-      suggested_change: suggestedChange(layer, theme),
-      confidence: confidenceFor(sessionsSeen.length, cluster.tokens.length),
-      status: "proposed",
-    });
-  }
-
-  proposals.sort((a, b) => b.confidence - a.confidence);
-  return { proposals, observations, candidates: unique.length };
-}
+export const {
+  FEEDBACK_CANDIDATE_KIND,
+  FEEDBACK_CANDIDATE_SCHEMA,
+  MAX_CANDIDATES_PER_SESSION,
+  normalizeSpaces,
+  redactSecrets,
+  truncateQuote,
+  extractUserMessageText,
+  isWhisperEnvelope,
+  isWorkerBriefText,
+  cleanCandidateText,
+  hasCorrectionMarker,
+  countTokens,
+  isPureAcknowledgement,
+  normalizeForCluster,
+  clusterTokens,
+  clusterSignature,
+  isOwnerCorrectionCandidate,
+  extractCandidates,
+  mineOwnerFeedbackFromCandidates,
+  mineOwnerFeedback,
+  toCandidateRecord,
+  dedupeCandidateRecords,
+  isMinerDue,
+  planIncrementalRead,
+  mergeSessionCandidates,
+} = mod;

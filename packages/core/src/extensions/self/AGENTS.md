@@ -15,11 +15,12 @@ because they're specialized tools the user enables when they want them.
 | `auto-recovery/`      | (whisper-only)                           | On turn_start: names any route with no usable key left (once per episode), and suggests recovery when the system looks degraded. |
 | `latent-activator/`   | `behavior`                               | Activates atomic behavior modes (planner, executor, reviewer, etc).                                                              |
 | `path-miss/`          | (whisper-only)                           | On a tool result that missed a path, names the listing that finds it.                                                            |
+| `feedback-miner/`     | (no tool, background)                    | Passive default-on trigger: runs the bounded session feedback miner into the self-review candidate store, proposal-only, no prompt text. |
 
 ## Local Contracts
 
 - Most are **opt-in** (`disabledByDefault: true` in the manifest).
-- `auto-recovery`, `latent-activator` and `path-miss` are always-on.
+- `auto-recovery`, `latent-activator`, `path-miss` and `feedback-miner` are default-on.
 - These extensions manipulate the agent's own state, not external state.
 
 ## Distinction from related categories

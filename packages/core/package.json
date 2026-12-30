@@ -20,6 +20,8 @@
     "skills/",
     "scripts/fleet/**",
     "scripts/workers.mjs",
+    "scripts/mine-owner-feedback.mjs",
+    "scripts/lib/owner-feedback-miner.mjs",
     "README.md",
     "LICENSE",
     "AGENTS.md",
