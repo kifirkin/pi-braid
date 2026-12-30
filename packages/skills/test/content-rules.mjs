@@ -74,6 +74,43 @@ const NAMES = new Map([
   ],
 ]);
 
+/**
+ * Design skills carry exact recipes, not a recopied textbook. Each one has a
+ * body line budget, must keep at least one fenced code/template block, and must
+ * keep a runnable design_audit command reference. Budgets are body lines after
+ * frontmatter, tight enough to stop regrowth and loose enough for the recipes.
+ */
+export const DESIGN_SKILL_RULES = new Map([
+  ["visual-creator", { maxBodyLines: 260, command: "design_audit" }],
+  ["design-system", { maxBodyLines: 200, command: "design_audit" }],
+  ["visual-validator", { maxBodyLines: 215, command: "design_audit" }],
+]);
+
+/** Problems for one design skill body, or [] when it obeys its budget. Pure. */
+export function designSkillProblems(name, text, where) {
+  const rule = DESIGN_SKILL_RULES.get(name);
+  if (!rule) return [];
+  const front = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(text);
+  const body = front ? text.slice(front[0].length) : text;
+  const trimmed = body.replace(/\r?\n$/, "");
+  const lines = trimmed === "" ? 0 : trimmed.split(/\r?\n/).length;
+  const problems = [];
+  if (lines > rule.maxBodyLines)
+    problems.push(
+      `${where}: design skill body is ${lines} lines; budget is ${rule.maxBodyLines} (move textbook material to a pointer or delete it)`,
+    );
+  if (!/^\s*(?:```|~~~)/m.test(body))
+    problems.push(
+      `${where}: design skill body needs at least one fenced code or template block`,
+    );
+  const commandCall = new RegExp(`\\b${rule.command}\\s*\\(`);
+  if (!commandCall.test(body))
+    problems.push(
+      `${where}: design skill body needs a runnable ${rule.command}(...) command reference`,
+    );
+  return problems;
+}
+
 /** Projects the shipped text may name, with where a reader finds them. */
 const PROJECTS = new Map([
   [
@@ -192,6 +229,8 @@ export function scanPack() {
       }
     });
     problems.push(...armStateProblems(text, rel));
+    const skillName = rel.split("/")[1];
+    problems.push(...designSkillProblems(skillName, text, rel));
   }
   return { problems, scanned: files.length };
 }
