@@ -31,15 +31,15 @@ build flow; [docs/SETUP.md](docs/SETUP.md) covers every install path.
 
 ## What it adds
 
-| Capability        | What changes in the session                                                                                                                                                                                                                                        |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Memory            | Three stores hold different kinds of memory: episodes (what happened), semantic entries (what it learned), and heuristics (rules it applies). The scratchpad is working memory that survives compaction, and a resume file hands the open plan to a fresh session. |
-| Work discipline   | `think`, `hypothesize`, `verify` and `finalize` make reasoning and completion explicit; a task closes with evidence, not with a claim. Behavior patterns switch the working mode.                                                                                  |
-| Context lifecycle | Usage bands fire pruning, archiving and compaction; a reserve keeps headroom for the next turn; oversized tool results are offloaded to disk and stubbed. The numbers are owned by [docs/CONTEXT-POLICY.md](docs/CONTEXT-POLICY.md).                               |
-| Subagents         | `orchestrate` keeps a per-project worker registry with admission, lifecycle, one branch per worker, file locks, conflict detection, and merge verification.                                                                                                        |
-| Prompt assembly   | The system prompt is composed from named sections and published through pi's section seam, so a changed section re-sends alone. `prompt_inspect` prints the assembled prompt at any point.                                                                         |
+| Capability        | What changes in the session                                                                                                                                                                                                                                                 |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Memory            | Three stores hold different kinds of memory: episodes (what happened), semantic entries (what it learned), and heuristics (rules it applies). The scratchpad is working memory that survives compaction, and a resume file hands the open plan to a fresh session.          |
+| Work discipline   | `think`, `hypothesize`, `verify` and `finalize` make reasoning and completion explicit; a task closes with evidence, not with a claim. Behavior patterns switch the working mode.                                                                                           |
+| Context lifecycle | Usage bands fire pruning, archiving and compaction; a reserve keeps headroom for the next turn; oversized tool results are offloaded to disk and stubbed. The numbers are owned by [docs/CONTEXT-POLICY.md](docs/CONTEXT-POLICY.md).                                        |
+| Subagents         | `subagent` runs a self-contained task in an isolated cheap-model context and returns only the distilled result; `orchestrate` keeps a per-project worker registry with admission, lifecycle, one branch per worker, file locks, conflict detection, and merge verification. |
+| Prompt assembly   | The system prompt is composed from named sections and published through pi's section seam, so a changed section re-sends alone. `prompt_inspect` prints the assembled prompt at any point.                                                                                  |
 
-The suite is 38 extensions; `health-maintenance`, `error-tracking` and `codemode-rlm` are off by default, and the
+The suite is 39 extensions; `health-maintenance`, `error-tracking` and `codemode-rlm` are off by default, and the
 list is [src/extensions/manifest.ts](src/extensions/manifest.ts). `set_tool_profile` switches the
 active tool set to a curated profile.
 
@@ -50,6 +50,7 @@ active tool set to a curated profile.
 | `think`, `hypothesize`, `verify`, `verify_claim`, `finalize` | Structured reflection, root-cause hypotheses, work verification, claim checks, task closure |
 | `scratchpad`                                                 | Goal, plan, decisions and learnings that survive compaction                                 |
 | `memory`, `memory_store`, `session`                          | Three-store recall; cross-session context search                                            |
+| `subagent`                                                   | One-call isolated subagent execution, foreground or background, distilled result            |
 | `orchestrate`                                                | Parallel worker registry: admission, locks, close gates, merge verification                 |
 | `context_compress`, `context_inspect`, `context_navigate`    | Archive, compact and inspect the session's own context                                      |
 | `timer`, `workspace_snapshot`, `topic_drift`                 | Non-blocking timers, file time travel, drift detection against an anchored topic            |

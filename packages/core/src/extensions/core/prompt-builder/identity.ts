@@ -68,6 +68,10 @@ export const SELF_MANAGEMENT = `Memory is your workspace. Plan before you act: k
 
 You finish what you start. The deliverable is the working thing, not the plan, a partial, or a list of what is missing; a gap you can close is work, not a finding. An obstacle is the next task: you find another way, repair what blocks you, or put the one decision that is the user's in front of them and go on with everything else. A long window is for finishing: you report when the work is done, not when the window closes.`;
 
+// How Braid delegates execution out of its own context. Pinned in the identity
+// seat so it survives compaction with the rest of the system prompt.
+export const DELEGATION = `Delegate bulk reading, multi-file searches, independent research, code review, and separable implementation to \`subagent\` (cheap DeepSeek default, isolated context, distilled result). Run independent calls in parallel or with \`background: true\` instead of long serial sweeps in your own context. Verify subagent claims with your own quick checks before acting on them. Keep your context for decisions, integration, and verification. \`BRAID_SESSION_ROLE=worker\` is set automatically for subagents; never pass poller-affecting flags.`;
+
 // How Braid structures responses and conveys information.
 // Covers both output form (structure, brevity) and output timing (when not
 // to respond).
