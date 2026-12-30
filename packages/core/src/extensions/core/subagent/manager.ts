@@ -5,9 +5,15 @@
  */
 
 import { formatWakeMessage } from "./protocol.js";
+import type { HerdrExecutor } from "./herdr.js";
 import type { WorkerHandle, SubagentRunnerDeps } from "./runner.js";
 import { startWorkerProcess } from "./runner.js";
-import type { SubagentStatus, WorkerRunOptions, WorkerRunResult } from "./types.js";
+import type {
+  InteractiveTaskRecord,
+  SubagentStatus,
+  WorkerRunOptions,
+  WorkerRunResult,
+} from "./types.js";
 
 export interface ManagerDeps extends SubagentRunnerDeps {
   maxConcurrent?: number;
@@ -15,6 +21,7 @@ export interface ManagerDeps extends SubagentRunnerDeps {
   nextTaskId?: () => string;
   notifier?: (wakeText: string, result: WorkerRunResult) => void;
   spawnWorker?: (options: WorkerRunOptions, deps?: SubagentRunnerDeps) => WorkerHandle;
+  execHerdr?: HerdrExecutor;
 }
 
 export interface TaskRecord {
@@ -35,7 +42,14 @@ export interface AcquireResult {
 
 export interface SubagentManager {
   maxConcurrent: number;
+  execHerdr?: HerdrExecutor;
   getTask(taskId: string): TaskRecord | undefined;
+  listTasks(): TaskRecord[];
+  allocateTaskId(): string;
+  registerInteractive(record: InteractiveTaskRecord): void;
+  getInteractive(taskId: string): InteractiveTaskRecord | undefined;
+  listInteractive(): InteractiveTaskRecord[];
+  deleteInteractive(taskId: string): boolean;
   runForeground(
     options: WorkerRunOptions,
   ): Promise<{ kind: "busy"; active: number } | { kind: "done"; record: TaskRecord }>;
@@ -72,6 +86,7 @@ export function createSubagentManager(deps: ManagerDeps = {}): SubagentManager {
   let seq = 0;
   let closed = false;
   const tasks = new Map<string, TaskRecord>();
+  const interactiveTasks = new Map<string, InteractiveTaskRecord>();
   const waiters: Waiter[] = [];
 
   const nextId = (): string => {
@@ -263,12 +278,22 @@ export function createSubagentManager(deps: ManagerDeps = {}): SubagentManager {
     }
   };
 
-  return {
+  const manager: SubagentManager = {
     maxConcurrent,
+    ...(deps.execHerdr ? { execHerdr: deps.execHerdr } : {}),
     getTask: (taskId) => tasks.get(taskId),
+    listTasks: () => [...tasks.values()],
+    allocateTaskId: () => nextId(),
+    registerInteractive: (record) => {
+      interactiveTasks.set(record.taskId, record);
+    },
+    getInteractive: (taskId) => interactiveTasks.get(taskId),
+    listInteractive: () => [...interactiveTasks.values()],
+    deleteInteractive: (taskId) => interactiveTasks.delete(taskId),
     runForeground,
     startBackground,
     waitForTask,
     shutdown,
   };
+  return manager;
 }

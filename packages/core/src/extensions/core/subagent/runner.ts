@@ -89,6 +89,31 @@ export function buildPiArgs(input: BuildPiArgsInput): string[] {
   return args;
 }
 
+export interface BuildInteractivePiArgsInput {
+  model: string;
+  tools: string;
+  thinking: string;
+  fullExtensions: boolean;
+  providersExtension: string | null;
+}
+
+/**
+ * Build the argv for an interactive TUI pi in a Herdr pane: the same lean
+ * providers runner setup minus `--mode json` and the positional prompt, which
+ * arrives later through `herdr agent prompt`.
+ */
+export function buildInteractivePiArgs(input: BuildInteractivePiArgsInput): string[] {
+  const args = ["--no-session"];
+  if (!input.fullExtensions) {
+    if (input.providersExtension) {
+      args.push("--no-extensions", "-e", input.providersExtension);
+    }
+    args.push("--no-skills");
+  }
+  args.push("--model", input.model, "--thinking", input.thinking, "--tools", input.tools);
+  return args;
+}
+
 /** Resolve the lean providers extension without hardcoded home paths. */
 export function resolveProvidersExtension(
   env: NodeJS.ProcessEnv = process.env,

@@ -1,9 +1,11 @@
 /**
  * Subagent extension - registers the born-visible `subagent` tool for one-call
- * isolated task execution and owns the process-wide runtime that survives a
- * session reload. Reload keeps live children and task records, queues wakes
- * that finish during the reload gap, and delivers them once to the new pi
- * handle. Every other shutdown reason tears the runtime down.
+ * isolated task execution plus `subagent_control` for visible Herdr panes, and
+ * owns the process-wide runtime that survives a session reload. Reload keeps
+ * live children and task records, queues wakes that finish during the reload
+ * gap, and delivers them once to the new pi handle. Every other shutdown reason
+ * tears the headless runtime down; interactive panes are visible human
+ * terminals and are never closed automatically on shutdown.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -14,6 +16,7 @@ import { BRAID_INJECTED, BRAID_SOURCE } from "../../../lib/constants/injection-d
 import { createSubagentManager, parseMaxConcurrency } from "./manager.js";
 import type { SubagentManager } from "./manager.js";
 import { createSubagentTool } from "./tool.js";
+import { createSubagentControlTool } from "./control.js";
 import type { WorkerRunResult } from "./types.js";
 
 const log = createLogger("subagent");
@@ -137,7 +140,8 @@ export default function subagentExtension(pi: ExtensionAPI): void {
   runtime.piRef.current = pi;
 
   pi.registerTool(createSubagentTool({ manager: runtime.manager }));
-  log.info("[subagent] registered subagent tool");
+  pi.registerTool(createSubagentControlTool({ manager: runtime.manager }));
+  log.info("[subagent] registered subagent and subagent_control tools");
 
   pi.on(SESSION_START, () => {
     if (runtime.generation !== myGen) return;
@@ -157,6 +161,8 @@ export default function subagentExtension(pi: ExtensionAPI): void {
     }
     runtime.reloading = false;
     runtime.active = false;
+    // Only headless children are torn down here; interactive Herdr panes are
+    // visible terminals and are left running for the human to inspect.
     runtime.manager.shutdown();
     runtime.pendingWakes.length = 0;
     runtime.piRef.current = null;
@@ -166,4 +172,10 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 
 export { createSubagentManager, parseMaxConcurrency } from "./manager.js";
 export { createSubagentTool, subagentParameters } from "./tool.js";
-export { buildPiArgs, resolveProvidersExtension, resolvePiExecutable } from "./runner.js";
+export { createSubagentControlTool, subagentControlParameters } from "./control.js";
+export {
+  buildPiArgs,
+  buildInteractivePiArgs,
+  resolveProvidersExtension,
+  resolvePiExecutable,
+} from "./runner.js";

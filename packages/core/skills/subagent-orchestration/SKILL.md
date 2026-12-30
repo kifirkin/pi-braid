@@ -145,6 +145,22 @@ extension that reads the marker: it registers the outbound surfaces a seat owns,
 channel among them, so it can message the owner with the seat's own bot token and can try to
 take the getUpdates singleton the seat is polling.
 
+### Interactive mode (visible Herdr pane)
+
+Use `subagent` with `interactive: true` to start a real interactive pi TUI agent in a visible Herdr pane instead of the headless runner. Requires a Herdr session (`HERDR_ENV=1`). The tool splits the caller pane `right` (default) or `down`, or opens a new `tab`; pass `layout`, `focus: true`, and `name` when needed. The pane starts with `BRAID_SESSION_ROLE=worker` and the lean providers runner, then submits `task` without waiting (`wait: true` waits for settlement). It returns `task_id`, `pane_id`, and `agent_name`.
+
+Drive the pane with `subagent_control`:
+
+- `list`: interactive tasks merged with `herdr agent list` states.
+- `status`: current pane, name, state and title for `task_id`.
+- `prompt`: send a follow-up message (`text`); add `wait: true`, `until`, and `timeout_ms` to wait for settlement.
+- `wait`: wait for a lifecycle state (`until`, `timeout_ms`).
+- `read`: read terminal output (`source` default `recent-unwrapped`, `lines`, `format`).
+- `keys`: send terminal keys (`["esc"]`, `["ctrl+c"]`).
+- `focus`, `rename` (`text` is the new name), `close`.
+
+Use interactive mode when a human should watch the agent work, or when a task needs multi-turn steering, inspection, or terminal key input. Use background headless (`background: true`) for fire-and-forget work, and foreground headless for one distilled result. Interactive panes are visible terminals: `/reload` keeps their records, and session shutdown leaves them open. `close` refuses the caller pane.
+
 ### Which to use
 
 | Situation                               | Method                         |

@@ -36,6 +36,7 @@ const PROFILES: Record<string, string[]> = {
     // file ops
     "read",
     "subagent",
+    "subagent_control",
     "edit",
     "write",
     // search & shell
@@ -66,6 +67,7 @@ const PROFILES: Record<string, string[]> = {
     "tool_search",
     "read",
     "subagent",
+    "subagent_control",
     "fetch_content",
     "grep",
     "find",
@@ -91,6 +93,7 @@ const PROFILES: Record<string, string[]> = {
     "tool_search",
     "read",
     "subagent",
+    "subagent_control",
     "edit",
     "write",
     "bash",
@@ -122,6 +125,7 @@ const PROFILES: Record<string, string[]> = {
     "browser_screenshot",
     "read",
     "subagent",
+    "subagent_control",
     "bash",
     "run",
     "think",
@@ -143,6 +147,7 @@ const PROFILES: Record<string, string[]> = {
     "tool_search",
     "read",
     "subagent",
+    "subagent_control",
     "edit",
     "write",
     "bash",
@@ -194,6 +199,7 @@ const ROLE_FAMILY: Record<string, string[]> = {
     "orchestrate",
     // delegation: born-visible, re-asserted so no narrowed sibling set hides it
     "subagent",
+    "subagent_control",
     // reasoning and verification the seat runs on
     "think",
     "verify",

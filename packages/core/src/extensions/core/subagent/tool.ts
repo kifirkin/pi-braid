@@ -9,6 +9,15 @@ import type { ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-co
 import { Type } from "typebox";
 import type { Static } from "typebox";
 import type { SubagentManager, TaskRecord } from "./manager.js";
+import { isHerdrNotFoundError } from "./herdr.js";
+import type { HerdrExecutor } from "./herdr.js";
+import {
+  agentState,
+  getAgentInfo,
+  readAgentExcerpt,
+  resolveHerdrExecutor,
+  spawnInteractiveTask,
+} from "./interactive.js";
 import {
   DEFAULT_MODEL,
   DEFAULT_THINKING,
@@ -16,7 +25,12 @@ import {
   DEFAULT_TOOLS,
   MAX_TIMEOUT_MS,
 } from "./protocol.js";
-import type { SubagentParams, SubagentToolDetails, WorkerRunResult } from "./types.js";
+import type {
+  InteractiveLayout,
+  SubagentParams,
+  SubagentToolDetails,
+  WorkerRunResult,
+} from "./types.js";
 
 const modelParam = Type.Optional(
   Type.String({
@@ -82,11 +96,44 @@ export const subagentParameters = Type.Object({
         "Load the full Braid extension set in the subagent instead of the lean providers-only runner; default false.",
     }),
   ),
+  interactive: Type.Optional(
+    Type.Boolean({
+      description:
+        "Spawn a visible interactive pi TUI agent in a Herdr pane instead of the headless runner; requires a Herdr session; default false.",
+    }),
+  ),
+  layout: Type.Optional(
+    Type.Union([Type.Literal("right"), Type.Literal("down"), Type.Literal("tab")], {
+      description:
+        "Herdr pane placement for interactive mode: right/down split the caller pane or tab creates a new tab; default right.",
+    }),
+  ),
+  focus: Type.Optional(
+    Type.Boolean({
+      description: "Focus the new Herdr pane/tab in interactive mode; default false (--no-focus).",
+    }),
+  ),
+  name: Type.Optional(
+    Type.String({
+      pattern: "^[a-z][a-z0-9_-]{0,31}$",
+      description:
+        "Optional Herdr agent name for interactive mode; defaults to a sanitized unique name derived from task_id.",
+    }),
+  ),
+  wait: Type.Optional(
+    Type.Boolean({
+      description:
+        "Interactive mode only: wait for the initial task prompt to settle (--wait); default false (return after submission).",
+    }),
+  ),
 });
 
 export interface SubagentToolOptions {
   manager: SubagentManager;
   env?: NodeJS.ProcessEnv;
+  execHerdr?: HerdrExecutor;
+  resolveProviders?: (env: NodeJS.ProcessEnv, home: string) => string | null;
+  now?: () => number;
 }
 
 function textResult(
@@ -149,7 +196,7 @@ export function createSubagentTool(
     name: "subagent",
     label: "Subagent",
     description:
-      "Run a self-contained task in an isolated subagent context and return only its concise result. The subagent gets its own context window and a cheap model, so bulk reading, multi-file searches, review and separable implementation stay out of your context. Pass task for a new subagent, or task_id to query or wait on an earlier background task. The default runner is lean headless pi with the providers extension and model commandcode/deepseek/deepseek-v4.1-flash. Set background:true to get a taskId immediately and receive a compact completion wake message.",
+      "Run a self-contained task in an isolated subagent context and return only its concise result. The subagent gets its own context window and a cheap model, so bulk reading, multi-file searches, review and separable implementation stay out of your context. Pass task for a new subagent, or task_id to query or wait on an earlier background task. The default runner is lean headless pi with the providers extension and model commandcode/deepseek/deepseek-v4.1-flash. Set background:true to get a taskId immediately and receive a compact completion wake message. Set interactive:true to start a visible interactive pi TUI in a Herdr pane and control it with subagent_control.",
     parameters: subagentParameters,
     async execute(
       _toolCallId: string,
@@ -160,6 +207,71 @@ export function createSubagentTool(
     ) {
       const taskId = params.task_id?.trim();
       if (taskId) {
+        const interactive = manager.getInteractive(taskId);
+        if (interactive) {
+          const exec = resolveHerdrExecutor(manager, options.execHerdr);
+          let state = interactive.lastKnownState ?? "unknown";
+          let unavailable = false;
+          let unavailableReason = "";
+          try {
+            const info = await getAgentInfo(exec, env, interactive.name, signal);
+            if (info) {
+              state = agentState(info);
+              interactive.lastKnownState = state;
+            }
+          } catch (err) {
+            if (isHerdrNotFoundError(err)) {
+              interactive.status = "closed";
+              interactive.lastKnownState = "closed";
+              state = "closed";
+              unavailable = true;
+              unavailableReason = err instanceof Error ? err.message : String(err);
+            }
+          }
+          let excerpt = "";
+          if (!unavailable) {
+            try {
+              const read = await readAgentExcerpt(exec, env, interactive.name, 20, signal);
+              excerpt = read.text.trim();
+            } catch (err) {
+              if (isHerdrNotFoundError(err)) {
+                unavailable = true;
+                unavailableReason = err instanceof Error ? err.message : String(err);
+              }
+            }
+          }
+          const lines = [
+            `interactive subagent ${interactive.taskId}`,
+            `name=${interactive.name}`,
+            `pane=${interactive.paneId}`,
+            `state=${state}`,
+            `model=${interactive.model}`,
+            `cwd=${interactive.cwd}`,
+          ];
+          if (unavailable) {
+            lines.push(`pane unavailable: ${unavailableReason}`);
+          } else if (excerpt) {
+            lines.push(`latest output:\n${excerpt}`);
+          } else {
+            lines.push('latest output: (none read; use subagent_control action="read")');
+          }
+          lines.push(
+            `Use subagent_control with task_id="${interactive.taskId}" for status, prompt, wait, read, keys, focus, rename, or close.`,
+          );
+          return textResult(
+            lines.join("\n"),
+            {
+              taskId: interactive.taskId,
+              status: unavailable ? "closed" : "interactive",
+              model: interactive.model,
+              interactive: true,
+              paneId: interactive.paneId,
+              agentName: interactive.name,
+              state,
+            },
+            false,
+          );
+        }
         const record = manager.getTask(taskId);
         if (!record) {
           return textResult(
@@ -221,6 +333,71 @@ export function createSubagentTool(
         fullExtensions: params.full_extensions === true,
         timeoutMs,
       };
+
+      if (params.interactive === true) {
+        const layout: InteractiveLayout = params.layout ?? "right";
+        if (layout !== "right" && layout !== "down" && layout !== "tab") {
+          return textResult(
+            `subagent error: invalid interactive layout "${String(layout)}"; use right, down, or tab.`,
+            { status: "error", model, interactive: true },
+            true,
+          );
+        }
+        const focus = params.focus === true;
+        const exec = resolveHerdrExecutor(manager, options.execHerdr);
+        try {
+          const spawned = await spawnInteractiveTask(
+            {
+              task,
+              cwd,
+              model,
+              tools: runOptions.tools,
+              thinking: runOptions.thinking,
+              fullExtensions: runOptions.fullExtensions,
+              layout,
+              focus,
+              ...(params.name !== undefined ? { name: params.name } : {}),
+              ...(params.wait === true ? { wait: true } : {}),
+              ...(signal ? { signal } : {}),
+            },
+            {
+              manager,
+              env,
+              execHerdr: exec,
+              ...(options.resolveProviders ? { resolveProviders: options.resolveProviders } : {}),
+              ...(options.now ? { now: options.now } : {}),
+            },
+          );
+          const record = spawned.record;
+          return textResult(
+            JSON.stringify({
+              task_id: record.taskId,
+              pane_id: record.paneId,
+              agent_name: record.name,
+              layout,
+              status: "interactive",
+              next: `Use subagent_control with task_id="${record.taskId}" to prompt, wait, read, send keys, focus, rename, or close this pane.`,
+            }),
+            {
+              taskId: record.taskId,
+              status: "interactive",
+              model: record.model,
+              interactive: true,
+              paneId: record.paneId,
+              agentName: record.name,
+              state: record.lastKnownState,
+              layout,
+            },
+          );
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return textResult(
+            `subagent error: interactive spawn failed: ${message}`,
+            { status: "error", model, interactive: true, layout },
+            true,
+          );
+        }
+      }
 
       if (params.background === true) {
         const record = manager.startBackground(runOptions);
