@@ -220,7 +220,7 @@ function readChunk(file, startOffset, endOffset, maxBytes) {
   if (length === 0) return { entries: [], nextOffset: startOffset, truncated: false };
   const position = endOffset - length;
   const fd = openSync(file, "r");
-  let bytesRead = 0;
+  let bytesRead;
   const buffer = Buffer.allocUnsafe(length);
   try {
     bytesRead = readSync(fd, buffer, 0, length, position);
@@ -332,7 +332,7 @@ export function runCli(argv = process.argv.slice(2), io = process.stdout, now = 
   let result;
   let state = incremental ? readState(args.state) : null;
   let nextSessions = null;
-  let processed = files.length;
+  let processed;
   let deadlineReached = false;
 
   if (incremental) {
