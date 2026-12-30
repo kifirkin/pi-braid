@@ -448,10 +448,10 @@
         "prompt": {
           "properties": {
             "catalogFirstSentence": {
-              "default": false,
-              "description": "Render each skills-catalog row as its first sentence only; the read path, the pointer rule and the mechanical trigger stay whole. Off renders the section unchanged.",
+              "default": true,
+              "description": "Render each skills-catalog row as its first sentence only; the read path, the pointer rule and the mechanical trigger stay whole. False restores the full descriptions.",
               "type": "boolean",
-              "x-source": "packages/core/src/lib/config/braid-settings/skills-prompt-settings.ts:127"
+              "x-source": "packages/core/src/lib/config/braid-settings/skills-prompt-settings.ts:141"
             },
             "codemodeCompact": {
               "default": false,
@@ -460,10 +460,10 @@
               "x-source": "packages/core/src/lib/config/braid-settings/skills-prompt-settings.ts:117"
             },
             "toolsGuidanceCompact": {
-              "default": false,
-              "description": "Render each Available tools row at most half its resolved length, one row per tool; the tool name is never cut. Off renders the inventory unchanged.",
+              "default": true,
+              "description": "Render each Available tools row at most half its resolved length, one row per tool; the tool name is never cut. False restores the full rows.",
               "type": "boolean",
-              "x-source": "packages/core/src/lib/config/braid-settings/skills-prompt-settings.ts:132"
+              "x-source": "packages/core/src/lib/config/braid-settings/skills-prompt-settings.ts:146"
             }
           },
           "type": "object"

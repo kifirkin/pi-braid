@@ -26,6 +26,13 @@ export {
   generateAutoTags,
 } from "./utils.js";
 export {
+  classifySemanticMemory,
+  hasExplicitDurability,
+  isSessionLocalOrTransientContent,
+  type SemanticMemoryGateOptions,
+  type SemanticMemoryGateResult,
+} from "./semantic-gate.js";
+export {
   classifyRulingBody,
   deriveTopicTags,
   QUOTE_LIMIT,

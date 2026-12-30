@@ -61,11 +61,15 @@ describe("CognitiveMemory", () => {
     assert.equal(entry.importance, 0.9);
   });
 
-  it("stores error and goal types unconditionally", async () => {
-    const e = await cm.store(`err_${uid()}`, "error", { tags: ["e"] });
+  it("stores durable error and standing goal memories", async () => {
+    const e = await cm.store(
+      `error ${uid()}: root cause is a stale cache entry read before the write landed`,
+      "error",
+      { tags: ["e"] },
+    );
     assert.ok(e.id, "error stored");
-    const g = await cm.store(`goal_${uid()}`, "goal", { tags: ["g"] });
-    assert.ok(g.id, "goal stored");
+    const g = await cm.store(`goal_${uid()}`, "goal", { tags: ["g", "standing"], ttl: 60_000 });
+    assert.ok(g.id, "standing goal stored");
   });
 
   it("stores multiple memory types with unique content", async () => {

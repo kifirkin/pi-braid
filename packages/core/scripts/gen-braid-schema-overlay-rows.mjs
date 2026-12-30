@@ -24,25 +24,25 @@ export const OVERLAY_ROWS = [
   {
     path: "braid.prompt.catalogFirstSentence",
     type: "boolean",
-    default: false,
+    default: true,
     description:
-      "Render each skills-catalog row as its first sentence only; the read path, the pointer rule and the mechanical trigger stay whole. Off renders the section unchanged.",
+      "Render each skills-catalog row as its first sentence only; the read path, the pointer rule and the mechanical trigger stay whole. False restores the full descriptions.",
     read: {
       file: settingsReader("skills-prompt-settings"),
-      line: 127,
-      evidence: "readSettings().braid?.prompt?.catalogFirstSentence === true",
+      line: 141,
+      evidence: "readSettings().braid?.prompt?.catalogFirstSentence",
     },
   },
   {
     path: "braid.prompt.toolsGuidanceCompact",
     type: "boolean",
-    default: false,
+    default: true,
     description:
-      "Render each Available tools row at most half its resolved length, one row per tool; the tool name is never cut. Off renders the inventory unchanged.",
+      "Render each Available tools row at most half its resolved length, one row per tool; the tool name is never cut. False restores the full rows.",
     read: {
       file: settingsReader("skills-prompt-settings"),
-      line: 132,
-      evidence: "readSettings().braid?.prompt?.toolsGuidanceCompact === true",
+      line: 146,
+      evidence: "readSettings().braid?.prompt?.toolsGuidanceCompact",
     },
   },
   {

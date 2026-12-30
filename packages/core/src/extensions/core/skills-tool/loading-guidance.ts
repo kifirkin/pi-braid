@@ -239,8 +239,9 @@ export function mechanicalTriggerExamples(toolNames: string[], skillNames: strin
  *
  * `catalogFirstSentence` (braid.prompt.catalogFirstSentence) cuts each row's
  * description to its first sentence before the rows render; the read path,
- * the pointer rule and the trigger are not row text and are never cut. Off
- * (the default) leaves the section byte-identical to a call without the lever.
+ * the pointer rule and the trigger are not row text and are never cut. The
+ * setting defaults on; false leaves the section byte-identical to a call
+ * without the lever. Imported by prompt-builder, which passes the reader.
  */
 export function skillsLoadingText(
   toolNames: string[],

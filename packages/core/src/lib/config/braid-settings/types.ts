@@ -82,21 +82,22 @@ interface BraidConfig {
     inform?: string;
   };
   /**
-   * Prompt-layer size levers, all OFF by default. `codemodeCompact` shortens
-   * the codemode section when `codemode.mode` is "only": each listed tool
-   * keeps its name and a one-line purpose, and the full signature is left to
-   * `api()` / `describeTool()` inside a script. `catalogFirstSentence` cuts
-   * each skills-catalog row to its first sentence; `toolsGuidanceCompact`
-   * cuts each Available tools row to at most half its resolved length. Only a
-   * measured saving should change what the model reads.
+   * Prompt-layer size levers. `codemodeCompact` is OFF by default and
+   * shortens the codemode section when `codemode.mode` is "only": each listed
+   * tool keeps its name and a one-line purpose, and the full signature is left
+   * to `api()` / `describeTool()` inside a script. `catalogFirstSentence` and
+   * `toolsGuidanceCompact` are ON by default: they cut each skills-catalog row
+   * to its first sentence and each Available tools row to at most half its
+   * resolved length. An explicit false on either restores the full rendering.
    *
-   * Example: "braid": { "prompt": { "catalogFirstSentence": true } }
+   * Example: "braid": { "prompt": { "toolsGuidanceCompact": false } }
    */
   prompt?: {
     /** true compacts; absent, false or a non-boolean keeps pi's section. */
     codemodeCompact?: boolean;
-    /** only the literal boolean true enables a lever; anything else renders unchanged. */
+    /** true (default) cuts catalog rows to their first sentence; false keeps full descriptions. */
     catalogFirstSentence?: boolean;
+    /** true (default) compacts tool rows; false keeps full rows. */
     toolsGuidanceCompact?: boolean;
   };
   /**

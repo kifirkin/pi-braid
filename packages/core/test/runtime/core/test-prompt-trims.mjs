@@ -1,9 +1,9 @@
 /**
- * Prompt prefix trims: the two opt-in size levers over row-shaped sections.
+ * Prompt prefix trims: the two size levers over row-shaped sections.
  *
  * Contract:
- *   1. Off by default. With the flag absent, false, or any non-boolean value,
- *      both sections render byte-identical to a build without the lever.
+ *   1. On by default. With the flag absent or a non-boolean value, both
+ *      readers return true; an explicit false restores the full rendering.
  *   2. On separates from off in the expected direction. The skills catalog
  *      renders each row's first sentence; the Available tools inventory
  *      renders each row at most half its resolved length, one row per tool,
@@ -148,9 +148,13 @@ test("compact: a line too short to cut is returned whole", () => {
   assert.equal(compactGuidelineLine("abc"), "abc");
 });
 
-test("the reader: only the literal boolean true enables a lever", () => {
+test("the reader: defaults are on and only a literal boolean false disables a lever", () => {
   writeSettings({ braid: { prompt: { catalogFirstSentence: true, toolsGuidanceCompact: true } } });
   assert.equal(getCatalogFirstSentence(), true);
+  assert.equal(getToolsGuidanceCompact(), true);
+
+  writeSettings({ braid: { prompt: { catalogFirstSentence: false, toolsGuidanceCompact: true } } });
+  assert.equal(getCatalogFirstSentence(), false);
   assert.equal(getToolsGuidanceCompact(), true);
 
   writeSettings({ braid: { prompt: { catalogFirstSentence: true, toolsGuidanceCompact: false } } });
@@ -158,16 +162,16 @@ test("the reader: only the literal boolean true enables a lever", () => {
   assert.equal(getToolsGuidanceCompact(), false);
 
   writeSettings({ braid: { prompt: { catalogFirstSentence: "true", toolsGuidanceCompact: 1 } } });
-  assert.equal(getCatalogFirstSentence(), false);
-  assert.equal(getToolsGuidanceCompact(), false);
+  assert.equal(getCatalogFirstSentence(), true, "a non-boolean falls back to the default");
+  assert.equal(getToolsGuidanceCompact(), true, "a non-boolean falls back to the default");
 
   writeSettings({ braid: { prompt: {} } });
-  assert.equal(getCatalogFirstSentence(), false);
-  assert.equal(getToolsGuidanceCompact(), false);
+  assert.equal(getCatalogFirstSentence(), true);
+  assert.equal(getToolsGuidanceCompact(), true);
 
   writeSettings({});
-  assert.equal(getCatalogFirstSentence(), false);
-  assert.equal(getToolsGuidanceCompact(), false);
+  assert.equal(getCatalogFirstSentence(), true);
+  assert.equal(getToolsGuidanceCompact(), true);
 });
 
 test("prompt sections: DELEGATION carries the numeric tripwire and long tool rows stay compact", () => {

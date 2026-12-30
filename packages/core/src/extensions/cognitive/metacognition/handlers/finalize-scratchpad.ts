@@ -5,7 +5,8 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getExtensionState } from "../../../../lib/state/extension-state.js";
 import { createLogger } from "../../../../lib/core/logger.js";
-import { handleArchiveDone, handlePersistLearnings } from "../../../memory/scratchpad/handlers.js";
+import { handleArchiveDone } from "../../../memory/scratchpad/handlers.js";
+import { mutateAndSave } from "../../../memory/scratchpad/utils.js";
 import type { TaskScratchpad, KeyLearning } from "../../../memory/scratchpad/types.js";
 import { getCognitiveMemory } from "../../../../lib/memory/index.js";
 import type { CognitiveMemoryType } from "../../../../lib/memory/types.js";
@@ -96,12 +97,21 @@ function mapCategoryToMemoryType(category: KeyLearning["category"]): CognitiveMe
   }
 }
 
+const DURABLE_LEARNING_TAGS = new Set(["durable", "cross-session", "standing"]);
+
+/** Whether a scratchpad learning explicitly asks to outlive the session. */
+export function isDurableLearning(learning: KeyLearning): boolean {
+  return (learning.scope ?? []).some((tag) =>
+    DURABLE_LEARNING_TAGS.has(String(tag).trim().toLowerCase()),
+  );
+}
+
 /**
- * Auto-persist unpersisted learnings to long-term memory.
- * Called inside finalize before the no-tools message, so the agent doesn't need
- * to call memory_store separately. Eliminates the contradiction between
- * "store learnings" and "don't call any tools" in the finalize output.
- * Fire-and-forget: failures are logged but not surfaced to the agent.
+ * Auto-persist only explicitly durable scratchpad learnings to long-term
+ * memory. Session-local learnings stay in the scratchpad: writing every
+ * unpersisted learning to semantic memory bypassed the model's judgment and
+ * polluted recall with status trivia. Called inside finalize before the
+ * no-tools message. Fire-and-forget: failures are logged.
  */
 export async function autoPersistLearnings(ctx: ExtensionContext): Promise<number> {
   try {
@@ -113,12 +123,14 @@ export async function autoPersistLearnings(ctx: ExtensionContext): Promise<numbe
     if (!cache?.pad) return 0;
 
     const unpersisted = cache.pad.key_learnings.filter((l) => !l.persisted);
-    if (unpersisted.length === 0) return 0;
+    const durable = unpersisted.filter(isDurableLearning);
+    if (durable.length === 0) return 0;
 
     const memory = getCognitiveMemory();
     const projectId = deriveProjectIdFromCwd(ctx.cwd ?? "");
+    let persisted = 0;
 
-    for (const learning of unpersisted) {
+    for (const learning of durable) {
       try {
         await memory.store(learning.content, mapCategoryToMemoryType(learning.category), {
           tags: learning.scope.length > 0 ? learning.scope : undefined,
@@ -126,13 +138,15 @@ export async function autoPersistLearnings(ctx: ExtensionContext): Promise<numbe
           importance: 0.5,
           projectId,
         });
+        learning.persisted = true;
+        persisted++;
       } catch (storeErr) {
         log.warn(`Auto-persist failed for learning ${learning.id}: ${(storeErr as Error).message}`);
       }
     }
 
-    await handlePersistLearnings(cache.pad);
-    return unpersisted.length;
+    if (persisted > 0) await mutateAndSave(cache.pad);
+    return persisted;
   } catch {
     return 0;
   }

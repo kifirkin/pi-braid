@@ -291,7 +291,7 @@ await test("the same spent turn still caps the unpersisted-learnings advisory", 
   });
   assert.ok(isWake(after[0]), "the single surviving message must be the wake");
   assert.ok(
-    !after.some((s) => bodyOf(s).includes("not yet persisted")),
+    !after.some((s) => bodyOf(s).includes("remain in scratchpad")),
     "the unpersisted-learnings advisory is not a wake and must stay capped",
   );
 });

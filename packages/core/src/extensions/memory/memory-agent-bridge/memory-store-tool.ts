@@ -12,6 +12,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { CognitiveMemory, CognitiveMemoryType } from "../../../lib/memory/index.js";
 import { deriveProjectIdFromCwd } from "../../../lib/memory/past-insights.js";
 import { describeWriteDecision, selectRecentEpisodes } from "../../../lib/memory/write-quality.js";
+import { classifySemanticMemory } from "../../../lib/memory/semantic-gate.js";
 import { applyWriteGateLogged } from "../../../lib/memory/write-log.js";
 import { getMemoryWriteGateConfig } from "../../../lib/config/braid-settings.js";
 import { getExtensionState } from "../../../lib/state/extension-state.js";
@@ -102,7 +103,15 @@ export function createMemoryStoreTool(
       _onUpdate: unknown,
       ctx: ExtensionContext | undefined,
     ): Promise<
-      AgentToolResult<{ id?: string; stored: boolean; episodic_twin_failed?: boolean }>
+      AgentToolResult<{
+        id?: string;
+        stored: boolean;
+        episodic_twin_failed?: boolean;
+        reason?: string;
+        redirect?: string;
+        suggestedType?: string;
+        warning?: string;
+      }>
     > => {
       recordMemoryToolCall(ctx, "memory_store");
       await initPromise;
@@ -158,6 +167,35 @@ export function createMemoryStoreTool(
                 `Excess sources were not merged.`,
             );
           }
+        }
+
+        // Semantic write gate: session-local status logs, open goals, and
+        // transient provider errors do not belong in long-term memory. The
+        // refusal is a clean tool result naming the right sink, and it runs
+        // before any consolidation source is deleted.
+        const existingMemories =
+          typeof memory.getByType === "function" ? memory.getByType("goal") : [];
+        const gate = classifySemanticMemory(consolidatedContent, params.memoryType, {
+          tags: params.tags,
+          ttl: params.ttl,
+          supersedes: params.supersedes,
+          existingMemories,
+        });
+        if (!gate.allowed) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Not stored: ${gate.reason ?? "content is not durable knowledge."} ${gate.redirect ?? ""}`.trim(),
+              },
+            ],
+            details: {
+              stored: false,
+              reason: gate.reason,
+              redirect: gate.redirect,
+              suggestedType: gate.suggestedType,
+            },
+          };
         }
 
         // Validate the merged write BEFORE deleting any source: a refused store
@@ -313,6 +351,7 @@ export function createMemoryStoreTool(
             superseded?: string[];
             projectId?: string;
             crossProjectConflicts?: string[];
+            warning?: string;
           };
         } = {
           content: [
@@ -325,6 +364,10 @@ export function createMemoryStoreTool(
         }
         if (twinFlushWarning) {
           storedResponse.content[0]!.text += `\n${twinFlushWarning}`;
+        }
+        if (gate.warning) {
+          storedResponse.details.warning = gate.warning;
+          storedResponse.content[0]!.text += `\nWarning: ${gate.warning}`;
         }
         if (mergedSourceIds.length > 0) {
           storedResponse.details.merged_from = mergedSourceIds;
