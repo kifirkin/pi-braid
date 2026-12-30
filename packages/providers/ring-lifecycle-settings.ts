@@ -10,6 +10,10 @@ import { join } from "node:path";
 import { createThrottledLogger } from "./log";
 import { piAgentDir } from "./state-paths";
 import {
+  resolveModelChains,
+  type ModelChainEntry,
+} from "./virtual-router-chains";
+import {
   resolveFallbackConfig,
   resolveLastResortMap,
   resolveRoutesConfig,
@@ -98,6 +102,12 @@ export interface ProvidersSettings {
    */
   probeFreshnessMs: number;
   /**
+   * Ordered model fallback chains (`braid.providers.chains`). Each valid chain
+   * registers a selectable virtual model under the `braid` namespace. Empty
+   * when unset or all entries invalid.
+   */
+  chains: readonly ModelChainEntry[];
+  /**
    * Named, non-silent diagnostics for the current settings: skipped route
    * entries and the transition warnings below. The extension emits them once
    * the notify sink exists (see emitProvidersSettingsDiagnostics).
@@ -114,6 +124,7 @@ function emptyProvidersSettings(): ProvidersSettings {
     modelFallback: [],
     defaultModel: null,
     probeFreshnessMs: DEFAULT_PROBE_FRESHNESS_MS,
+    chains: [],
     diagnostics: [],
   };
 }
@@ -194,6 +205,7 @@ export function readProvidersSettingsFromSettings(): ProvidersSettings {
     const routesConfigured = !!providers && "routes" in providers;
     const probeFreshness = resolveProbeFreshnessMs(providers?.probeFreshnessMs);
     const modelFallback = resolveModelFallback(providers?.modelFallback);
+    const chainsResolved = resolveModelChains(providers?.chains);
     if (routesConfigured && providers) {
       const resolved = resolveRoutesConfig(providers.routes);
       const ignored: string[] = [];
@@ -205,6 +217,7 @@ export function readProvidersSettingsFromSettings(): ProvidersSettings {
       if (probeFreshness.diagnostic)
         diagnostics.push(probeFreshness.diagnostic);
       diagnostics.push(...modelFallback.diagnostics);
+      diagnostics.push(...chainsResolved.diagnostics);
       if (ignored.length > 0) {
         diagnostics.unshift(
           `braid.providers.routes is set — ignoring legacy ${ignored.join(" and ")}; ` +
@@ -219,6 +232,7 @@ export function readProvidersSettingsFromSettings(): ProvidersSettings {
         modelFallback: modelFallback.value,
         defaultModel,
         probeFreshnessMs: probeFreshness.value,
+        chains: chainsResolved.chains,
         diagnostics,
       };
     }
@@ -234,6 +248,7 @@ export function readProvidersSettingsFromSettings(): ProvidersSettings {
     }
     if (probeFreshness.diagnostic) diagnostics.push(probeFreshness.diagnostic);
     diagnostics.push(...modelFallback.diagnostics);
+    diagnostics.push(...chainsResolved.diagnostics);
     return {
       fallback,
       lastResort,
@@ -242,6 +257,7 @@ export function readProvidersSettingsFromSettings(): ProvidersSettings {
       modelFallback: modelFallback.value,
       defaultModel,
       probeFreshnessMs: probeFreshness.value,
+      chains: chainsResolved.chains,
       diagnostics,
     };
   } catch {

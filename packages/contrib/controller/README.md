@@ -435,19 +435,23 @@ echoed into error bodies.
 
 Endpoints (`/v1/*` except `POST /v1/session` require bearer or cookie):
 
-| method and path        | purpose                                                                                                                                                                                               |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /v1/snapshot`     | status, activeRun, lastRun, queue, pendingConfirm, voice, chat, `eventsCursor: { lastSeq, oldestSeq }`                                                                                                |
-| `GET /v1/chat`         | `chat` snapshot (`messages`, active run summary)                                                                                                                                                      |
-| `POST /v1/chat`        | `{ text, mode? }` with mode `auto`, `chat`, `new`, `steer`, `pause`, `resume` or `stop`; returns `{ ok, result }` and emits `chat.message` SSE events                                                 |
-| `GET /v1/events`       | SSE envelopes; `?since=<seq>` or `Last-Event-ID` replay; `resync` notices; heartbeat comment every 15 s                                                                                               |
-| `POST /v1/goals`       | `{ text, mode, source }` with mode `new`, `steer`, `pause`, `resume` or `stop`; `new` queues (`202`) when a run is active                                                                             |
-| `POST /v1/confirm`     | `{ confirmId?, decision: "allow" \| "deny" }` through `answerConfirm`; refusals answer `409` with the reason                                                                                          |
-| `POST /v1/voice/start` | lazily creates and owns the single voice driver (`200` with `alreadyRunning` when one is active, `409` voice_owner_busy when another voice child runs, `400` with a safe preflight reason on failure) |
-| `POST /v1/voice/stop`  | shuts the daemon-owned voice driver down cleanly and clears it (`200` with `alreadyStopped` when none is active)                                                                                      |
-| `GET /v1/status`       | status snapshot with the additive `daemon` block                                                                                                                                                      |
-| `POST /v1/session`     | token in body, sets the HttpOnly session cookie                                                                                                                                                       |
-| `GET /` + assets       | static Desk (`/app.js`, `/style.css`, `/reducer.mjs`, `/desk/*`), no data access                                                                                                                      |
+| method and path           | purpose                                                                                                                                                                                                       |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/snapshot`        | status, activeRun, lastRun, queue, pendingConfirm, voice, chat, `eventsCursor: { lastSeq, oldestSeq }`                                                                                                        |
+| `GET /v1/chat`            | `chat` snapshot (`messages`, active run summary)                                                                                                                                                              |
+| `POST /v1/chat`           | `{ text, mode? }` with mode `auto`, `chat`, `new`, `steer`, `pause`, `resume` or `stop`; returns `{ ok, result }` and emits `chat.message` SSE events                                                         |
+| `GET /v1/events`          | SSE envelopes; `?since=<seq>` or `Last-Event-ID` replay; `resync` notices; heartbeat comment every 15 s                                                                                                       |
+| `POST /v1/goals`          | `{ text, mode, source }` with mode `new`, `steer`, `pause`, `resume` or `stop`; `new` queues (`202`) when a run is active                                                                                     |
+| `POST /v1/confirm`        | `{ confirmId?, decision: "allow" \| "deny" }` through `answerConfirm`; refusals answer `409` with the reason                                                                                                  |
+| `POST /v1/voice/start`    | lazily creates and owns the single voice driver (`200` with `alreadyRunning` when one is active, `409` voice_owner_busy when another voice child runs, `400` with a safe preflight reason on failure)         |
+| `POST /v1/voice/stop`     | shuts the daemon-owned voice driver down cleanly and clears it (`200` with `alreadyStopped` when none is active)                                                                                              |
+| `GET /v1/status`          | status snapshot with the additive `daemon` block                                                                                                                                                              |
+| `POST /v1/session`        | token in body, sets the HttpOnly session cookie                                                                                                                                                               |
+| `GET /` + assets          | static Desk (`/app.js`, `/style.css`, `/reducer.mjs`, `/desk/*`), no data access                                                                                                                              |
+| `GET /v1/desk/state`      | Skydive Cockpit snapshot: real `status`, `activeRun`, `lastRun`, `pendingConfirm`, `mission`, `telemetry`, `events` (last 200) and `capabilities`                                                             |
+| `GET /v1/desk/events`     | Skydive Cockpit SSE stream; `?after=<seq>` or `Last-Event-ID` replays the retained desk ring, live events follow, heartbeat every 15 s, max 16 clients                                                        |
+| `GET /v1/desk/screen.jpg` | live screen frame (`no-store`): proxies `GET /v1/game/frame.jpg` when the game infra answers, else captures via the existing ScreenCaptureKit capture path; returns 503 JSON when screen recording is missing |
+| `GET /cockpit`            | static Skydive Cockpit (`/cockpit.html`, `/cockpit.css`, `/cockpit.js`) with the run plan tree, live screen canvas and overlays, telemetry, confirm card and real controls                                    |
 
 Events carry the fixed envelope `{ v: 1, seq, at, runId, type, payload }`. `seq` is
 monotonic across daemon restarts. SSE frames are default message events (`id: <seq>`
@@ -459,6 +463,8 @@ monotonic across daemon restarts. SSE frames are default message events (`id: <s
   (`reason: "replay_gap"`) whose `seq` equals the current head and which is never
   appended to the log. The client answers a `resync`
   by re-fetching `GET /v1/snapshot`; replay never fabricates missed deltas.
+
+Skydive Cockpit: open `http://127.0.0.1:8792/cockpit` (the existing Desk stays at `/` and links to it). The Cockpit uses the dark flight-deck palette with a daylight toggle, a three-column layout that collapses to one column at phone width, and a live screen canvas with coordinate grid, target box, click ripples and keycap overlays. It polls `/v1/desk/screen.jpg` at up to 5 fps while the run is active (1 fps idle, paused when the tab is hidden), subscribes to `/v1/desk/events`, and pulls derived mission and telemetry from `/v1/desk/state`. Controls call real routes only: Start mission (`POST /v1/goals` mode `new`), Pause/Resume (`mode` `pause`/`resume`), Stop (`mode` `stop`, followed by a best-effort `POST /v1/game/release`), Steer (`mode` `steer`), Allow once/Deny on the critical confirmation card (`POST /v1/confirm`), and the game strip (`GET /v1/game/skills` polled every 2 s; Stop skill and Release keys disabled with a tooltip until `/v1/game/skills` answers). The Cockpit never fabricates an active run: when idle it shows `Idle / Ready to start mission` and the last run summary when one exists.
 
 Voice management: the daemon owns at most one voice driver but never starts it
 at boot. `POST /v1/voice/start` first runs a read-only process scan for another
