@@ -161,25 +161,39 @@ const PROFILES: Record<string, string[]> = {
 const PROFILE_NAMES = Object.keys(PROFILES);
 
 /**
- * The role default: the deferred tools each role declares at session start.
+ * The escape-hatch profile: every registered tool, declared.
  *
- * Only a tool registered `deferred` may appear here. The role profile is
- * additive - it declares the role's family on top of the born set and never
- * removes a direct tool, because `tool_search` filters its candidates by
- * exposure and cannot find a direct tool again once it is inactive.
+ * It is not a static entry in `PROFILES` because its membership is whatever
+ * the registry holds in this install; `resolveProfile` derives it the same
+ * way `applyFullProfile` does.
+ */
+const FULL_PROFILE = "full";
+
+/**
+ * The role default: the tools each role declares at session start.
  *
- * The lists are read from the toolset adoption census over real sessions, not
- * chosen: a name under `seat` is a tool the seat called and the dispatched
- * role never did, so the dispatched role keeps it one search away instead of
- * carrying its declaration on every request. There is no entry for the other
- * role on purpose - every tool it called is declared by its registration, and
- * it needs no deferred family to start work. The role itself is published by
- * the layer that owns the launch marker; absent means the default role.
+ * The role profile is additive - it declares the role's family on top of the
+ * born set and never removes a tool, because `tool_search` filters its
+ * candidates by exposure and cannot find a direct tool again once it is
+ * inactive.
+ *
+ * Deferred tools are the bulk of the family: the lists are read from the
+ * toolset adoption census over real sessions, not chosen, so a name under
+ * `seat` is a tool the seat called and the dispatched role never did. The
+ * dispatched role keeps those one search away instead of carrying their
+ * declarations on every request. Born-visible tools whose contract must
+ * survive a sibling's `setActiveTools` call (`subagent`) are listed too, so
+ * the additive assertion restores them. There is no entry for the other role
+ * on purpose - every tool it called is declared by its registration, and it
+ * needs no deferred family to start work. The role itself is published by the
+ * layer that owns the launch marker; absent means the default role.
  */
 const ROLE_FAMILY: Record<string, string[]> = {
   seat: [
     // dispatch: the seat's own protocol
     "orchestrate",
+    // delegation: born-visible, re-asserted so no narrowed sibling set hides it
+    "subagent",
     // reasoning and verification the seat runs on
     "think",
     "verify",
@@ -202,10 +216,11 @@ const ROLE_FAMILY: Record<string, string[]> = {
  * here keeps the applied set and the reported set the same thing.
  */
 function resolveProfile(pi: ExtensionAPI, profileName: string): string[] {
+  if (profileName === FULL_PROFILE) return pi.getAllTools().map((t) => t.name);
   const tools = PROFILES[profileName];
   if (!tools) {
     throw new Error(
-      `Unknown tool profile: "${profileName}". Available: ${PROFILE_NAMES.join(", ")}`,
+      `Unknown tool profile: "${profileName}". Available: ${[...PROFILE_NAMES, FULL_PROFILE].join(", ")}`,
     );
   }
   const registered = new Set(pi.getAllTools().map((t) => t.name));
@@ -281,12 +296,7 @@ function assertRole(pi: ExtensionAPI, reason: string): void {
 
 /** The full set: every registered tool, declared. The explicit escape hatch. */
 function applyFullProfile(pi: ExtensionAPI): string[] {
-  const tools = pi.getAllTools().map((t) => t.name);
-  pi.setActiveTools(tools);
-  setCurrentProfile("full");
-  setCurrentRole(null);
-  log.info(`[context-management] switched to profile "full" (${tools.length} tools)`);
-  return tools;
+  return applyProfile(pi, FULL_PROFILE);
 }
 
 /**
@@ -320,7 +330,19 @@ export function operatorChoseTools(): boolean {
 function assertProfile(pi: ExtensionAPI, reason: string): void {
   const profileName = currentProfile();
   if (profileName === null) return;
-  const wanted = resolveProfile(pi, profileName);
+  let wanted: string[];
+  try {
+    wanted = resolveProfile(pi, profileName);
+  } catch (err) {
+    // A bad profile name in state must never escape a lifecycle hook into
+    // pi-core's run preparation. Clear it and leave the active set alone.
+    const detail = err instanceof Error ? err.message : String(err);
+    log.warn(
+      `[context-management] clearing unresolvable profile "${profileName}" (${reason}): ${detail}`,
+    );
+    setCurrentProfile(null);
+    return;
+  }
   const active = pi.getActiveTools() ?? [];
   const activeSet = new Set(active);
   if (active.length === wanted.length && wanted.every((name) => activeSet.has(name))) return;
@@ -367,6 +389,7 @@ function ensureDiscoveryTool(pi: ExtensionAPI): string[] {
 export {
   PROFILES,
   PROFILE_NAMES,
+  FULL_PROFILE,
   ROLE_FAMILY,
   applyProfile,
   applyRole,

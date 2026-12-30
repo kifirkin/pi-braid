@@ -67,7 +67,7 @@ const profileMod = await import(
   `file://${join(REPO_DIST, "extensions", "context-management", "index.js")}`
 );
 
-const { PROFILES, applyProfile } = profileMod;
+const { PROFILES, PROFILE_NAMES, applyRole, applyProfile } = profileMod;
 const MODEL = getModel("anthropic", "claude-sonnet-4-5");
 
 /**
@@ -213,10 +213,11 @@ function profileOf(registered, name) {
   return PROFILES[name].filter((tool) => registeredSet.has(tool));
 }
 
-/** The ExtensionAPI surface `applyProfile` uses, over a real session. */
+/** The ExtensionAPI surface `applyProfile` and `applyRole` use, over a real session. */
 function sessionApi(session) {
   return {
     getAllTools: () => session.getAllTools(),
+    getActiveTools: () => session.getActiveToolNames(),
     setActiveTools: (names) => session.setActiveToolsByName(names),
   };
 }
@@ -279,7 +280,43 @@ await test("an asked-for profile is exactly that profile", async () => {
   const expected = profileOf(registered, "lean");
   console.log(`   registered ${registered.length}, lean ${lean.length}`);
   assertSameSet(session.getActiveToolNames(), expected, "lean after set_tool_profile");
+  assert.ok(lean.includes("subagent"), "lean keeps the born-visible subagent tool");
   assert.equal(profileMod._currentProfile, "lean", "the chosen profile is remembered");
+});
+
+await test("the seat role default and every named profile carry subagent", async () => {
+  writeSettings({});
+  const { active } = await buildSession({ withContrib: true });
+  assert.ok(active.includes("subagent"), "a fresh seat session declares subagent");
+  for (const name of PROFILE_NAMES) {
+    assert.ok(PROFILES[name].includes("subagent"), `profile "${name}" must name subagent`);
+  }
+  assert.ok(PROFILES.lean.includes("subagent"), "lean still names subagent");
+});
+
+await test("the seat role default restores subagent when a sibling set drops it", async () => {
+  writeSettings({});
+  const { session } = await buildSession({ withContrib: true });
+  const api = sessionApi(session);
+  session.setActiveToolsByName(session.getActiveToolNames().filter((name) => name !== "subagent"));
+  assert.ok(!session.getActiveToolNames().includes("subagent"), "precondition: subagent dropped");
+  const added = applyRole(api, "seat");
+  assert.ok(added.includes("subagent"), "role assertion reports subagent added back");
+  assert.ok(session.getActiveToolNames().includes("subagent"), "subagent is active again");
+});
+
+await test("set_tool_profile keeps subagent active in every named profile", async () => {
+  writeSettings({});
+  const { session } = await buildSession({ withContrib: true });
+  const switchTool = session.getToolDefinition("set_tool_profile");
+  assert.ok(switchTool?.execute, "set_tool_profile is registered");
+  for (const profile of PROFILE_NAMES) {
+    await switchTool.execute("switch", { profile }, undefined, undefined, undefined);
+    assert.ok(
+      session.getActiveToolNames().includes("subagent"),
+      `profile "${profile}" keeps subagent active after set_tool_profile`,
+    );
+  }
 });
 
 await test("the asked-for profile survives a runtime rebuild (/reload)", async () => {
