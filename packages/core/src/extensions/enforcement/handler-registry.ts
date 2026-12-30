@@ -36,6 +36,7 @@ import { registerSessionShutdownResumption } from "./handlers/register-session-s
 import { registerSessionStartDiscoverability } from "./handlers/register-session-start-discoverability.js";
 import { registerAdherenceMeter } from "./handlers/register-adherence-meter.js";
 import { registerTurnEndHygiene } from "./handlers/register-turn-end-hygiene.js";
+import { registerDelegationNudge } from "./handlers/register-delegation-nudge.js";
 import { registerPostCycleHygiene } from "./handlers/register-post-cycle-hygiene.js";
 import { driftHandler } from "./handlers/analysis/drift-handler.js";
 import { bpeHandler } from "./handlers/analysis/bpe-handler.js";
@@ -66,6 +67,7 @@ export function registerHandlers(pi: ExtensionAPI): void {
   // session-end report, and a bounded owner escalation. Never agent-facing.
   registerAdherenceMeter(pi);
   registerToolCallHandler(pi);
+  registerDelegationNudge(pi);
 
   // Clear the turn-scoped whisper dedup registry at the start of each
   // new user turn. Any pending claims from the previous turn are dropped

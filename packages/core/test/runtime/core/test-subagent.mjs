@@ -430,13 +430,15 @@ describe("validation", () => {
 });
 
 describe("prompt pin: delegation block survives in the identity seat", () => {
-  it("renders DELEGATION text mentioning subagent, background and automatic role", () => {
+  it("renders DELEGATION text with numeric tripwire, born-visible rule and background mode", () => {
     const rendered = identitySection().render();
     assert.equal(identitySection().name, "identity");
-    assert.ok(rendered.includes("Delegate bulk reading, multi-file searches"), "delegation block renders");
+    assert.ok(rendered.includes("more than 5 tool calls or touch more than 2 files"), "delegation block states the numeric tripwire");
     assert.ok(rendered.includes("subagent"), "delegation block names the subagent tool");
+    assert.ok(rendered.includes("born-visible"), "delegation block states subagent is born-visible");
+    assert.ok(rendered.includes("NEVER call `tool_search`"), "delegation block forbids searching for subagent");
     assert.ok(rendered.includes("background: true"), "delegation block names background mode");
-    assert.ok(rendered.includes("Verify subagent claims"), "delegation block requires verification");
+    assert.ok(rendered.includes("Verify subagent claims") || rendered.includes("verify their claims"), "delegation block requires verification");
     assert.ok(rendered.includes("BRAID_SESSION_ROLE=worker"), "delegation block states role is automatic");
   });
 });

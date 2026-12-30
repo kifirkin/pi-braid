@@ -46,6 +46,10 @@ const { getCatalogFirstSentence, getToolsGuidanceCompact } = await import(
   join(DIST, "lib", "config", "braid-settings.js")
 );
 
+const { identitySection } = await import(
+  join(DIST, "extensions", "core", "prompt-builder", "index.js")
+);
+
 const SETTINGS_PATH = join(FAKE_HOME, ".pi", "agent", "settings.json");
 const writeSettings = (settings) => writeFileSync(SETTINGS_PATH, JSON.stringify(settings));
 
@@ -164,4 +168,19 @@ test("the reader: only the literal boolean true enables a lever", () => {
   writeSettings({});
   assert.equal(getCatalogFirstSentence(), false);
   assert.equal(getToolsGuidanceCompact(), false);
+});
+
+test("prompt sections: DELEGATION carries the numeric tripwire and long tool rows stay compact", () => {
+  const identity = identitySection().render();
+  assert.ok(
+    identity.includes("more than 5 tool calls or touch more than 2 files"),
+    "DELEGATION numeric tripwire renders in the identity section",
+  );
+  assert.ok(identity.includes("born-visible"), "DELEGATION names subagent as born-visible");
+  for (const name of ["bash", "run", "filter", "sink", "feed"]) {
+    const row = TOOL_GUIDELINES[name];
+    assert.ok(row.length <= 140, `${name} row is ${row.length} chars, over the 140 cap`);
+    assert.ok(row.includes("when:"), `${name} row keeps when`);
+    assert.ok(row.includes("when-not:"), `${name} row keeps when-not`);
+  }
 });
