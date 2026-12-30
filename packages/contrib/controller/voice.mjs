@@ -1011,6 +1011,7 @@ export function createLiveSession({
   stringHelperFactory = null,
   cursorReaderFactory = null,
   escMonitorFactory = null,
+  onEvent = null,
 } = {}) {
   if (!config || typeof config !== "object") {
     throw new Error("voice session: config is required");
@@ -1214,6 +1215,15 @@ export function createLiveSession({
     clock,
   });
 
+  const emitDeskEvent = (type, payload) => {
+    if (typeof onEvent !== "function") return;
+    try {
+      onEvent({ type, payload, runId: effectiveRunId, at: now() });
+    } catch {
+      /* desk telemetry is best-effort and never breaks a live session */
+    }
+  };
+  let deskDecisionSeq = 0;
   let paused = false;
   let lastObservedState = null;
   const pauseWaiters = [];
@@ -1234,7 +1244,16 @@ export function createLiveSession({
   const wrappedPerceive = async () => {
     await waitWhilePaused();
     if (aborted) return null;
-    const perceived = await boundaries.perceive();
+    let perceived;
+    try {
+      perceived = await boundaries.perceive();
+    } catch (err) {
+      emitDeskEvent("perceive.error", {
+        reason: "perceive_error",
+        message: String(err?.message ?? err).slice(0, 240),
+      });
+      throw err;
+    }
     if (
       perceived &&
       typeof perceived === "object" &&
@@ -1245,7 +1264,7 @@ export function createLiveSession({
     }
     return perceived;
   };
-  const wrappedDecide = (input) => {
+  const wrappedDecide = async (input) => {
     if (aborted) throw new Error("aborted");
     if (
       input &&
@@ -1255,7 +1274,76 @@ export function createLiveSession({
     ) {
       lastObservedState = input.state;
     }
-    return boundaries.decide(input);
+    const decisionStarted = performance.now();
+    let raw;
+    try {
+      raw = await boundaries.decide(input);
+    } catch (err) {
+      emitDeskEvent("planner.error", {
+        reason: "decide_error",
+        message: String(err?.message ?? err).slice(0, 240),
+        latencyMs: Math.round(performance.now() - decisionStarted),
+      });
+      throw err;
+    }
+    const latencyMs = Math.round(performance.now() - decisionStarted);
+    const decision =
+      raw &&
+      typeof raw === "object" &&
+      raw.decision &&
+      typeof raw.decision === "object"
+        ? raw.decision
+        : raw;
+    const result =
+      raw &&
+      typeof raw === "object" &&
+      raw.result &&
+      typeof raw.result === "object"
+        ? raw.result
+        : null;
+    if (decision && typeof decision === "object") {
+      const reason =
+        typeof decision.reason === "string"
+          ? decision.reason.slice(0, 500)
+          : typeof result?.reason === "string"
+            ? result.reason.slice(0, 500)
+            : null;
+      const question =
+        typeof decision.question === "string"
+          ? decision.question.slice(0, 300)
+          : null;
+      emitDeskEvent("planner.decision", {
+        stepIndex: ++deskDecisionSeq,
+        action:
+          typeof decision.action === "string"
+            ? decision.action.slice(0, 80)
+            : null,
+        outcome:
+          typeof decision.outcome === "string"
+            ? decision.outcome.slice(0, 40)
+            : "act",
+        target:
+          decision.target != null
+            ? String(decision.target).slice(0, 120)
+            : null,
+        reason,
+        ...(question ? { question } : {}),
+        provider:
+          typeof decision.provider === "string"
+            ? decision.provider.slice(0, 80)
+            : typeof result?.provider === "string"
+              ? result.provider.slice(0, 80)
+              : null,
+        model:
+          typeof decision.model === "string"
+            ? decision.model.slice(0, 100)
+            : typeof result?.model === "string"
+              ? result.model.slice(0, 100)
+              : null,
+        latencyMs,
+      });
+    }
+    return raw;
   };
 
   const effectiveCursorPosition =
@@ -1296,6 +1384,106 @@ export function createLiveSession({
     cursorPosition: effectiveCursorPosition,
     ...(Number.isFinite(config.live?.userTakeoverPx)
       ? { userTakeoverPx: config.live.userTakeoverPx }
+      : {}),
+    ...(typeof onEvent === "function"
+      ? {
+          overlay: {
+            emit: (event) => {
+              if (!event || typeof event !== "object") return;
+              if (event.type === "action") {
+                emitDeskEvent("action.executed", {
+                  stepIndex: Number.isInteger(event.attemptSeq)
+                    ? event.attemptSeq
+                    : null,
+                  subStep: event.subStep === true,
+                  kind:
+                    typeof event.kind === "string"
+                      ? event.kind.slice(0, 60)
+                      : null,
+                  action:
+                    typeof event.action === "string"
+                      ? event.action.slice(0, 60)
+                      : typeof event.kind === "string"
+                        ? event.kind.slice(0, 60)
+                        : null,
+                  outcome:
+                    typeof event.outcome === "string"
+                      ? event.outcome.slice(0, 40)
+                      : "executed",
+                  reason:
+                    typeof event.reason === "string"
+                      ? event.reason.slice(0, 160)
+                      : null,
+                  label:
+                    typeof event.label === "string"
+                      ? event.label.slice(0, 160)
+                      : null,
+                  target:
+                    event.target != null
+                      ? String(event.target).slice(0, 120)
+                      : null,
+                  point:
+                    event.point && typeof event.point === "object"
+                      ? { x: event.point.x, y: event.point.y }
+                      : null,
+                  bbox: Array.isArray(event.bbox)
+                    ? event.bbox.slice(0, 4)
+                    : null,
+                  screen:
+                    lastObservedState?.screen &&
+                    typeof lastObservedState.screen === "object"
+                      ? {
+                          width: lastObservedState.screen.width,
+                          height: lastObservedState.screen.height,
+                        }
+                      : null,
+                  chord:
+                    typeof event.chord === "string"
+                      ? event.chord.slice(0, 40)
+                      : null,
+                  text:
+                    typeof event.text === "string"
+                      ? event.text.slice(0, 120)
+                      : null,
+                  command:
+                    typeof event.command === "string"
+                      ? event.command.slice(0, 200)
+                      : null,
+                  provider:
+                    typeof event.provider === "string"
+                      ? event.provider.slice(0, 80)
+                      : null,
+                  model:
+                    typeof event.model === "string"
+                      ? event.model.slice(0, 100)
+                      : null,
+                });
+              } else if (event.type === "verify") {
+                emitDeskEvent("verify.result", {
+                  stepIndex: Number.isInteger(event.attemptSeq)
+                    ? event.attemptSeq
+                    : null,
+                  verified: event.verified === true,
+                  reason:
+                    typeof event.reason === "string"
+                      ? event.reason.slice(0, 80)
+                      : "unverified",
+                });
+              } else if (event.type === "idle") {
+                emitDeskEvent("run.phase", {
+                  status:
+                    typeof event.status === "string"
+                      ? event.status.slice(0, 60)
+                      : null,
+                  reason:
+                    typeof event.reason === "string"
+                      ? event.reason.slice(0, 120)
+                      : null,
+                });
+              }
+            },
+          },
+        }
       : {}),
   });
 
