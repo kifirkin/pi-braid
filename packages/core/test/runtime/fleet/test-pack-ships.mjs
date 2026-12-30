@@ -86,7 +86,11 @@ const SHIPPED_FLEET_FILES = [
  * directory: a shipped `scripts/` entry missing from this list stays an
  * unexpected file, and a listed name missing from the tarball stays missing.
  */
-const SHIPPED_OTHER_SCRIPT_FILES = ["scripts/workers.mjs"];
+const SHIPPED_OTHER_SCRIPT_FILES = [
+  "scripts/workers.mjs",
+  "scripts/mine-owner-feedback.mjs",
+  "scripts/lib/owner-feedback-miner.mjs",
+];
 
 /**
  * What `shipped` carries that `allowed` does not name, and what `allowed` names
