@@ -533,8 +533,8 @@ test("Cockpit markup, CSS and JS are local, CSP-safe and wired to real endpoints
   }
   assert.doesNotMatch(js, /\.innerHTML\s*=/);
   assert.doesNotMatch(js, /insertAdjacentHTML/);
-  assert.match(css, /#070B10/i);
-  assert.match(css, /#E8F2FA/i);
+  assert.match(css, /#0B0F14/i);
+  assert.match(css, /#E6EDF5/i);
   assert.match(css, /prefers-reduced-motion/);
   assert.match(css, /max-width:\s*760px/);
   assert.match(css, /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
@@ -606,6 +606,33 @@ test("Cockpit mobile layout enforces 44px tap targets, wraps headings and keeps 
       `${name} warn button contrast`,
     );
   }
+});
+
+test("Cockpit CSS keeps the 12px type floor, 44px desktop targets and wrapping telemetry", () => {
+  const css = readDesk("cockpit.css");
+  const html = readDesk("cockpit.html");
+  for (const match of css.matchAll(/font-size:\s*([0-9.]+)px/g)) {
+    assert.ok(
+      Number(match[1]) >= 12,
+      `font-size ${match[1]}px is below the 12px floor`,
+    );
+  }
+  const base = css.slice(0, css.indexOf("@media"));
+  for (const selector of [
+    ".ghost-btn",
+    ".ctrl-btn",
+    ".confirm-actions .btn",
+    ".login-row input",
+    ".steer-form input",
+  ]) {
+    const start = base.indexOf(`${selector} {`);
+    assert.ok(start >= 0, `base rule ${selector} exists`);
+    const block = base.slice(start, base.indexOf("}", start));
+    assert.match(block, /min-height:\s*44px/, `${selector} min-height`);
+  }
+  assert.match(base, /\.tele-value\s*\{[^}]*overflow-wrap:\s*anywhere/s);
+  assert.match(html, /\bid="feed-toggle"/);
+  assert.match(css, /:focus-visible/);
 });
 
 test("daemon wires run events and steer into the desk state and hub", async (t) => {

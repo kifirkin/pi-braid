@@ -44,6 +44,7 @@
     submitting: false,
     controlBusy: false,
     confirmBusy: false,
+    feedExpanded: false,
   };
   var overlay = {
     frame: null,
@@ -60,6 +61,22 @@
 
   function setText(node, text) {
     if (node) node.textContent = text == null ? "" : String(text);
+  }
+
+  function setValueWithTitle(id, text) {
+    var node = el(id);
+    if (!node) return;
+    var value = text == null ? "" : String(text);
+    node.textContent = value;
+    node.title = value;
+  }
+
+  function isMobileViewport() {
+    return (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 760px)").matches
+    );
   }
 
   function isObject(value) {
@@ -777,21 +794,21 @@
     var model = telemetry.model
       ? telemetry.model + (telemetry.provider ? " · " + telemetry.provider : "")
       : "-";
-    setText(el("tele-model"), model);
-    setText(
-      el("tele-avg"),
+    setValueWithTitle("tele-model", model);
+    setValueWithTitle(
+      "tele-avg",
       telemetry.avgLatencyMs == null
         ? "-"
         : Math.round(telemetry.avgLatencyMs) + " ms",
     );
-    setText(
-      el("tele-p50"),
+    setValueWithTitle(
+      "tele-p50",
       telemetry.p50LatencyMs == null
         ? "-"
         : Math.round(telemetry.p50LatencyMs) + " ms",
     );
-    setText(
-      el("tele-verify"),
+    setValueWithTitle(
+      "tele-verify",
       telemetry.verifyTotal > 0
         ? telemetry.verifyPassed +
             " / " +
@@ -801,13 +818,13 @@
             "%)"
         : "-",
     );
-    setText(
-      el("tele-safety"),
+    setValueWithTitle(
+      "tele-safety",
       telemetry.safetyMode === "yolo" ? "YOLO" : "STRICT",
     );
-    setText(el("tele-steps"), String(telemetry.steps || 0));
-    setText(el("tele-events"), String(telemetry.events || 0));
-    setText(el("tele-queue"), String(telemetry.queueDepth || 0));
+    setValueWithTitle("tele-steps", String(telemetry.steps || 0));
+    setValueWithTitle("tele-events", String(telemetry.events || 0));
+    setValueWithTitle("tele-queue", String(telemetry.queueDepth || 0));
   }
 
   function renderGame() {
@@ -1049,6 +1066,20 @@
       el("feed-count"),
       items.length + (items.length === 1 ? " event" : " events"),
     );
+    var mobile = isMobileViewport();
+    var toggle = el("feed-toggle");
+    if (toggle) {
+      var canCollapse = mobile && items.length > 5;
+      toggle.hidden = !canCollapse;
+      toggle.textContent = state.feedExpanded
+        ? "Show latest 5"
+        : "Show all " + items.length;
+      toggle.setAttribute(
+        "aria-expanded",
+        state.feedExpanded ? "true" : "false",
+      );
+    }
+    list.classList.toggle("collapsed", mobile && !state.feedExpanded);
     if (nearBottom) list.scrollTop = list.scrollHeight;
   }
 
@@ -1685,6 +1716,18 @@
     setToggle("toggle-grid", "showGrid");
     setToggle("toggle-boxes", "showBoxes");
     setToggle("toggle-ripples", "showRipples");
+    var feedToggle = el("feed-toggle");
+    if (feedToggle) {
+      feedToggle.addEventListener("click", function () {
+        state.feedExpanded = !state.feedExpanded;
+        renderFeed();
+      });
+    }
+    var feedResizeTimer = null;
+    window.addEventListener("resize", function () {
+      clearTimeout(feedResizeTimer);
+      feedResizeTimer = setTimeout(renderFeed, 150);
+    });
     document.addEventListener("keydown", function (event) {
       if (event.key === "Escape" && state.pendingConfirm) {
         event.preventDefault();
