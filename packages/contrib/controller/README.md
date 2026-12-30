@@ -546,7 +546,11 @@ and without spawning Swift helpers per call. Input ops cover `key_down`,
 `key_up`, `key_tap`, `mouse_down`, `mouse_up`, `move_to`, `relative_move`
 (sets cursor delta and mouse event delta fields) and interpolated `drag`. Held
 keys are tracked and released on `stop_stream`, `panic_release`, stdin EOF and
-an input-silence watchdog (default 3000 ms).
+an input-silence watchdog (default 3000 ms). Mouse events in `input.swift` and
+`game-agent.swift` use an explicit `hidSystemState` event source and carry
+`deltaX`/`deltaY` fields on every move so SDL2 and DOSBox-X accept clicks and
+update their internal cursor position; `click_point` and `click_element` also
+accept `holdMs` (clamped 60..1000 ms) and `doubleClick`.
 
 `game-skills.mjs` runs fire-and-forget skills (`key_macro`, `hold_drive`,
 `tile_sequence`, `box_drag_select`) asynchronously with bounded concurrency
